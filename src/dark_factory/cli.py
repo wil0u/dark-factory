@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import secrets
+import socket
+import sys
+import threading
+import time
+import webbrowser
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+import uvicorn
+from platformdirs import user_data_path
+
+from .api import create_app
+from .domain import digest
+from .execution import PodmanBackend
+
+
+class StructuredFormatter(logging.Formatter):
+    def format(self, record):
+        return json.dumps(
+            {
+                "at": self.formatTime(record),
+                "level": record.levelname,
+                "message": record.getMessage(),
+                "context": getattr(record, "context", None),
+                "exception": self.formatException(record.exc_info) if record.exc_info else None,
+            },
+            ensure_ascii=False,
+        )
+
+
+def configure_logging(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(
+        directory / "factory.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8"
+    )
+    handler.setFormatter(StructuredFormatter())
+    handler.set_name("dark_factory_file")
+    for name in ("dark_factory", "uvicorn"):
+        logger = logging.getLogger(name)
+        for previous in list(logger.handlers):
+            if previous.get_name() == "dark_factory_file":
+                logger.removeHandler(previous)
+                previous.close()
+        logger.setLevel(logging.INFO if name == "dark_factory" else logging.WARNING)
+        logger.addHandler(handler)
+        logger.propagate = False
+
+
+def _desktop_smoke_test(window, output: Path):
+    """Exercise the actual windowed executable without exposing the local session credential."""
+    result = {"ready": False}
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if window.evaluate_js("document.querySelector('.app-shell') !== null"):
+                result = {"ready": True, "desktop_rendered": True}
+                break
+            time.sleep(0.1)
+        if not result["ready"]:
+            result["error"] = "Desktop did not render the application"
+    except Exception as exc:
+        result["error"] = type(exc).__name__
+    finally:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(result), encoding="utf-8")
+        window.destroy()
+
+
+def main(argv=None):
+    # Frozen demo subprocess reuses the GUI executable without opening a window.
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == "--demo-agent":
+        from .demo_agent import main as agent_main
+
+        agent_main(arguments[1])
+        return
+    parser = argparse.ArgumentParser(description="Dark Factory — approved coding work over ACP")
+    parser.add_argument("command", choices=["serve", "desktop", "doctor"], nargs="?", default="desktop")
+    parser.add_argument("workflow", nargs="?", help="Optional WORKFLOW.md for a single source")
+    parser.add_argument("--repository", help="Local Git repository for a positional workflow")
+    parser.add_argument("--base-ref", default="HEAD")
+    parser.add_argument("--data-dir", type=Path)
+    parser.add_argument(
+        "--demo", action="store_true", help="Use generated tickets and a deterministic ACP agent"
+    )
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--open", action="store_true", help="Open the browser when serving")
+    parser.add_argument("--smoke-test-output", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args(arguments)
+    directory = (
+        args.data_dir or user_data_path("DarkFactory-Demo" if args.demo else "DarkFactory", appauthor=False)
+    ).resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    configure_logging(directory)
+    if args.command == "doctor":
+        from .store import Store
+
+        store = Store(directory)
+        try:
+            result = asyncio.run(
+                PodmanBackend(store.settings().distribution, digest(str(directory))[:16]).doctor()
+            )
+            print(json.dumps(result, indent=2))
+        except Exception as exc:
+            print(json.dumps({"ready": False, "error": str(exc)}))
+            raise SystemExit(1) from exc
+        finally:
+            store.close()
+        return
+    if args.workflow:
+        from .config import Workflow
+        from .domain import Settings, Source
+        from .store import Store
+
+        workflow = Path(args.workflow).resolve()
+        Workflow(workflow)  # Fail explicitly before starting any listeners.
+        if not args.repository:
+            parser.error("--repository is required with a workflow path")
+        store = Store(directory)
+        store.save_settings(
+            Settings(
+                sources=[
+                    Source(
+                        id="default",
+                        workflow=str(workflow),
+                        repository=str(Path(args.repository).resolve()),
+                        base_ref=args.base_ref,
+                    )
+                ]
+            )
+        )
+        store.close()
+    token = secrets.token_urlsafe(32)
+    app = create_app(directory, demo=args.demo, token=token)
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", args.port))
+    port = listener.getsockname()[1]
+    url = f"http://127.0.0.1:{port}/#token={token}"
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port,
+            log_level="warning",
+            # PyInstaller's windowed bootloader sets sys.stdout/sys.stderr to None.
+            # Keep our file logger; Uvicorn's default formatter probes stdout.isatty().
+            log_config=None,
+            use_colors=False,
+            access_log=False,
+            loop="asyncio",
+            timeout_graceful_shutdown=30,
+        )
+    )
+    if args.command == "serve":
+        print("Dark Factory" + (" — DEMONSTRATION" if args.demo else ""), flush=True)
+        print(url, flush=True)
+        if args.open:
+            threading.Timer(1, lambda: webbrowser.open(url)).start()
+        server.run(sockets=[listener])
+        return
+    try:
+        import webview
+    except ImportError:
+        parser.error("Install the desktop extra: uv sync --extra desktop")
+    worker = threading.Thread(target=lambda: server.run(sockets=[listener]), daemon=True)
+    worker.start()
+    for _ in range(300):
+        if server.started:
+            break
+        if not worker.is_alive():
+            raise SystemExit("Backend failed to start. Inspect the application log.")
+        time.sleep(0.05)
+    else:
+        server.should_exit = True
+        raise SystemExit("Backend startup timed out")
+    window = webview.create_window(
+        "Dark Factory" + (" · Démonstration" if args.demo else ""),
+        url,
+        width=1280,
+        height=860,
+        min_size=(820, 600),
+        text_select=True,
+        hidden=args.smoke_test_output is not None,
+    )
+    try:
+        webview.start(
+            func=_desktop_smoke_test if args.smoke_test_output else None,
+            args=(window, args.smoke_test_output) if args.smoke_test_output else None,
+            gui="edgechromium" if os.name == "nt" else None,
+            storage_path=str(directory / "webview"),
+            private_mode=True,
+        )
+    finally:
+        server.should_exit = True
+        worker.join(timeout=40)
+
+
+if __name__ == "__main__":
+    main()

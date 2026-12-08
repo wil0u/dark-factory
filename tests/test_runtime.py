@@ -1,0 +1,61 @@
+import importlib.util
+import os
+from pathlib import Path
+
+import pytest
+
+from dark_factory.execution import PodmanBackend
+from dark_factory.instance import InstanceLock
+
+
+def container_ops():
+    path = Path(__file__).parents[1] / "src/dark_factory/runtime/container_ops.py"
+    spec = importlib.util.spec_from_file_location("tested_container_ops", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_delegated_file_access_cannot_escape_workspace(tmp_path):
+    module = container_ops()
+    module.ROOT = tmp_path / "workspace"
+    module.ROOT.mkdir()
+    outside = tmp_path / "secret.txt"
+    outside.write_text("private")
+    with pytest.raises(ValueError):
+        module.main({"op": "read", "path": str(outside)})
+    with pytest.raises(ValueError):
+        module.main({"op": "write", "path": str(module.ROOT / ".." / "secret.txt"), "content": "overwritten"})
+    assert outside.read_text() == "private"
+    module.main({"op": "write", "path": str(module.ROOT / "new.txt"), "content": "safe"})
+    assert module.main({"op": "read", "path": str(module.ROOT / "new.txt")}) == {"content": "safe"}
+
+
+def test_single_instance_lock_is_released_by_close(tmp_path):
+    first, second = InstanceLock(tmp_path / "service.lock"), InstanceLock(tmp_path / "service.lock")
+    first.acquire()
+    try:
+        with pytest.raises(Exception, match="Another Dark Factory"):
+            second.acquire()
+    finally:
+        first.release()
+    second.acquire()
+    second.release()
+
+
+def test_runtime_namespaces_and_protocol_command_are_isolated():
+    first = PodmanBackend(namespace="a" * 16)
+    second = PodmanBackend(namespace="b" * 16)
+    assert first.command() != second.command()
+    assert len(" ".join(first.command())) < 30000
+    with pytest.raises(ValueError):
+        PodmanBackend(namespace="../../escape")
+
+
+@pytest.mark.sandbox
+@pytest.mark.skipif(
+    os.environ.get("DF_RUN_SANDBOX") != "1", reason="Set DF_RUN_SANDBOX=1 after provisioning Podman"
+)
+async def test_real_rootless_runtime_preflight():
+    result = await PodmanBackend().doctor()
+    assert result["rootless"] and result["cgroup_version"] == "v2"

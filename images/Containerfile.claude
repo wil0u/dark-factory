@@ -1,0 +1,8 @@
+ARG BASE_IMAGE=docker.io/library/node:24-bookworm-slim
+FROM ${BASE_IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends python3 git bash ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN npm install -g @agentclientprotocol/claude-agent-acp@0.114.0
+ENV HOME=/home/agent
+WORKDIR /workspace
+ENTRYPOINT ["claude-agent-acp"]

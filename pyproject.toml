@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dark-factory"
+version = "0.1.0"
+description = "Human-approved coding orchestration over ACP"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "agent-client-protocol==1.1.0", "fastapi>=0.115,<1", "uvicorn>=0.34,<1",
+  "httpx>=0.28,<1", "pydantic>=2.10,<3", "pyyaml>=6,<7",
+  "python-liquid>=2,<3", "platformdirs>=4,<5", "keyring>=25,<26",
+]
+
+[project.optional-dependencies]
+desktop = ["pywebview==6.2.1"]
+build = ["pyinstaller==6.22.3"]
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2", "ruff>=0.11,<1"]
+
+[project.scripts]
+dark-factory = "dark_factory.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dark_factory"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["integration: requires a configured real provider", "sandbox: requires Linux Podman or WSL"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP"]
+ignore = ["UP022"]
+

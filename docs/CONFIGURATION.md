@@ -1,0 +1,87 @@
+# Configuration et contrats
+
+## Application
+
+L’éditeur Configuration utilise le schéma `Settings` :
+
+- `sources[]` : `id` unique, `workflow` chemin absolu, `repository` chemin du dépôt, `base_ref` (défaut `HEAD`), `profile` (défaut `dcode`).
+- `profiles[]` : `id` unique, `image`, `command` tableau d’arguments sans shell, `secret_env` mapping variable du modèle → référence de secret, `memory_mb` (4096), `cpus` (2), `pids` (512).
+- `max_concurrent_agents` : plafond global, défaut 2.
+- `distribution` : nom de la distribution WSL, défaut `DarkFactory`.
+
+Les settings sont locaux à SQLite, les politiques et prompts sont versionnés dans `WORKFLOW.md`. Un workflow invalide expose une erreur et bloque le dispatch concerné sans arrêter les autres sources. Le rechargement est vérifié à chaque tick (0,5 s) et avant acceptation. Les changements de connexions via l’interface exigent l’arrêt des runs actifs.
+
+## Workflow
+
+Le front matter est un mapping YAML suivi d’un prompt Liquid strict (`issue` et `attempt`). Une variable ou un filtre inconnu fait échouer la tentative. Les sections prises en charge :
+
+| Section | Paramètres |
+|---|---|
+| `tracker` | `kind`, `provider`, `active_states`, `terminal_states`, `required_labels` |
+| `polling` | `interval_ms`, défaut 30000 |
+| `agent` | `handoff`, `max_turns`, `max_retry_backoff_ms`, limites globale/par état, délais de lecture/tour/stall |
+| `hooks` | `after_create`, `before_run`, `after_run`, `before_remove`, `timeout_ms` |
+| `validation` | Liste de commandes, chaque commande étant un tableau d’arguments |
+| `validation_timeout_ms` | Délai par commande de validation, défaut 120000 |
+
+Exemple :
+
+```yaml
+agent:
+  handoff: local_review
+  max_turns: 20
+  max_concurrent_agents_by_state:
+    active: 1
+validation:
+  - [python, -m, unittest, discover]
+```
+
+`after_create` et `before_run` bloquent la tentative en cas d’échec ; les autres hooks signalent leur échec sans masquer le résultat principal. Une validation en échec reste visible pour la revue, sans prétendre que le ticket est réussi. Les hooks s’exécutent avec Bash dans le conteneur et ne reçoivent pas les tokens du tracker.
+
+`handoff: tracker_state` poursuit la conversation jusqu’à perte d’éligibilité ou à la limite de tours, puis programme une continuation courte si nécessaire. Avec les adaptateurs V1 en lecture seule, l’opérateur ou un outil externe doit changer l’état du ticket. Le mode desktop `local_review` est recommandé.
+
+## Azure DevOps
+
+`kind: azure_devops`. Clés requises de `provider` : `url` (URL d’organisation), `project`, `team`, `board_id`, `backlog_id`, `token_ref`. Option : `active_columns` (noms natifs de colonnes ; liste vide = toutes).
+
+Token personnel de l’utilisateur, permission de lecture des work items/boards (`vso.work`). L’identité provient de `connectionData.authorizedUser`. Le périmètre combine les area paths d’équipe, les types du backlog et les colonnes du board. Les états sont ceux des work items, distincts des colonnes. Ils doivent être configurés pour le process utilisé.
+
+Lecture WIQL paginée par identifiant croissant, puis batches de 200 maximum. `id=ado:<hash-instance>:<work-item-id>`, identifiant humain qualifié et `native_ref` avec projet, work item et colonne. Les tags sont séparés par `;`, normalisés en minuscules ; la priorité native est conservée. Le lancement exige l’assignation à l’identité authentifiée et les colonnes configurées. Les relations de blocage complexes ne sont pas reconstruites : utiliser des labels/états d’éligibilité explicites.
+
+- [REST WIQL 7.1](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/wiql/query-by-wiql?view=azure-devops-rest-7.1)
+- [Lecture par lots](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/get-work-items-batch?view=azure-devops-rest-7.1)
+- [Périmètre d’équipe](https://learn.microsoft.com/en-us/rest/api/azure/devops/work/teamfieldvalues/get?view=azure-devops-rest-7.1)
+
+## GitLab
+
+`kind: gitlab`. Clés requises : `url`, `project` (path `groupe/projet` ou ID), `board_id`, `token_ref`. Option : `active_columns` (labels des colonnes ; liste vide = toutes).
+
+Token personnel avec accès de lecture API/profil (`read_api`/`read_user` selon l’instance). L’identité vient de `/api/v4/user`. États acceptés : `opened`, `closed`. Les labels des colonnes ne sont pas des états. Le scope du board conserve labels, milestone, assignee et poids ; les boards à filtre d’itération ou colonnes de statut ne sont pas pris en charge en V1 et sont refusés explicitement. Les boards de groupe ne sont pas pris en charge.
+
+Pagination REST de 100 par page, échec atomique si une page échoue. `id=gl:<hash-instance>:<project-id>:<iid>` ; `native_ref` conserve projet/IID/board. Les assignations multiples sont acceptées si l’utilisateur courant en fait partie. La priorité est inconnue (`null`) ; les labels sont normalisés. Le flag de blocage fourni par l’API est respecté quand il existe.
+
+- [Boards API](https://docs.gitlab.com/api/boards/)
+- [Issues API](https://docs.gitlab.com/api/issues/)
+- [Scopes des tokens](https://docs.gitlab.com/security/tokens/access_token_scopes/)
+
+## Erreurs et secrets
+
+Les adaptateurs exposent des erreurs `FactoryError` avec `code`, `message`, `retryable` et éventuellement `retry_after`. Catégories : configuration, authentification, HTTP, transport, payload, pagination, rate limit. `429` respecte `Retry-After`, plafonné à une heure. Un échec de réconciliation conserve les workers actifs ; un fetch candidat en échec ne lance rien.
+
+Un record mal formé est omis et journalisé lors de la découverte, mais fait échouer la lecture par IDs : l’orchestrateur ne doit pas confondre malformation et disparition. Une requête avec une liste d’états/IDs vide ne fait aucun appel réseau.
+
+Références : `$ENV_NAME` ou `keyring:nom`. Les valeurs littérales sont refusées. HTTPS est obligatoire, sauf `provider.allow_http: true` explicite pour un environnement de test. Les redirections HTTP ne sont pas suivies pour ne pas déplacer les credentials vers un autre hôte.
+
+## API locale
+
+Toutes les routes `/api/v1` nécessitent le cookie de session ou `Authorization: Bearer <jeton local>`.
+
+- `GET /state`, `/issues`, `/issues/{id}`, `/runs`, `/runs/{id}`, `/settings`.
+- `POST /issues/{id}/decision` : `{action, message?}` ; actions `approve`, `ignore`, `cancel`, `resume`, `correct`, `review`.
+- `POST /refresh` : déclencheur asynchrone coalescé ; `GET /events` : SSE avec reprise par `Last-Event-ID`.
+- `GET /runs/{id}/diff`, `/runs/{id}/artifacts/{filename}` : diff et exports limités aux noms connus.
+- `PUT /settings`, `POST /secrets` (écriture seule), `POST /doctor`.
+- `GET /connections/{source-id}/boards` : identité et découverte des boards.
+- `GET /{issue_identifier}` : alias de lecture recommandé par la spec, après les routes réservées.
+
+Les erreurs métier utilisent `{error:{code,message,retryable}}`. Les erreurs de validation de schéma FastAPI utilisent HTTP 422. Aucun serveur distant multi-utilisateur n’est fourni.

@@ -1,0 +1,703 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import copy
+import logging
+import time
+import uuid
+from pathlib import Path
+
+from .agents import ACPSession
+from .config import Workflow
+from .domain import FactoryError, Issue, Settings, Workspace, digest, now, workspace_key
+from .execution import PodmanBackend, source_sha
+from .secrets import Secrets
+from .store import Store
+from .trackers import build_tracker
+
+log = logging.getLogger(__name__)
+
+
+class Orchestrator:
+    def __init__(
+        self,
+        store: Store,
+        secrets=None,
+        *,
+        demo=False,
+        backend=None,
+        tracker_factory=None,
+        session_factory=ACPSession,
+    ):
+        self.store, self.secrets, self.demo = store, secrets or Secrets(), demo
+        self.settings = store.settings()
+        self.namespace = digest(str(store.directory.resolve()))[:16]
+        self.backend = backend or PodmanBackend(self.settings.distribution, self.namespace)
+        self.tracker_factory = tracker_factory or (lambda cfg: build_tracker(cfg, self.secrets, demo=demo))
+        self.session_factory = session_factory
+        self.lock = asyncio.Lock()
+        self.sources = {}
+        self.running = {}
+        self.cancel_reasons = {}
+        self.wake = asyncio.Event()
+        self.task = None
+        self.stopping = False
+        self.reaped = False
+        self.runtime_lock = asyncio.Lock()
+        self.last_error = None
+        self.source_errors = {}
+        self.next_source_load = 0
+
+    async def emit(self, event):
+        try:
+            self.store.event(event)
+            log.info(event.get("event", "update"), extra={"context": event})
+        except Exception:
+            log.exception("Observability sink failed")
+
+    def profile(self, source):
+        profile = next((p for p in self.settings.profiles if p.id == source.profile), None)
+        if not profile:
+            raise FactoryError("profile_not_found", f"Unknown agent profile: {source.profile}")
+        return profile
+
+    async def configure_sources(self):
+        for item in self.sources.values():
+            await item["adapter"].close()
+        self.sources = {}
+        self.source_errors = {}
+        for source in self.settings.sources:
+            await self.load_source(source)
+
+    async def load_source(self, source):
+        try:
+            workflow = Workflow(Path(source.workflow))
+            adapter = self.tracker_factory(workflow.config.tracker)
+            self.profile(source)
+            self.sources[source.id] = {
+                "source": source,
+                "workflow": workflow,
+                "adapter": adapter,
+                "next_poll": 0.0,
+                "error": None,
+                "user": None,
+                "adapter_hash": workflow.hash,
+            }
+            self.source_errors.pop(source.id, None)
+        except Exception as exc:
+            self.source_errors[source.id] = safe_error(exc)
+            await self.emit(
+                {"event": "source_error", "source_id": source.id, "error": self.source_errors[source.id]}
+            )
+
+    async def start(self):
+        interrupted = False
+        for run in self.store.all("runs"):
+            if run["status"] in {"running", "queued", "retrying"}:
+                interrupted = True
+                run.update(
+                    status="interrupted",
+                    finished_at=now(),
+                    error={
+                        "code": "host_restarted",
+                        "message": "Previous execution was interrupted. Resume explicitly.",
+                    },
+                )
+                self.store.put("runs", run["id"], run)
+                item = self.store.get("issues", run["issue_id"])
+                if item and item.get("run_id") == run["id"]:
+                    item["status"] = "interrupted"
+                    self.store.put("issues", item["id"], item)
+        if interrupted:
+            try:
+                await asyncio.wait_for(self.backend.reap(), timeout=5)
+                self.reaped = True
+            except Exception:
+                await self.emit({"event": "orphan_cleanup_required"})
+        await self.configure_sources()
+        self.task = asyncio.create_task(self.loop())
+
+    async def close(self):
+        self.stopping = True
+        if self.task:
+            self.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.task
+        async with self.lock:
+            for run_id, task in self.running.items():
+                self.cancel_reasons[run_id] = "host_shutdown"
+                task.cancel()
+        await asyncio.gather(*list(self.running.values()), return_exceptions=True)
+        for item in self.sources.values():
+            await item["adapter"].close()
+
+    async def save_settings(self, settings: Settings):
+        async with self.lock:
+            if self.running:
+                raise FactoryError("runs_active", "Stop active runs before changing connections")
+            self.settings = settings
+            self.store.save_settings(settings)
+            if isinstance(self.backend, PodmanBackend):
+                self.backend = PodmanBackend(settings.distribution, self.namespace)
+                self.reaped = False
+            await self.configure_sources()
+        self.wake.set()
+
+    async def loop(self):
+        while True:
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = safe_error(exc)
+                await self.emit({"event": "orchestrator_error", "error": self.last_error})
+            try:
+                await asyncio.wait_for(self.wake.wait(), timeout=0.5)
+            except TimeoutError:
+                pass
+            self.wake.clear()
+
+    async def tick(self, *, force=False):
+        async with self.lock:
+            if force or time.monotonic() >= self.next_source_load:
+                for source in self.settings.sources:
+                    if source.id not in self.sources:
+                        await self.load_source(source)
+                self.next_source_load = time.monotonic() + 10
+            for source_id, entry in list(self.sources.items()):
+                workflow = entry["workflow"]
+                changed = workflow.reload()
+                if changed or entry["adapter_hash"] != workflow.hash:
+                    # In-flight workers use their captured config/profile. Reconciliation uses current policy.
+                    previous = entry["adapter"]
+                    try:
+                        entry["adapter"] = self.tracker_factory(workflow.config.tracker)
+                        entry["adapter_hash"] = workflow.hash
+                        await previous.close()
+                        entry["error"] = None
+                    except Exception as exc:
+                        entry["error"] = safe_error(exc)
+                    entry["next_poll"] = 0
+                    await self.emit({"event": "workflow_reloaded", "source_id": source_id})
+                if entry["adapter_hash"] != workflow.hash:
+                    continue
+                if force or time.monotonic() >= entry["next_poll"]:
+                    await self.poll(source_id, entry)
+                    entry["next_poll"] = time.monotonic() + max(
+                        workflow.config.polling.interval_ms / 1000, entry.pop("retry_after", 0)
+                    )
+            await self.dispatch()
+
+    async def poll(self, source_id, entry):
+        adapter, workflow = entry["adapter"], entry["workflow"]
+        try:
+            if hasattr(adapter, "refresh_scope"):
+                adapter.refresh_scope()
+            entry["user"] = await adapter.current_user()
+            tracked = [item for item in self.store.all("issues") if source_id in item.get("source_ids", [])]
+            if tracked:
+                refreshed = {i.id: i for i in await adapter.fetch_issues_by_ids([i["id"] for i in tracked])}
+                for item in tracked:
+                    issue = refreshed.get(item["id"])
+                    if issue:
+                        await self.observe(issue, source_id)
+                    else:
+                        item.update(visible=False, eligible=False)
+                        self.store.put("issues", item["id"], item)
+                        await self.cancel_issue(item, "no_longer_visible")
+            # Invalid YAML blocks dispatch but leaves reconciliation on the last good policy.
+            if workflow.error:
+                entry["error"] = workflow.error
+                return
+            candidates = await adapter.fetch_issues_by_states(workflow.config.tracker.active_states)
+            for issue in candidates:
+                # The adapter still returns other assignees to satisfy its scheduling contract.
+                if issue.assignee_id == entry["user"]["id"]:
+                    await self.observe(issue, source_id)
+            entry["error"] = None
+        except Exception as exc:
+            entry["error"] = safe_error(exc)
+            entry["retry_after"] = getattr(exc, "retry_after", 0)
+            await self.emit({"event": "tracker_error", "source_id": source_id, "error": entry["error"]})
+
+    async def observe(self, issue: Issue, source_id):
+        entry = self.sources[source_id]
+        workflow = entry["workflow"]
+        item = self.store.get("issues", issue.id)
+        if not item:
+            item = {
+                "id": issue.id,
+                "source_id": source_id,
+                "source_ids": [source_id],
+                "status": "detected",
+                "run_id": None,
+                "decision_fingerprint": None,
+                "visible": True,
+            }
+        elif source_id not in item["source_ids"]:
+            item["source_ids"].append(source_id)
+        routes = [self.sources[s]["source"] for s in item["source_ids"] if s in self.sources]
+        conflict = (
+            len(
+                {
+                    (str(Path(s.repository).resolve()), str(Path(s.workflow).resolve()), s.profile)
+                    for s in routes
+                }
+            )
+            > 1
+        )
+        item.update(
+            issue=issue.model_dump(mode="json"),
+            eligible=workflow.eligible(issue) and not conflict,
+            routing_conflict=conflict,
+            visible=issue.assignee_id == (entry.get("user") or {}).get("id"),
+        )
+        if item["status"] in {"ignored", "reviewed", "detected", "stale"} and (
+            item.get("decision_fingerprint") != issue.fingerprint()
+        ):
+            item["status"] = "detected"
+        if item["status"] in {"queued", "retrying"}:
+            run = self.store.get("runs", item["run_id"])
+            if run and not self.approval_matches(run, issue):
+                run.update(
+                    status="stale", error={"code": "approval_stale", "message": "Task context changed"}
+                )
+                self.store.put("runs", run["id"], run)
+                item["status"] = "stale"
+        self.store.put("issues", issue.id, item)
+        if not item["eligible"]:
+            await self.cancel_issue(item, "eligibility_changed")
+        if workflow.terminal(issue) and item.get("run_id") not in self.running:
+            run = self.store.get("runs", item.get("run_id", ""))
+            if run and run.get("workspace") and run.get("artifacts"):
+                await self.cleanup_terminal(run)
+
+    def approval_matches(self, run, issue):
+        entry = self.sources.get(run["source_id"])
+        if not entry or entry["workflow"].error:
+            return False
+        return (
+            run["issue_fingerprint"] == issue.fingerprint()
+            and run["workflow_hash"] == entry["workflow"].hash
+            and run["routing_hash"] == digest(entry["source"].model_dump())
+            and run["profile_hash"] == digest(self.profile(entry["source"]).model_dump())
+        )
+
+    async def decide(self, issue_id: str, action: str, message=""):
+        async with self.lock:
+            item = self.store.get("issues", issue_id)
+            if not item:
+                raise FactoryError("issue_not_found", "Unknown issue")
+            issue = Issue.model_validate(item["issue"])
+            if action == "cancel":
+                await self.cancel_issue(item, "operator_canceled")
+                return self.store.get("runs", item.get("run_id", "")) or item
+            if action in {"ignore", "review"}:
+                if item["status"] in {"running", "queued", "retrying"}:
+                    raise FactoryError("run_active", "Cancel the execution first")
+                if action == "review" and item["status"] != "awaiting_review":
+                    raise FactoryError("not_reviewable", "No completed execution is awaiting review")
+                item.update(
+                    status="ignored" if action == "ignore" else "reviewed",
+                    decision_fingerprint=issue.fingerprint(),
+                )
+                self.store.put("issues", issue_id, item)
+                await self.emit({"event": action, "issue_id": issue_id})
+                return item
+            if action not in {"approve", "resume", "correct"}:
+                raise FactoryError("invalid_action", "Unknown action")
+            if item["status"] in {"queued", "running", "retrying"}:
+                return self.store.get("runs", item["run_id"])
+            entry = self.sources.get(item["source_id"])
+            if not entry:
+                raise FactoryError("source_unavailable", "Source configuration is not available")
+            entry["workflow"].reload()
+            if entry["workflow"].error:
+                raise FactoryError("workflow_invalid", "Fix the workflow before launching")
+            current = await entry["adapter"].fetch_issues_by_ids([issue_id])
+            if not current or not entry["workflow"].eligible(current[0]) or item.get("routing_conflict"):
+                raise FactoryError("issue_ineligible", "Issue is no longer eligible")
+            issue = current[0]
+            source, workflow = entry["source"], entry["workflow"]
+            profile = self.profile(source)
+            resolved_image = (
+                await self.backend.resolve_image(profile.image)
+                if hasattr(self.backend, "resolve_image")
+                else profile.image
+            )
+            sha = await source_sha(source)
+            previous = self.store.get("runs", item.get("run_id", ""))
+            # A correction/resume keeps its approved baseline and persistent workspace.
+            if previous and action in {"resume", "correct"}:
+                sha = previous["base_sha"]
+            run_id = uuid.uuid4().hex
+            key = (
+                previous["workspace_key"]
+                if previous and action in {"resume", "correct"}
+                else workspace_key(issue.identifier + "-" + sha[:12])
+            )
+            run = {
+                "id": run_id,
+                "issue_id": issue.id,
+                "source_id": source.id,
+                "status": "queued",
+                "issue_fingerprint": issue.fingerprint(),
+                "workflow_hash": workflow.hash,
+                "routing_hash": digest(source.model_dump()),
+                "profile_hash": digest(profile.model_dump()),
+                "base_sha": sha,
+                "workspace_key": key,
+                "approved_at": now(),
+                "attempt": 0,
+                "due_at": 0,
+                "resolved_image": resolved_image,
+                "started_at": None,
+                "finished_at": None,
+                "error": None,
+                "session_id": None,
+                "final_message": "",
+                "tokens": None,
+                "turn_count": 0,
+                "correction": message[:20000],
+                "events": [],
+                "artifacts": None,
+                "workspace": None,
+                "validations": [],
+            }
+            self.store.put("runs", run_id, run)
+            item.update(
+                issue=issue.model_dump(mode="json"),
+                status="queued",
+                run_id=run_id,
+                decision_fingerprint=issue.fingerprint(),
+            )
+            self.store.put("issues", issue_id, item)
+            await self.emit({"event": "approved", "issue_id": issue_id, "run_id": run_id})
+        self.wake.set()
+        return run
+
+    async def cancel_issue(self, item, reason):
+        run_id = item.get("run_id")
+        if not run_id:
+            return
+        if run_id in self.running:
+            self.cancel_reasons[run_id] = reason
+            self.running[run_id].cancel()
+        elif item["status"] in {"queued", "retrying"}:
+            run = self.store.get("runs", run_id)
+            run.update(status="interrupted", finished_at=now(), error={"code": reason, "message": reason})
+            item["status"] = "interrupted"
+            self.store.put("runs", run_id, run)
+            self.store.put("issues", item["id"], item)
+
+    async def dispatch(self):
+        queued = [
+            r
+            for r in self.store.all("runs")
+            if r["status"] in {"queued", "retrying"} and r["due_at"] <= time.time()
+        ]
+
+        def rank(run):
+            issue = self.store.get("issues", run["issue_id"])["issue"]
+            priority = issue.get("priority")
+            return (
+                priority if priority in {1, 2, 3, 4} else 5,
+                issue.get("created_at") or "9999",
+                issue["identifier"],
+            )
+
+        for run in sorted(queued, key=rank):
+            if len(self.running) >= self.settings.max_concurrent_agents:
+                break
+            entry = self.sources.get(run["source_id"])
+            if not entry or entry["error"] or entry["workflow"].error:
+                continue
+            workflow = entry["workflow"]
+            issue_item = self.store.get("issues", run["issue_id"])
+            issue = Issue.model_validate(issue_item["issue"])
+            source_runs = [self.store.get("runs", rid) for rid in self.running]
+            same_source = [r for r in source_runs if r["source_id"] == run["source_id"]]
+            state_limit = workflow.config.agent.max_concurrent_agents_by_state.get(
+                issue.state.lower(), workflow.config.agent.max_concurrent_agents
+            )
+            same_state = [
+                r
+                for r in same_source
+                if self.store.get("issues", r["issue_id"])["issue"]["state"].lower() == issue.state.lower()
+            ]
+            if (
+                len(same_source) >= workflow.config.agent.max_concurrent_agents
+                or len(same_state) >= state_limit
+            ):
+                continue
+            if not self.approval_matches(run, issue):
+                run["status"], issue_item["status"] = "stale", "stale"
+                self.store.put("runs", run["id"], run)
+                self.store.put("issues", issue.id, issue_item)
+                continue
+            # Refresh by ID immediately before acquiring the execution slot.
+            try:
+                current = await entry["adapter"].fetch_issues_by_ids([issue.id])
+                if (
+                    not current
+                    or not workflow.eligible(current[0])
+                    or not self.approval_matches(run, current[0])
+                ):
+                    run["status"], issue_item["status"] = "stale", "stale"
+                    self.store.put("runs", run["id"], run)
+                    self.store.put("issues", issue.id, issue_item)
+                    continue
+            except Exception as exc:
+                entry["error"] = safe_error(exc)
+                continue
+            run.update(status="running", started_at=now(), error=None)
+            issue_item["status"] = "running"
+            self.store.put("runs", run["id"], run)
+            self.store.put("issues", issue.id, issue_item)
+            snapshot = {
+                "source": entry["source"].model_copy(deep=True),
+                "workflow": copy.deepcopy(workflow),
+                "profile": self.profile(entry["source"]).model_copy(deep=True),
+                "issue": current[0],
+            }
+            self.running[run["id"]] = asyncio.create_task(self.worker(run, snapshot))
+            # Start the worker before allowing cancellation: an unstarted coroutine has no finally block.
+            await asyncio.sleep(0)
+
+    async def worker(self, run, snapshot):
+        backend, session, started, workspace = self.backend, None, False, None
+        name = "df-" + run["id"]
+        workflow, source, profile, issue = (snapshot[k] for k in ("workflow", "source", "profile", "issue"))
+        profile.image = run.get("resolved_image", profile.image)
+        secret_values = []
+        outcome, error = "awaiting_review", None
+
+        async def event(value):
+            if secret_values:
+                import json
+
+                value = json.loads(self.secrets.redact(json.dumps(value), secret_values))
+            run["events"] = (run["events"] + [{"at": now(), **value}])[-250:]
+            if value.get("session_id"):
+                run["session_id"] = value["session_id"]
+            if value.get("usage"):
+                usage = value["usage"]
+                totals = run["tokens"] or {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+                for key in totals:
+                    totals[key] += usage.get(key, 0)
+                run["tokens"] = totals
+            self.store.put("runs", run["id"], run)
+            await self.emit({"run_id": run["id"], "issue_id": issue.id, **value})
+
+        try:
+            async with self.runtime_lock:
+                if not self.reaped:
+                    await backend.reap()
+                    self.reaped = True
+            env = {key: self.secrets.resolve(ref) for key, ref in profile.secret_env.items()}
+            secret_values = list(env.values())
+            await event({"event": "preparing_workspace"})
+            workspace = await backend.prepare(run["workspace_key"], source, run["base_sha"])
+            run["workspace"] = workspace.model_dump()
+            await backend.start(name, workspace, profile, env)
+            started = True
+            if workspace.created_now and workflow.config.hooks.after_create:
+                await backend.hook(name, workflow.config.hooks.after_create, workflow.config.hooks.timeout_ms)
+            if workflow.config.hooks.before_run:
+                await backend.hook(name, workflow.config.hooks.before_run, workflow.config.hooks.timeout_ms)
+            session = self.session_factory(backend, name, profile, workflow.config.agent, event)
+            await session.start()
+            for turn in range(workflow.config.agent.max_turns):
+                run["turn_count"] += 1
+                prompt = (
+                    workflow.render(issue, run["attempt"] or None)
+                    if turn == 0
+                    else "Continue the approved task, validate your work, and report the handoff status."
+                )
+                if turn == 0 and run["correction"]:
+                    prompt += "\n\nOperator correction:\n" + run["correction"]
+                run["final_message"] = self.secrets.redact(await session.turn(prompt), secret_values)
+                refreshed = await self.sources[source.id]["adapter"].fetch_issues_by_ids([issue.id])
+                if not refreshed or not self.sources[source.id]["workflow"].eligible(refreshed[0]):
+                    break
+                if workflow.config.agent.handoff == "local_review":
+                    break
+                issue = refreshed[0]
+            else:
+                outcome = "retrying"
+            for command in workflow.config.validation:
+                if not command:
+                    continue
+                terminal = await backend.file_or_terminal(
+                    name,
+                    {
+                        "op": "terminal_create",
+                        "command": command[0],
+                        "args": command[1:],
+                        "cwd": "/workspace",
+                    },
+                )
+                deadline = time.monotonic() + workflow.config.validation_timeout_ms / 1000
+                while True:
+                    result = await backend.file_or_terminal(
+                        name,
+                        {
+                            "op": "terminal_output",
+                            "terminal_id": terminal["terminal_id"],
+                            "output_byte_limit": 65536,
+                        },
+                    )
+                    if result.get("exit_status"):
+                        break
+                    if time.monotonic() > deadline:
+                        await backend.file_or_terminal(name, {"op": "terminal_kill", **terminal})
+                        result["exit_status"] = {"exit_code": 137}
+                        break
+                    await asyncio.sleep(0.25)
+                run["validations"].append(
+                    {
+                        "command": command,
+                        "output": result["output"],
+                        "truncated": result["truncated"],
+                        "exit_code": result["exit_status"]["exit_code"],
+                    }
+                )
+                await backend.file_or_terminal(name, {"op": "terminal_release", **terminal})
+                await event(
+                    {
+                        "event": "validation_completed",
+                        "command": command,
+                        "exit_code": result["exit_status"]["exit_code"],
+                    }
+                )
+            if workflow.config.agent.handoff == "tracker_state" and outcome != "retrying":
+                outcome = "completed"
+        except asyncio.CancelledError:
+            outcome = "interrupted"
+            reason = self.cancel_reasons.pop(run["id"], "operator_canceled")
+            error = {"code": reason, "message": reason}
+        except Exception as exc:
+            error = safe_error(exc)
+            outcome = "retrying" if getattr(exc, "retryable", False) else "failed"
+        finally:
+            if session:
+                with contextlib.suppress(Exception):
+                    await session.close()
+            if started:
+                if hasattr(backend, "quiesce"):
+                    try:
+                        await backend.quiesce(name)
+                    except Exception:
+                        outcome, error = (
+                            "failed",
+                            {
+                                "code": "sandbox_quiesce_failed",
+                                "message": "Agent descendants could not be stopped before collection",
+                            },
+                        )
+                if workflow.config.hooks.after_run:
+                    try:
+                        result = await backend.hook(
+                            name, workflow.config.hooks.after_run, workflow.config.hooks.timeout_ms
+                        )
+                        await event({"event": "after_run", "output": result.get("output", "")})
+                    except Exception:
+                        await event({"event": "hook_failed", "hook": "after_run"})
+                try:
+                    run["artifacts"] = await backend.collect(
+                        name, workspace, self.store.directory / "artifacts" / run["id"]
+                    )
+                except Exception:
+                    await event({"event": "artifact_error"})
+                    if outcome in {"awaiting_review", "completed"}:
+                        outcome, error = (
+                            "failed",
+                            {"code": "artifact_error", "message": "Could not export changes"},
+                        )
+                try:
+                    await backend.stop(name)
+                except Exception:
+                    outcome, error = (
+                        "failed",
+                        {"code": "sandbox_stop_failed", "message": "Run doctor before continuing"},
+                    )
+            async with self.lock:
+                run.update(status=outcome, error=error, finished_at=now())
+                if outcome == "retrying":
+                    run["attempt"] += 1
+                    delay = (
+                        1
+                        if error is None
+                        else min(
+                            10 * 2 ** min(run["attempt"] - 1, 16),
+                            workflow.config.agent.max_retry_backoff_ms / 1000,
+                        )
+                    )
+                    run["due_at"] = time.time() + delay
+                self.store.put("runs", run["id"], run)
+                item = self.store.get("issues", run["issue_id"])
+                item["status"] = "reviewed" if outcome == "completed" else outcome
+                self.store.put("issues", item["id"], item)
+                self.running.pop(run["id"], None)
+                await self.emit(
+                    {"event": "run_finished", "run_id": run["id"], "status": outcome, "error": error}
+                )
+            self.wake.set()
+
+    async def cleanup_terminal(self, run):
+        try:
+            entry = self.sources[run["source_id"]]
+            hook = entry["workflow"].config.hooks.before_remove
+            if hook:
+                name = "df-" + uuid.uuid4().hex
+                await self.backend.start(
+                    name, Workspace.model_validate(run["workspace"]), self.profile(entry["source"]), {}
+                )
+                try:
+                    await self.backend.hook(name, hook, entry["workflow"].config.hooks.timeout_ms)
+                except Exception:
+                    await self.emit({"event": "hook_failed", "hook": "before_remove"})
+                finally:
+                    await self.backend.stop(name)
+            await self.backend.cleanup(run["workspace_key"])
+            run["workspace"] = None
+            self.store.put("runs", run["id"], run)
+        except Exception:
+            await self.emit({"event": "cleanup_failed", "run_id": run["id"]})
+
+    def state(self):
+        runs = self.store.all("runs")
+        return {
+            "generated_at": now(),
+            "demo": self.demo,
+            "counts": {
+                "running": len(self.running),
+                "retrying": sum(r["status"] == "retrying" for r in runs),
+            },
+            "running": [r for r in runs if r["id"] in self.running],
+            "retrying": [r for r in runs if r["status"] == "retrying"],
+            "agent_totals": {
+                key: sum((r.get("tokens") or {}).get(key, 0) for r in runs)
+                for key in ["input_tokens", "output_tokens", "total_tokens"]
+            },
+            "rate_limits": None,
+            "last_error": self.last_error,
+            "sources": [
+                {"id": key, "user": entry["user"], "error": entry["error"] or entry["workflow"].error}
+                for key, entry in self.sources.items()
+            ]
+            + [{"id": key, "user": None, "error": error} for key, error in self.source_errors.items()],
+        }
+
+
+def safe_error(exc):
+    if isinstance(exc, FactoryError):
+        return exc.public()
+    # Upstream exceptions may contain credentials, prompts, URLs or filesystem contents.
+    return {
+        "code": "operation_failed",
+        "message": f"Operation failed ({type(exc).__name__})",
+        "retryable": False,
+    }

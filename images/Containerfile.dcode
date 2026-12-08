@@ -1,0 +1,9 @@
+ARG BASE_IMAGE=docker.io/library/python:3.14-slim
+FROM ${BASE_IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends git bash ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY dcode.lock /tmp/dcode.lock
+RUN pip install --no-cache-dir --require-hashes -r /tmp/dcode.lock
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/home/agent
+WORKDIR /workspace
+ENTRYPOINT ["dcode", "--acp"]

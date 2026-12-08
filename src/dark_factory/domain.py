@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from pydantic import BaseModel, Field, field_validator
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def workspace_key(identifier: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9._-]", "_", identifier)
+    if clean in {"", ".", ".."} or clean != identifier or len(clean) > 100:
+        clean = clean[:100].strip(".") + "_" + digest(identifier)[:16]
+    return clean
+
+
+class FactoryError(Exception):
+    def __init__(self, code: str, message: str, *, retryable: bool = False, retry_after: float = 0):
+        super().__init__(message)
+        self.code, self.message = code, message
+        self.retryable, self.retry_after = retryable, retry_after
+
+    def public(self) -> dict:
+        return {"code": self.code, "message": self.message, "retryable": self.retryable}
+
+
+class Issue(BaseModel):
+    id: str
+    identifier: str
+    title: str
+    state: str
+    dispatchable: bool
+    description: str | None = None
+    priority: int | None = None
+    native_ref: dict[str, Any] | None = None
+    branch_name: str | None = None
+    url: str | None = None
+    board_url: str | None = None
+    assignee_id: str | None = None
+    labels: list[str] = Field(default_factory=list)
+    blocked_by: list[dict] = Field(default_factory=list)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    @field_validator("id", "identifier", "title", "state")
+    @classmethod
+    def nonempty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("required issue fields cannot be blank")
+        return value.strip()
+
+    @field_validator("labels")
+    @classmethod
+    def normalized_labels(cls, value: list[str]) -> list[str]:
+        return sorted({label.strip().lower() for label in value if label.strip()})
+
+    def fingerprint(self) -> str:
+        # Cosmetic timestamps do not invalidate an operator's decision.
+        return digest(self.model_dump(exclude={"updated_at", "created_at", "board_url", "native_ref"}))
+
+
+class TrackerAdapter(Protocol):
+    async def current_user(self) -> dict: ...
+    async def boards(self) -> list[dict]: ...
+    async def fetch_issues_by_states(self, states: list[str]) -> list[Issue]: ...
+    async def fetch_issues_by_ids(self, ids: list[str]) -> list[Issue]: ...
+    async def close(self) -> None: ...
+
+
+class Workspace(BaseModel):
+    key: str
+    path: str
+    base_sha: str
+    created_now: bool = False
+
+
+class AgentProfile(BaseModel):
+    id: str = "dcode"
+    image: str = "localhost/dark-factory-dcode:0.1.0"
+    command: list[str] = Field(default_factory=lambda: ["dcode", "--acp"])
+    secret_env: dict[str, str] = Field(default_factory=dict)
+    memory_mb: int = Field(default=4096, ge=256)
+    cpus: float = Field(default=2, gt=0)
+    pids: int = Field(default=512, ge=32)
+
+    @field_validator("command")
+    @classmethod
+    def command_required(cls, value: list[str]) -> list[str]:
+        if not value or not value[0].strip():
+            raise ValueError("agent command is required")
+        return value
+
+
+class Source(BaseModel):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
+    workflow: str
+    repository: str
+    base_ref: str = "HEAD"
+    profile: str = "dcode"
+
+
+class Settings(BaseModel):
+    sources: list[Source] = Field(default_factory=list)
+    profiles: list[AgentProfile] = Field(default_factory=lambda: [AgentProfile()])
+    max_concurrent_agents: int = Field(default=2, ge=1, le=32)
+    distribution: str = "DarkFactory"
+
+    @field_validator("profiles", "sources")
+    @classmethod
+    def unique_ids(cls, values):
+        if len({v.id for v in values}) != len(values):
+            raise ValueError("duplicate configuration ID")
+        return values

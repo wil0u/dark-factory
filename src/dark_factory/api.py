@@ -1,0 +1,251 @@
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .domain import FactoryError, Settings
+from .instance import InstanceLock
+from .orchestrator import Orchestrator
+from .store import Store
+
+
+class Decision(BaseModel):
+    action: str
+    message: str = Field(default="", max_length=20000)
+
+
+class SecretInput(BaseModel):
+    name: str
+    value: str = Field(min_length=1, max_length=16000)
+
+
+def create_app(directory: Path, *, demo=False, token=None, factory=None, start_loop=True):
+    access_token = token or secrets.token_urlsafe(32)
+    store = Store(directory)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        from .demo import configure_demo
+
+        instance = InstanceLock(directory / "service.lock")
+        instance.acquire()
+        orchestrator = None
+        try:
+            backend = await configure_demo(store) if demo else None
+            orchestrator = factory(store) if factory else Orchestrator(store, demo=demo, backend=backend)
+            app.state.orchestrator = orchestrator
+            if start_loop:
+                await orchestrator.start()
+            else:
+                await orchestrator.configure_sources()
+            yield
+        finally:
+            try:
+                if orchestrator:
+                    await orchestrator.close()
+            finally:
+                store.close()
+                instance.release()
+
+    app = FastAPI(
+        title="Dark Factory",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.access_token = access_token
+
+    @app.middleware("http")
+    async def local_security(request: Request, call_next):
+        host = request.url.hostname
+        if host not in {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}:
+            return JSONResponse(
+                {"error": {"code": "invalid_host", "message": "Local host required"}}, status_code=403
+            )
+        origin = request.headers.get("origin")
+        if origin and origin != str(request.base_url).rstrip("/"):
+            return JSONResponse(
+                {"error": {"code": "invalid_origin", "message": "Same origin required"}}, status_code=403
+            )
+        if request.url.path.startswith("/api/"):
+            supplied = request.headers.get("authorization", "").removeprefix(
+                "Bearer "
+            ) or request.cookies.get("df_session", "")
+            if not hmac.compare_digest(supplied, access_token):
+                return JSONResponse(
+                    {"error": {"code": "unauthorized", "message": "Local authentication required"}},
+                    status_code=401,
+                )
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+        )
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(FactoryError)
+    async def factory_error(request, exc):
+        status = (
+            404
+            if exc.code.endswith("not_found")
+            else 409
+            if exc.code
+            in {"runs_active", "run_active", "issue_ineligible", "approval_stale", "not_reviewable"}
+            else 400
+        )
+        return JSONResponse({"error": exc.public()}, status_code=status)
+
+    @app.get("/health")
+    async def health():
+        return {"ok": True}
+
+    @app.post("/api/v1/session")
+    async def session():
+        response = JSONResponse({"authenticated": True})
+        response.set_cookie("df_session", access_token, httponly=True, samesite="strict", path="/")
+        return response
+
+    @app.get("/api/v1/state")
+    async def state():
+        return app.state.orchestrator.state()
+
+    @app.get("/api/v1/issues")
+    async def issues():
+        return [item for item in store.all("issues") if item.get("visible", True)]
+
+    @app.get("/api/v1/issues/{issue_id}")
+    async def issue(issue_id: str):
+        value = store.get("issues", issue_id)
+        if not value:
+            raise FactoryError("issue_not_found", "Unknown issue")
+        return value
+
+    @app.post("/api/v1/issues/{issue_id}/decision")
+    async def decide(issue_id: str, decision: Decision):
+        return await app.state.orchestrator.decide(issue_id, decision.action, decision.message)
+
+    @app.get("/api/v1/runs")
+    async def runs():
+        return store.all("runs")
+
+    @app.get("/api/v1/runs/{run_id}")
+    async def run(run_id: str):
+        value = store.get("runs", run_id)
+        if not value:
+            raise FactoryError("run_not_found", "Unknown execution")
+        return value
+
+    @app.get("/api/v1/runs/{run_id}/artifacts/{filename}")
+    async def artifact(run_id: str, filename: str):
+        if filename not in {"changes.patch", "changes.bundle", "manifest.json"} or not store.get(
+            "runs", run_id
+        ):
+            raise FactoryError("artifact_not_found", "Unknown artifact")
+        path = directory / "artifacts" / run_id / filename
+        if not path.is_file():
+            raise FactoryError("artifact_not_found", "Artifact is not available")
+        return FileResponse(path, filename=filename, media_type="application/octet-stream")
+
+    @app.get("/api/v1/runs/{run_id}/diff")
+    async def diff(run_id: str):
+        if not store.get("runs", run_id):
+            raise FactoryError("run_not_found", "Unknown execution")
+        path = directory / "artifacts" / run_id / "changes.patch"
+        if not path.exists():
+            return {"text": "", "truncated": False}
+        with path.open("rb") as stream:
+            data = stream.read(1024 * 1024 + 1)
+        return {"text": data[: 1024 * 1024].decode(errors="replace"), "truncated": len(data) > 1024 * 1024}
+
+    @app.post("/api/v1/refresh", status_code=202)
+    async def refresh():
+        for entry in app.state.orchestrator.sources.values():
+            entry["next_poll"] = 0
+        coalesced = app.state.orchestrator.wake.is_set()
+        app.state.orchestrator.wake.set()
+        return {"queued": True, "coalesced": coalesced, "operations": ["poll", "reconcile"]}
+
+    @app.get("/api/v1/settings")
+    async def settings():
+        return app.state.orchestrator.settings
+
+    @app.put("/api/v1/settings")
+    async def save_settings(value: Settings):
+        await app.state.orchestrator.save_settings(value)
+        return value
+
+    @app.post("/api/v1/secrets", status_code=204)
+    async def save_secret(value: SecretInput):
+        app.state.orchestrator.secrets.save(value.name, value.value)
+
+    @app.post("/api/v1/doctor")
+    async def doctor():
+        try:
+            return await app.state.orchestrator.backend.doctor()
+        except FactoryError as exc:
+            return {"ready": False, "error": exc.public()}
+
+    @app.get("/api/v1/connections/{source_id}/boards")
+    async def boards(source_id: str):
+        entry = app.state.orchestrator.sources.get(source_id)
+        if not entry:
+            raise FactoryError("source_not_found", "Source configuration is not available")
+        return {"user": await entry["adapter"].current_user(), "boards": await entry["adapter"].boards()}
+
+    @app.get("/api/v1/events")
+    async def events(request: Request, after: int = 0):
+        try:
+            after = max(after, int(request.headers.get("last-event-id", "0")))
+        except ValueError:
+            after = 0
+
+        async def stream():
+            cursor = after
+            while not await request.is_disconnected():
+                values = store.events(cursor)
+                for event in values:
+                    cursor = event["id"]
+                    yield f"id: {cursor}\ndata: {json.dumps(event)}\n\n"
+                if not values:
+                    yield ": heartbeat\n\n"
+                await asyncio.sleep(0.75)
+
+        return StreamingResponse(
+            stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"}
+        )
+
+    # Recommended Symphony issue-identifier route, registered after reserved API resources.
+    @app.get("/api/v1/{identifier}")
+    async def legacy_issue(identifier: str):
+        value = next((x for x in store.all("issues") if x["issue"]["identifier"] == identifier), None)
+        if not value:
+            raise FactoryError("issue_not_found", "Unknown issue")
+        return value
+
+    assets = Path(__file__).parent / "static"
+    if assets.is_dir():
+        app.mount("/", StaticFiles(directory=assets, html=True), name="frontend")
+    else:
+
+        @app.get("/")
+        async def missing_frontend():
+            return HTMLResponse(
+                "<h1>Dark Factory</h1><p>Build the frontend: npm ci and npm run build in frontend/.</p>"
+            )
+
+    return app

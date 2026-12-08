@@ -1,0 +1,12 @@
+{
+  "sources": [
+    {"id": "azure", "workflow": "C:/projects/my-app/WORKFLOW.md", "repository": "C:/projects/my-app", "base_ref": "HEAD", "profile": "dcode"}
+  ],
+  "profiles": [
+    {"id": "dcode", "image": "localhost/dark-factory-dcode:0.1.0", "command": ["dcode", "--acp", "--model", "anthropic:claude-sonnet-5"], "secret_env": {"ANTHROPIC_API_KEY": "keyring:anthropic"}, "memory_mb": 4096, "cpus": 2, "pids": 512},
+    {"id": "claude", "image": "localhost/dark-factory-claude:0.1.0", "command": ["claude-agent-acp"], "secret_env": {"ANTHROPIC_API_KEY": "keyring:anthropic"}, "memory_mb": 4096, "cpus": 2, "pids": 512},
+    {"id": "pi", "image": "localhost/dark-factory-pi:0.1.0", "command": ["pi-acp"], "secret_env": {"ANTHROPIC_API_KEY": "keyring:anthropic"}, "memory_mb": 4096, "cpus": 2, "pids": 512}
+  ],
+  "max_concurrent_agents": 2,
+  "distribution": "DarkFactory"
+}
