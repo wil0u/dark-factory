@@ -6,14 +6,16 @@ function ExternalLink({ url, children }: { url?: string | null; children: React.
   return href ? <a className="button secondary" href={href} target="_blank" rel="noreferrer noopener">{children} ↗</a> : null;
 }
 
-export function TicketDetail({ ticket, run, diff, act, busy }: {
+export function TicketDetail({ ticket, run, diff, act, busy, executionMode = 'local' }: {
   ticket: Ticket; run: any; diff: string; act: (action: string, message?: string) => void; busy: boolean;
+  executionMode?: string;
 }) {
   const [correction, setCorrection] = useState('');
   const [tab, setTab] = useState('ticket');
   useEffect(() => { setTab('ticket'); setCorrection(''); }, [ticket.id]);
   const active = ['running', 'queued', 'retrying'].includes(ticket.status);
   const canApprove = ['detected', 'stale', 'ignored', 'failed', 'interrupted', 'reviewed'].includes(ticket.status);
+  const freshRun = run && ((run.execution_mode || 'podman') !== executionMode || run.workspace_removed);
   return <section className="detail" aria-label="Détail du ticket">
     <div className="detail-top"><span className="mono">{ticket.issue.identifier}</span>
       <span className={`status ${ticket.status}`}>{statusLabel[ticket.status] || ticket.status}</span></div>
@@ -22,6 +24,8 @@ export function TicketDetail({ ticket, run, diff, act, busy }: {
       {ticket.issue.priority && <span>Priorité {ticket.issue.priority}</span>}</div>
     <div className="external-links"><ExternalLink url={ticket.issue.url}>Ouvrir le ticket</ExternalLink>
       <ExternalLink url={ticket.issue.board_url}>Ouvrir le board</ExternalLink></div>
+    {executionMode === 'local' && <p className="notice">Mode local : l’agent agit sur votre machine.
+      Accepter la tâche autorise ses demandes ponctuelles de permission.</p>}
     {!ticket.eligible && <p className="notice">{ticket.routing_conflict ?
       'Ce ticket est associé à plusieurs dépôts ou workflows incompatibles.' :
       'Ce ticket ne remplit pas les conditions de lancement du workflow.'}</p>}
@@ -34,6 +38,10 @@ export function TicketDetail({ ticket, run, diff, act, busy }: {
         <div className="labels">{ticket.issue.labels.map(label => <span key={label}>{label}</span>)}</div></>}
       {tab === 'résultat' && <><h3>Compte rendu de l’agent</h3><p className="description">
         {run?.final_message || 'Le compte rendu apparaîtra après l’exécution.'}</p>
+        {run && <p className="muted">Mode : {run.execution_mode || 'podman'}</p>}
+        {(run?.workspace?.branch || run?.artifacts?.branch) && <p className="mono">Branche : {run.workspace?.branch || run.artifacts.branch}</p>}
+        {run?.workspace?.path && <p className="mono">Worktree : {run.workspace.path}</p>}
+        {run?.workspace_removed && <p className="muted">Worktree nettoyé ; branche et exports conservés.</p>}
         {run?.validations?.map((check: any, i: number) => <div key={i} className="validation">
           <strong>{check.exit_code === 0 ? '✓' : '✕'} {check.command.join(' ')}</strong><pre>{check.output}</pre></div>)}
         {run?.artifacts && <p className="muted">Un résultat disponible reste à vérifier par un humain.</p>}</>}
@@ -50,15 +58,15 @@ export function TicketDetail({ ticket, run, diff, act, busy }: {
     {run?.error && <p className="error" role="alert">{run.error.message}</p>}
     <div className="actions">
       {canApprove && <><button className="primary" disabled={busy || !ticket.eligible}
-        onClick={() => act(['interrupted', 'failed'].includes(ticket.status) ? 'resume' : 'approve')}>
-          {['interrupted', 'failed'].includes(ticket.status) ? 'Reprendre' : 'Accepter et lancer'} <span>→</span></button>
+        onClick={() => act(!freshRun && ['interrupted', 'failed'].includes(ticket.status) ? 'resume' : 'approve')}>
+          {freshRun ? 'Nouveau lancement dans le mode actuel' : ['interrupted', 'failed'].includes(ticket.status) ? 'Reprendre' : 'Accepter et lancer'} <span>→</span></button>
         <button className="secondary" disabled={busy} onClick={() => act('ignore')}>Ignorer</button></>}
       {active && <button className="secondary" disabled={busy} onClick={() => act('cancel')}>Annuler l’exécution</button>}
       {ticket.status === 'awaiting_review' && <><button className="primary" disabled={busy} onClick={() => act('review')}>
         Valider localement ✓</button><label className="correction">Correction souhaitée
           <textarea value={correction} onChange={event => setCorrection(event.target.value)} placeholder="Précisez les changements attendus…" />
-        </label><button className="secondary" disabled={busy || !correction.trim()} onClick={() => act('correct', correction)}>
-          Demander une correction</button></>}
+        </label><button className="secondary" disabled={busy || !correction.trim()} onClick={() => act(freshRun ? 'approve' : 'correct', correction)}>
+          {freshRun ? 'Nouveau lancement avec correction' : 'Demander une correction'}</button></>}
     </div>
   </section>;
 }
@@ -112,7 +120,7 @@ export function App() {
       {state?.demo && <div className="demo-banner">DÉMONSTRATION · Tickets simulés et agent déterministe · Aucun board ni modèle distant</div>}
       <header className="page-header"><div><p className="eyebrow">DU TICKET AU CHANGEMENT REVU</p>
         <h1>{view === 'settings' ? 'Votre environnement' : view === 'runs' ? 'Suivre le travail' : 'Le prochain changement commence ici.'}</h1>
-        <p className="muted">{view === 'settings' ? 'Connectez vos boards, choisissez vos agents et vérifiez l’isolation.' :
+        <p className="muted">{view === 'settings' ? 'Connectez vos boards, choisissez vos agents et votre mode d’exécution.' :
           'Examinez vos tickets. Lancez ceux qui sont prêts. Gardez la main sur le résultat.'}</p></div>
         {view !== 'settings' && <button className="secondary" onClick={async () => { try {
           await api('/refresh', 'POST'); await load(); } catch (e) { setError(String(e)); } }}>↻ Actualiser</button>}</header>
@@ -136,27 +144,34 @@ export function App() {
           {!filtered.length && <div className="empty"><h3>{items.length ? 'Aucun ticket dans cette vue' : 'Votre atelier est prêt'}</h3>
             <p>{items.length ? 'Choisissez un autre filtre.' : 'Ajoutez une source dans Configuration ou lancez le mode démonstration.'}</p>
             {!items.length && <button className="secondary" onClick={() => setView('settings')}>Configurer une source</button>}</div>}</section>
-          {ticket ? <TicketDetail ticket={ticket} run={run} diff={diff} act={act} busy={busy} /> :
+          {ticket ? <TicketDetail ticket={ticket} run={run} diff={diff} act={act} busy={busy} executionMode={state?.execution_mode} /> :
             <section className="detail empty"><p className="eyebrow">CHAQUE CHANGEMENT RESTE VOTRE CHOIX</p>
-              <h2>Un ticket. Un espace isolé.<br />Un résultat à examiner.</h2><p>Sélectionnez un ticket pour lire la demande et décider de son lancement.</p></section>}
+              <h2>Un ticket. Une branche dédiée.<br />Un résultat à examiner.</h2><p>Sélectionnez un ticket pour lire la demande et décider de son lancement.</p></section>}
         </div></>}
     </main></div>;
 }
 
-function Configuration({ onSaved }: { onSaved: () => void }) {
+export function Configuration({ onSaved }: { onSaved: () => void }) {
   const [settings, setSettings] = useState<any>(null);
   const [text, setText] = useState('');
   const [message, setMessage] = useState('');
   const [secretName, setSecretName] = useState('');
   const [secretValue, setSecretValue] = useState('');
   const [doctor, setDoctor] = useState<any>(null);
+  let edited: any = null;
+  try { edited = JSON.parse(text); } catch { /* Keep invalid JSON editable. */ }
   useEffect(() => { api('/settings').then(value => { setSettings(value); setText(JSON.stringify(value, null, 2)); }); }, []);
   async function save() {
-    try { const value = JSON.parse(text); await api('/settings', 'PUT', value); setSettings(value);
+    try { const value = await api('/settings', 'PUT', JSON.parse(text)); setSettings(value); setText(JSON.stringify(value, null, 2)); setDoctor(null);
       setMessage('Configuration enregistrée.'); onSaved(); } catch (e) { setMessage(String(e)); }
   }
   return <section className="configuration"><div><h2>Sources et profils d’agents</h2>
     <p className="muted">Associez chaque fichier WORKFLOW.md à un dépôt local. Les secrets utilisent uniquement des références.</p>
+    <label>Mode d’exécution<select value={edited?.execution_mode || 'local'} disabled={!edited} onChange={e => {
+      setText(JSON.stringify({ ...edited, execution_mode: e.target.value }, null, 2)); setDoctor(null);
+    }}><option value="local">Local — worktrees Git</option><option value="podman">Isolé — Podman</option></select></label>
+    {(edited?.execution_mode || 'local') === 'local' && <p className="notice">L’agent s’exécute sur votre machine dans un worktree par tâche.
+      Les demandes ponctuelles de permission sont autorisées après acceptation du ticket.</p>}
     <label>Configuration de l’application<textarea className="config-editor" value={text} onChange={e => setText(e.target.value)} spellCheck={false} /></label>
     <button className="primary" onClick={save}>Enregistrer la configuration</button>
     {settings?.sources.map((source: any) => <div className="source-check" key={source.id}><span>{source.id}</span>
@@ -169,11 +184,13 @@ function Configuration({ onSaved }: { onSaved: () => void }) {
       <button className="secondary" disabled={!secretName || !secretValue} onClick={async () => { try {
         await api('/secrets', 'POST', { name: secretName, value: secretValue }); setSecretValue('');
         setMessage(`Secret enregistré. Référence : keyring:${secretName}`); } catch (e) { setMessage(String(e)); } }}>Enregistrer le secret</button></div>
-    <hr /><div><h2>Environnement isolé</h2><p className="muted">WSL 2 et Podman rootless sur Windows ; Podman rootless sous Linux.</p>
-      <button className="secondary" onClick={async () => { try { setDoctor(await api('/doctor', 'POST')); }
+    <hr /><div><h2>Environnement d’exécution</h2><p className="muted">Diagnostic du mode enregistré : {settings?.execution_mode || 'local'}.</p>
+      <button className="secondary" disabled={text !== JSON.stringify(settings, null, 2)} onClick={async () => { try { setDoctor(await api('/doctor', 'POST')); }
         catch (e) { setMessage(String(e)); } }}>Lancer le diagnostic</button>
       {doctor && <pre className={doctor.ready ? 'diagnostic' : 'error'}>{JSON.stringify(doctor, null, 2)}</pre>}
-      <p className="muted">Préparation Windows : scripts/bootstrap-wsl.ps1. Les images se construisent avec scripts/build-images.sh.</p></div>
+      {settings?.execution_mode === 'podman' ? <p className="muted">WSL 2 et Podman rootless sur Windows ; Podman rootless sous Linux.
+        Préparation Windows : scripts/bootstrap-wsl.ps1. Images : scripts/build-images.sh.</p> :
+        <p className="muted">Git et les commandes ACP des profils doivent être installés localement. Les hooks nécessitent Git Bash sous Windows, ou Bash sous Linux.</p>}</div>
     {message && <p role="status" className="notice">{message}</p>}
   </section>;
 }

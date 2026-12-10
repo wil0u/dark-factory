@@ -1,4 +1,5 @@
 {
+  "execution_mode": "local",
   "sources": [
     {"id": "azure", "workflow": "C:/projects/my-app/WORKFLOW.md", "repository": "C:/projects/my-app", "base_ref": "HEAD", "profile": "dcode"}
   ],

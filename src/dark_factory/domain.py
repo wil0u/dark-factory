@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -82,6 +82,8 @@ class Workspace(BaseModel):
     path: str
     base_sha: str
     created_now: bool = False
+    branch: str | None = None
+    repository: str | None = None
 
 
 class AgentProfile(BaseModel):
@@ -110,6 +112,7 @@ class Source(BaseModel):
 
 
 class Settings(BaseModel):
+    execution_mode: Literal["local", "podman"] = "local"
     sources: list[Source] = Field(default_factory=list)
     profiles: list[AgentProfile] = Field(default_factory=lambda: [AgentProfile()])
     max_concurrent_agents: int = Field(default=2, ge=1, le=32)

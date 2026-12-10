@@ -11,7 +11,7 @@ from pathlib import Path
 from .agents import ACPSession
 from .config import Workflow
 from .domain import FactoryError, Issue, Settings, Workspace, digest, now, workspace_key
-from .execution import PodmanBackend, source_sha
+from .execution import build_backend, source_sha
 from .secrets import Secrets
 from .store import Store
 from .trackers import build_tracker
@@ -33,7 +33,9 @@ class Orchestrator:
         self.store, self.secrets, self.demo = store, secrets or Secrets(), demo
         self.settings = store.settings()
         self.namespace = digest(str(store.directory.resolve()))[:16]
-        self.backend = backend or PodmanBackend(self.settings.distribution, self.namespace)
+        self.injected_backend = backend is not None
+        self.backend = backend or build_backend(self.settings, store.directory)
+        self.backends = {self.execution_mode: self.backend}
         self.tracker_factory = tracker_factory or (lambda cfg: build_tracker(cfg, self.secrets, demo=demo))
         self.session_factory = session_factory
         self.lock = asyncio.Lock()
@@ -48,6 +50,18 @@ class Orchestrator:
         self.last_error = None
         self.source_errors = {}
         self.next_source_load = 0
+
+    @property
+    def execution_mode(self):
+        return getattr(self.backend, "mode", "demo" if self.demo else self.settings.execution_mode)
+
+    def backend_for(self, run):
+        mode = run.get("execution_mode", "demo" if self.demo else "podman")
+        if mode not in self.backends:
+            self.backends[mode] = build_backend(
+                self.settings.model_copy(update={"execution_mode": mode}), self.store.directory
+            )
+        return self.backends[mode]
 
     async def emit(self, event):
         try:
@@ -138,8 +152,9 @@ class Orchestrator:
                 raise FactoryError("runs_active", "Stop active runs before changing connections")
             self.settings = settings
             self.store.save_settings(settings)
-            if isinstance(self.backend, PodmanBackend):
-                self.backend = PodmanBackend(settings.distribution, self.namespace)
+            if not self.injected_backend:
+                self.backend = build_backend(settings, self.store.directory)
+                self.backends = {self.execution_mode: self.backend}
                 self.reaped = False
             await self.configure_sources()
         self.wake.set()
@@ -270,16 +285,23 @@ class Orchestrator:
         if not item["eligible"]:
             await self.cancel_issue(item, "eligibility_changed")
         if workflow.terminal(issue) and item.get("run_id") not in self.running:
-            run = self.store.get("runs", item.get("run_id", ""))
-            if run and run.get("workspace") and run.get("artifacts"):
-                await self.cleanup_terminal(run)
+            for candidate in self.store.all("runs"):
+                # All attempts for this ticket are eligible, including superseded workspaces.
+                run = self.store.get("runs", candidate["id"])
+                if (
+                    run["issue_id"] == issue.id and run.get("workspace")
+                    and run.get("execution_mode", "demo" if self.demo else "podman") == self.execution_mode
+                    and (run.get("artifacts") or run.get("execution_mode") == "local")
+                ):
+                    await self.cleanup_terminal(run)
 
     def approval_matches(self, run, issue):
         entry = self.sources.get(run["source_id"])
         if not entry or entry["workflow"].error:
             return False
         return (
-            run["issue_fingerprint"] == issue.fingerprint()
+            run.get("execution_mode", "demo" if self.demo else "podman") == self.execution_mode
+            and run["issue_fingerprint"] == issue.fingerprint()
             and run["workflow_hash"] == entry["workflow"].hash
             and run["routing_hash"] == digest(entry["source"].model_dump())
             and run["profile_hash"] == digest(self.profile(entry["source"]).model_dump())
@@ -331,17 +353,24 @@ class Orchestrator:
             previous = self.store.get("runs", item.get("run_id", ""))
             # A correction/resume keeps its approved baseline and persistent workspace.
             if previous and action in {"resume", "correct"}:
+                if previous.get("execution_mode", "demo" if self.demo else "podman") != self.execution_mode:
+                    raise FactoryError(
+                        "execution_mode_changed", "Start a new run in the current mode; old results are preserved"
+                    )
+                if previous.get("workspace_removed"):
+                    raise FactoryError("workspace_removed", "The workspace was cleaned up; start a new run")
                 sha = previous["base_sha"]
             run_id = uuid.uuid4().hex
             key = (
                 previous["workspace_key"]
                 if previous and action in {"resume", "correct"}
-                else workspace_key(issue.identifier + "-" + sha[:12])
+                else workspace_key(issue.identifier[:50] + "-" + run_id)
             )
             run = {
                 "id": run_id,
                 "issue_id": issue.id,
                 "source_id": source.id,
+                "execution_mode": self.execution_mode,
                 "status": "queued",
                 "issue_fingerprint": issue.fingerprint(),
                 "workflow_hash": workflow.hash,
@@ -467,7 +496,7 @@ class Orchestrator:
             await asyncio.sleep(0)
 
     async def worker(self, run, snapshot):
-        backend, session, started, workspace = self.backend, None, False, None
+        backend, session, started, workspace = self.backend_for(run), None, False, None
         name = "df-" + run["id"]
         workflow, source, profile, issue = (snapshot[k] for k in ("workflow", "source", "profile", "issue"))
         profile.image = run.get("resolved_image", profile.image)
@@ -536,7 +565,7 @@ class Orchestrator:
                         "op": "terminal_create",
                         "command": command[0],
                         "args": command[1:],
-                        "cwd": "/workspace",
+                        "cwd": workspace.path,
                     },
                 )
                 deadline = time.monotonic() + workflow.config.validation_timeout_ms / 1000
@@ -593,7 +622,7 @@ class Orchestrator:
                         outcome, error = (
                             "failed",
                             {
-                                "code": "sandbox_quiesce_failed",
+                                "code": "runtime_quiesce_failed",
                                 "message": "Agent descendants could not be stopped before collection",
                             },
                         )
@@ -621,7 +650,7 @@ class Orchestrator:
                 except Exception:
                     outcome, error = (
                         "failed",
-                        {"code": "sandbox_stop_failed", "message": "Run doctor before continuing"},
+                        {"code": "runtime_stop_failed", "message": "Run doctor before continuing"},
                     )
             async with self.lock:
                 run.update(status=outcome, error=error, finished_at=now())
@@ -648,22 +677,41 @@ class Orchestrator:
 
     async def cleanup_terminal(self, run):
         try:
+            if any(
+                self.store.get("runs", run_id)["workspace_key"] == run["workspace_key"]
+                for run_id in self.running
+            ):
+                return
+            backend = self.backend_for(run)
             entry = self.sources[run["source_id"]]
             hook = entry["workflow"].config.hooks.before_remove
-            if hook:
+            if hook or run.get("execution_mode") == "local":
                 name = "df-" + uuid.uuid4().hex
-                await self.backend.start(
-                    name, Workspace.model_validate(run["workspace"]), self.profile(entry["source"]), {}
+                workspace = Workspace.model_validate(run["workspace"])
+                await backend.start(
+                    name, workspace, self.profile(entry["source"]), {}
                 )
                 try:
-                    await self.backend.hook(name, hook, entry["workflow"].config.hooks.timeout_ms)
-                except Exception:
-                    await self.emit({"event": "hook_failed", "hook": "before_remove"})
+                    if hook:
+                        try:
+                            await backend.hook(name, hook, entry["workflow"].config.hooks.timeout_ms)
+                        except Exception:
+                            await self.emit({"event": "hook_failed", "hook": "before_remove"})
+                    if hasattr(backend, "quiesce"):
+                        await backend.quiesce(name)
+                    if run.get("execution_mode") == "local":
+                        run["artifacts"] = await backend.collect(
+                            name, workspace, self.store.directory / "artifacts" / run["id"]
+                        )
+                        self.store.put("runs", run["id"], run)
                 finally:
-                    await self.backend.stop(name)
-            await self.backend.cleanup(run["workspace_key"])
-            run["workspace"] = None
-            self.store.put("runs", run["id"], run)
+                    await backend.stop(name)
+            await backend.cleanup(run["workspace_key"])
+            for related in self.store.all("runs"):
+                if related["workspace_key"] == run["workspace_key"]:
+                    related["workspace"] = None
+                    related["workspace_removed"] = True
+                    self.store.put("runs", related["id"], related)
         except Exception:
             await self.emit({"event": "cleanup_failed", "run_id": run["id"]})
 
@@ -672,6 +720,7 @@ class Orchestrator:
         return {
             "generated_at": now(),
             "demo": self.demo,
+            "execution_mode": self.execution_mode,
             "counts": {
                 "running": len(self.running),
                 "retrying": sum(r["status"] == "retrying" for r in runs),

@@ -46,7 +46,7 @@ class ACPClient(Client):
     async def request_permission(self, session_id, tool_call, options, **kwargs):
         self.last_activity = time.monotonic()
         option = next((o for o in options if o.kind == "allow_once"), None)
-        if self.backend.isolated and option:
+        if (self.backend.isolated or getattr(self.backend, "allow_permissions", False)) and option:
             await self.emit(
                 {
                     "event": "permission_allowed",
@@ -134,7 +134,6 @@ class ACPSession:
         self.stderr_task = None
 
     async def start(self):
-        command = self.backend.agent_command(self.name, self.profile)
         # The host child gets a minimal environment, never tracker credentials.
         env = {
             k: v
@@ -153,15 +152,15 @@ class ACPSession:
             }
         }
         try:
-            self.proc = await asyncio.create_subprocess_exec(
-                *command,
-                env=env,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                limit=10 * 1024 * 1024,
-                **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
-            )
+            if hasattr(self.backend, "spawn_agent"):
+                self.proc = await self.backend.spawn_agent(self.name, self.profile)
+            else:
+                command = self.backend.agent_command(self.name, self.profile)
+                self.proc = await asyncio.create_subprocess_exec(
+                    *command, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE, limit=10 * 1024 * 1024,
+                    **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
+                )
             self.stderr_task = asyncio.create_task(self.drain_stderr())
             self.conn = connect_to_agent(
                 self.client, self.proc.stdin, self.proc.stdout, use_unstable_protocol=False
@@ -178,8 +177,9 @@ class ACPSession:
             )
             if initialized.protocol_version != 1:
                 raise FactoryError("protocol_incompatible", "Agent must support ACP v1")
+            cwd = self.backend.workspace_path(self.name) if hasattr(self.backend, "workspace_path") else "/workspace"
             session = await asyncio.wait_for(
-                self.conn.new_session(cwd="/workspace", mcp_servers=[]), self.config.read_timeout_ms / 1000
+                self.conn.new_session(cwd=cwd, mcp_servers=[]), self.config.read_timeout_ms / 1000
             )
             self.session_id = session.session_id
             await self.emit({"event": "session_started", "session_id": self.session_id})
@@ -238,9 +238,12 @@ class ACPSession:
                     await asyncio.wait_for(self.conn.cancel(session_id=self.session_id), 2)
             with contextlib.suppress(Exception):
                 await self.conn.close()
-        if self.proc and self.proc.returncode is None:
-            self.proc.kill()
-            await self.proc.wait()
+        if self.proc:
+            if hasattr(self.backend, "kill"):
+                await self.backend.kill(self.proc)
+            elif self.proc.returncode is None:
+                self.proc.kill()
+                await self.proc.wait()
         if self.stderr_task:
             self.stderr_task.cancel()
             with contextlib.suppress(BaseException):

@@ -9,7 +9,10 @@ flowchart LR
   A --> Azure[Azure DevOps]
   A --> GitLab[GitLab]
   O --> R[Client ACP v1]
-  R --> B[Backend Podman]
+  R --> L[Backend local par défaut]
+  L --> W[Worktree et branche par tâche]
+  W --> D
+  R --> B[Backend Podman optionnel]
   B --> C[Conteneur par tentative]
   C --> D[dcode / Claude / Pi / agent personnalisé]
   O --> K[Coffre de secrets hôte]
@@ -19,11 +22,17 @@ L’orchestrateur sérialise les décisions sous un verrou asyncio. Les workers 
 
 Les identifiants de tickets sont qualifiés par fournisseur et instance. Les métadonnées `native_ref` restent opaques pour l’orchestrateur. Ajouter un fournisseur consiste à implémenter `TrackerAdapter` et à appeler `register_tracker` au démarrage d’une application personnalisée, sans modifier la logique de dispatch.
 
-Une acceptation capture : contenu normalisé du ticket, hash du workflow, routage, profil d’agent, identifiant résolu de l’image et commit Git. Les sessions en cours gardent leur prompt, leurs hooks et leur profil capturés ; la réconciliation suit l’éligibilité actuelle du board.
+Une acceptation capture : contenu normalisé du ticket, hash du workflow, routage, profil d’agent, mode d’exécution, commit Git et, pour Podman, identifiant résolu de l’image. Les sessions en cours gardent leur prompt, leurs hooks et leur profil capturés ; la réconciliation suit l’éligibilité actuelle du board.
+
+`build_backend` sélectionne le backend partagé par l’orchestrateur et les diagnostics CLI/HTTP. Le backend local crée les worktrees sous `<data-dir>/worktrees/<identité-dépôt>/<clé-unique>`, depuis le SHA accepté, et conserve leurs métadonnées hors du worktree. L’identité repose sur le répertoire Git commun, y compris si la source est déjà un worktree. Un verrou par dépôt sérialise les créations et suppressions ; les agents travaillent simultanément dans des branches distinctes. Les reprises valident propriétaire, chemin, branche, dépôt et baseline.
+
+La session ACP utilise le chemin réel du worktree. Le superviseur stdlib est lancé via Python en développement ou `DarkFactoryCLI.exe --local-process` dans le paquet. Les Job Objects Windows et groupes de processus Linux permettent d’arrêter les descendants ; le superviseur surveille aussi la disparition du service parent. L’environnement est filtré, puis enrichi des secrets du profil. L’acceptation du ticket autorise les permissions ACP ponctuelles en local ; la démonstration continue à les refuser.
+
+La collecte locale emploie un index temporaire et un bundle limité à la branche de tâche. À la clôture du ticket, après `before_remove`, un nouvel export précède `git worktree remove`. La branche est conservée. Un échec d’export préserve le worktree. Les anciennes exécutions réelles sans mode enregistré sont attribuées à Podman ; un changement de mode exige un nouveau lancement, sans conversion de workspace.
 
 Les workspaces Linux sont sous `~/.local/share/dark-factory/workspaces/<namespace>/<key>`. Le namespace dépend du répertoire de données hôte. Les labels de conteneurs incluent ce propriétaire : un nettoyage de reprise ne vise pas les autres instances. Tous les chemins reçus par les outils ACP sont absolus et résolus dans `/workspace`. Les secrets tracker restent sur l’hôte ; seuls les secrets explicitement attachés au profil d’agent entrent dans le conteneur.
 
-Le dépôt source est transféré par bundle Git et cloné sans remote. Les hooks et les opérations Git de collecte s’exécutent dans le conteneur : la configuration Git potentiellement modifiée par l’agent ne doit pas s’exécuter sur l’hôte. Après arrêt de l’agent, ses descendants sont arrêtés avant collecte. Un export hors workspace précède le nettoyage d’un ticket terminal.
+En mode Podman, le dépôt source est transféré par bundle Git et cloné sans remote. Les hooks et les opérations Git de collecte s’exécutent dans le conteneur. Après arrêt de l’agent, ses descendants sont arrêtés avant collecte. Un export hors workspace précède le nettoyage d’un ticket terminal.
 
 ## Pourquoi ACP
 
@@ -37,7 +46,7 @@ Le SDK gère la forme JSON-RPC, la corrélation des requêtes et le framing stdi
 - [Adaptateur Claude](https://github.com/agentclientprotocol/claude-agent-acp)
 - [Adaptateur Pi et limites](https://github.com/svkozak/pi-acp)
 
-Les environnements sont distincts : application Python 3.12, dcode 0.2.16 sous Python 3.14 dans son image. Les paquets LangGraph présents globalement sur le poste ne sont pas utilisés par le backend.
+Les environnements sont distincts : application Python 3.12, dcode 0.2.16 sous Python 3.14 dans son image Podman. En mode local, la version et les dépendances de l’agent sont celles de l’exécutable installé sur le poste. Les paquets LangGraph présents globalement ne sont pas importés par le backend applicatif.
 
 ## Windmill peut-il suffire ?
 

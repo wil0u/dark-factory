@@ -18,8 +18,7 @@ import uvicorn
 from platformdirs import user_data_path
 
 from .api import create_app
-from .domain import digest
-from .execution import PodmanBackend
+from .execution import build_backend
 
 
 class StructuredFormatter(logging.Formatter):
@@ -77,6 +76,10 @@ def _desktop_smoke_test(window, output: Path):
 def main(argv=None):
     # Frozen demo subprocess reuses the GUI executable without opening a window.
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == "--local-process":
+        from .runtime.local_process import main as process_main
+
+        raise SystemExit(process_main(arguments[1]))
     if arguments and arguments[0] == "--demo-agent":
         from .demo_agent import main as agent_main
 
@@ -106,9 +109,11 @@ def main(argv=None):
         store = Store(directory)
         try:
             result = asyncio.run(
-                PodmanBackend(store.settings().distribution, digest(str(directory))[:16]).doctor()
+                build_backend(store.settings(), directory).doctor()
             )
             print(json.dumps(result, indent=2))
+            if not result["ready"]:
+                raise SystemExit(1)
         except Exception as exc:
             print(json.dumps({"ready": False, "error": str(exc)}))
             raise SystemExit(1) from exc

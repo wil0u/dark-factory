@@ -54,6 +54,7 @@ async def source_sha(source: Source) -> str:
 
 
 class PodmanBackend:
+    mode = "podman"
     isolated = True
 
     def __init__(self, distribution="DarkFactory", namespace="0000000000000000"):
@@ -100,7 +101,7 @@ class PodmanBackend:
         return result["result"]
 
     async def doctor(self):
-        return await self.rpc("doctor")
+        return {**await self.rpc("doctor"), "execution_mode": self.mode}
 
     async def resolve_image(self, image):
         return (await self.rpc("image", image=image))["id"]
@@ -170,3 +171,13 @@ class PodmanBackend:
 
     async def reap(self):
         return await self.rpc("reap")
+
+
+def build_backend(settings, directory):
+    from .domain import digest
+    from .local import LocalBackend
+
+    namespace = digest(str(directory.resolve()))[:16]
+    if settings.execution_mode == "local":
+        return LocalBackend(directory, settings, namespace)
+    return PodmanBackend(settings.distribution, namespace)

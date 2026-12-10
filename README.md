@@ -25,11 +25,13 @@ Le lien affiché par le serveur contient un jeton de connexion local dans son fr
 
 ## Utilisation réelle
 
-1. Préparer la distribution **DarkFactory** avec `scripts/bootstrap-wsl.ps1`. WSL 2 doit être installé ; le script ne modifie pas les distributions personnelles et ne lance jamais `wsl --shutdown`.
-2. Construire au moins une image avec `scripts/build-images.sh dcode` **dans la distribution**, sous l’utilisateur `darkfactory`. Les répertoires `images` et le script doivent y être transférés, puisque l’accès aux disques Windows est désactivé. Les profils `claude` et `pi` utilisent la même commande de construction.
+1. Installer Git et un agent ACP sur le poste : la commande du profil (`dcode --acp`, `claude-agent-acp`, etc.) doit être disponible localement, ou utiliser un chemin absolu vers l’exécutable.
+2. Garder le mode **Local — worktrees Git**, sélectionné par défaut. WSL et Podman ne sont pas nécessaires. Les hooks Bash nécessitent Git Bash sous Windows, ou Bash sous Linux.
 3. Ouvrir Configuration, enregistrer les tokens dans le coffre système, puis configurer un workflow et un dépôt par source. Voir [examples/settings.json](examples/settings.json), [workflow Azure](examples/azure-WORKFLOW.md) et [workflow GitLab](examples/gitlab-WORKFLOW.md).
 4. Choisir le modèle et les références de clés dans le profil d’agent. `dcode` est configurable avec `--model provider:model`. Les noms de modèles de l’exemple sont à adapter à ceux accessibles dans votre compte.
-5. Vérifier le diagnostic, puis examiner et accepter un ticket. L’image est résolue en identifiant immuable lors de l’acceptation. Aucun téléchargement implicite d’image n’a lieu au lancement.
+5. Enregistrer la configuration, vérifier le diagnostic, puis examiner et accepter un ticket. En mode local, cette acceptation autorise les demandes ACP ponctuelles de l’agent sur votre machine.
+
+Pour l’isolation optionnelle, choisir **Isolé — Podman** (`execution_mode: "podman"`). Sous Windows, préparer la distribution **DarkFactory** avec `scripts/bootstrap-wsl.ps1`, puis construire les images avec `scripts/build-images.sh dcode` dans cette distribution sous l’utilisateur `darkfactory`. Sous Linux, utiliser Podman rootless. L’image est résolue en identifiant immuable lors de l’acceptation, sans téléchargement implicite au lancement.
 
 ```powershell
 uv run dark-factory doctor
@@ -53,7 +55,7 @@ Les données réelles sont dans le répertoire utilisateur `DarkFactory` retourn
 - Redémarrage : les tentatives précédemment actives/en file demandent une reprise explicite.
 - Fin normale : le mode desktop `local_review` arrête les relances jusqu’à une décision humaine. Cela ne garantit pas la réussite fonctionnelle.
 
-Le dépôt source et ses changements non commités restent intacts. Le commit accepté est cloné dans un workspace séparé. Le front permet d’exporter `changes.patch`, `changes.bundle` et de consulter le diff. **Le patch contient aussi les changements non commités ; le bundle transporte les commits existants.** Les appliquer dans une branche de revue, après vérification :
+En mode local, chaque nouvelle tâche reçoit une branche et un worktree Git distincts depuis le commit accepté. Le worktree contient sa propre copie des fichiers et partage l’historique Git du dépôt ; les changements non commités du répertoire principal ne sont pas copiés. Les agents peuvent travailler en parallèle sur le même dépôt. Podman conserve ses clones séparés. Le front affiche la branche, le chemin du worktree et les exports `changes.patch` et `changes.bundle`. **Le patch contient aussi les changements non commités ; le bundle transporte les commits existants de la branche de tâche.** Les appliquer dans une branche de revue, après vérification :
 
 ```bash
 git apply --check /path/to/changes.patch
@@ -62,22 +64,26 @@ git apply /path/to/changes.patch
 
 La revue locale ne ferme pas le ticket et ne crée pas de PR/MR. La V1 ne publie pas de branche et ne fournit pas de credentials de board à l’agent.
 
+Le worktree reste disponible pendant la revue, les reprises et les corrections. Quand le ticket passe dans un état terminal du workflow, les exports sont actualisés puis le worktree est retiré ; sa branche et les exports sont conservés. Un échec d’export diffère le nettoyage. Voir [git worktree](https://git-scm.com/docs/git-worktree).
+
 ## Agents et isolation
 
-Le noyau pilote ACP v1 en stdio, avec le SDK Python `agent-client-protocol==1.1.0`. Il prend en charge les sessions, événements, permissions, fichiers et terminaux. Les appels délégués s’exécutent dans le même conteneur que l’agent. Les flux privés de raisonnement ne sont pas conservés.
+Le noyau pilote ACP v1 en stdio, avec le SDK Python `agent-client-protocol==1.1.0`. Il prend en charge les sessions, événements, permissions, fichiers et terminaux. Les appels délégués s’exécutent dans le worktree local ou le conteneur de l’agent, selon le mode choisi. Les flux privés de raisonnement ne sont pas conservés. Pour un agent Deep Agents personnalisé, voir le [guide ACP officiel](https://docs.langchain.com/oss/python/deepagents/acp) et la [référence AgentServerACP](https://reference.langchain.com/python/deepagents-acp/server/AgentServerACP).
 
 | Profil | Exécutable | Statut |
 |---|---|---|
-| dcode | `dcode --acp` | Profil par défaut, image Python 3.14 dédiée |
+| dcode | `dcode --acp` | Profil par défaut, installation locale ou image Python 3.14 dédiée |
 | Claude | `claude-agent-acp` | Adaptateur externe, clé Anthropic distincte |
 | Pi | `pi-acp` | Expérimental, versions verrouillées dans l’image |
-| Personnalisé | Commande et arguments configurables | Image Linux avec Python 3, Git et Bash requis pour les opérations runtime |
+| Personnalisé | Commande et arguments configurables | Exécutable local ; pour Podman, image Linux avec Python 3, Git et Bash |
 
-Pi ne transmet pas directement les serveurs MCP dans l’adaptateur retenu. Aucun outil tracker MCP n’est donc nécessaire au parcours initial. L’authentification initiale des profils repose sur des clés API ; les connexions par abonnement du poste Windows ne sont pas copiées dans les conteneurs.
+Pi ne transmet pas directement les serveurs MCP dans l’adaptateur retenu. Aucun outil tracker MCP n’est donc nécessaire au parcours initial. En mode Podman, l’authentification des profils repose sur des clés API ; les connexions par abonnement du poste Windows ne sont pas copiées dans les conteneurs. En local, les chemins de configuration utilisateur sont disponibles, selon les capacités de l’agent installé.
 
-En usage réel : Podman rootless sous Linux, ou dans WSL 2 sous Windows. Conteneur par tentative, capacités supprimées, racine en lecture seule, limite mémoire/CPU/processus, workspace propre au ticket, environnement filtré. Les requêtes d’autorisation sont approuvées une fois uniquement dans le backend isolé ; la démo les refuse. Un runtime non opérationnel bloque le lancement. Le réseau sortant est disponible pour les modèles et les dépendances.
+Le mode local exécute les commandes du profil sur le poste, avec un environnement filtré et les secrets du profil. Les demandes ACP `allow_once` sont accordées et journalisées pour la tâche acceptée. Les accès fichiers délégués sont limités au worktree ; les commandes natives disposent des droits de l’utilisateur. Les worktrees séparent les fichiers et branches, sans constituer une sandbox. Les processus descendants sont arrêtés avant la collecte et lors d’une annulation, avec des Job Objects sous Windows et des groupes de processus sous Linux.
 
-Les dépôts doivent être exécutables et testables sous Linux. Les projets nécessitant un environnement Windows natif demandent un autre backend d’exécution. WSL/Podman partage le noyau Linux de sa VM et ne constitue pas une micro-VM par ticket.
+Le mode isolé utilise Podman rootless sous Linux, ou dans WSL 2 sous Windows : conteneur par tentative, capacités supprimées, racine en lecture seule, limites mémoire/CPU/processus et environnement filtré. Les demandes `allow_once` y sont également accordées ; la démo les refuse. Un runtime isolé non opérationnel bloque ce mode sans basculer implicitement en local. Le réseau sortant reste disponible pour les modèles et les dépendances.
+
+Le mode local permet de travailler sur les projets Windows natifs. Le mode Podman exige des projets exécutables sous Linux. WSL/Podman partage le noyau Linux de sa VM et ne constitue pas une micro-VM par ticket.
 
 ## Tests et build Windows
 
@@ -90,7 +96,7 @@ npm.cmd --prefix frontend run build
 ./scripts/build-desktop.ps1
 ```
 
-Le build produit `dist/DarkFactory/DarkFactory.exe` et `DarkFactoryCLI.exe`. Le second fournit une console pour le backend autonome et le sous-processus de démonstration ACP. Distribuer **le dossier complet**, pas seulement un `.exe`. WebView2 et Git restent des prérequis du poste ; les runtimes Linux et images d’agents sont installés séparément. Python et Node ne sont pas nécessaires pour exécuter le paquet construit.
+Le build produit `dist/DarkFactory/DarkFactory.exe` et `DarkFactoryCLI.exe`. Le second fournit une console pour le backend autonome et les sous-processus de démonstration et de supervision locale. Distribuer **le dossier complet**, pas seulement un `.exe`. WebView2 et Git restent des prérequis du poste. Les exécutables d’agents locaux et leurs dépendances doivent être installés séparément ; les runtimes Linux et images sont nécessaires uniquement au mode Podman. Le paquet applicatif embarque son propre Python.
 
 Test du paquet construit :
 

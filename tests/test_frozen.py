@@ -2,12 +2,46 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 import pytest
+
+from dark_factory.agents import ACPSession
+from dark_factory.config import AgentConfig
+from dark_factory.domain import AgentProfile
+
+
+@pytest.mark.skipif(not os.environ.get("DF_FROZEN_EXE"), reason="Build the desktop and set DF_FROZEN_EXE")
+async def test_frozen_local_supervisor_runs_real_acp_and_exports_worktree(tmp_path, monkeypatch):
+    from test_local import prepared
+
+    _, backend, workspace = await prepared(tmp_path)
+    profile = AgentProfile(command=[sys.executable, str(Path(__file__).with_name("local_acp_agent.py"))])
+    events = []
+
+    async def emit(value):
+        events.append(value)
+
+    await backend.start("frozen", workspace, profile, {})
+    session = ACPSession(backend, "frozen", profile, AgentConfig(), emit)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "frozen", True, raising=False)
+            patch.setattr(sys, "executable", str(Path(os.environ["DF_FROZEN_EXE"]).resolve()))
+            await session.start()
+            assert "native task" in await session.turn("Implement the task")
+            await session.close()
+        await backend.quiesce("frozen")
+        await backend.collect("frozen", workspace, tmp_path / "exports")
+        assert b"native task" in (tmp_path / "exports/changes.patch").read_bytes()
+        assert any(e["event"] == "permission_allowed" for e in events)
+    finally:
+        await session.close()
+        await backend.stop("frozen")
 
 
 @pytest.mark.skipif(not os.environ.get("DF_FROZEN_EXE"), reason="Build the desktop and set DF_FROZEN_EXE")
