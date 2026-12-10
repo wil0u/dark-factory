@@ -289,7 +289,8 @@ class Orchestrator:
                 # All attempts for this ticket are eligible, including superseded workspaces.
                 run = self.store.get("runs", candidate["id"])
                 if (
-                    run["issue_id"] == issue.id and run.get("workspace")
+                    run["issue_id"] == issue.id
+                    and run.get("workspace")
                     and run.get("execution_mode", "demo" if self.demo else "podman") == self.execution_mode
                     and (run.get("artifacts") or run.get("execution_mode") == "local")
                 ):
@@ -355,7 +356,8 @@ class Orchestrator:
             if previous and action in {"resume", "correct"}:
                 if previous.get("execution_mode", "demo" if self.demo else "podman") != self.execution_mode:
                     raise FactoryError(
-                        "execution_mode_changed", "Start a new run in the current mode; old results are preserved"
+                        "execution_mode_changed",
+                        "Start a new run in the current mode; old results are preserved",
                     )
                 if previous.get("workspace_removed"):
                     raise FactoryError("workspace_removed", "The workspace was cleaned up; start a new run")
@@ -688,9 +690,7 @@ class Orchestrator:
             if hook or run.get("execution_mode") == "local":
                 name = "df-" + uuid.uuid4().hex
                 workspace = Workspace.model_validate(run["workspace"])
-                await backend.start(
-                    name, workspace, self.profile(entry["source"]), {}
-                )
+                await backend.start(name, workspace, self.profile(entry["source"]), {})
                 try:
                     if hook:
                         try:

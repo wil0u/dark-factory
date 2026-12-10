@@ -21,10 +21,20 @@ async def repository(path):
     await process(["git", "init", str(path)])
     (path / "tracked.txt").write_text("baseline\n", encoding="utf-8")
     await process(["git", "-C", str(path), "add", "."])
-    await process([
-        "git", "-C", str(path), "-c", "user.name=Test", "-c", "user.email=test@localhost",
-        "commit", "-m", "base",
-    ])
+    await process(
+        [
+            "git",
+            "-C",
+            str(path),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@localhost",
+            "commit",
+            "-m",
+            "base",
+        ]
+    )
     return Source(id="test", workflow="unused", repository=str(path))
 
 
@@ -52,7 +62,11 @@ async def test_real_worktrees_share_history_and_keep_primary_index_and_files(tmp
     assert (Path(first.path) / "tracked.txt").read_text() == "baseline\n"
     (Path(first.path) / "new.txt").write_text("first")
     (Path(second.path) / "new.txt").write_text("second")
-    task_index = (await backend.git(first.path, "rev-parse", "--path-format=absolute", "--git-path", "index")).decode().strip()
+    task_index = (
+        (await backend.git(first.path, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+        .decode()
+        .strip()
+    )
     before = Path(task_index).read_bytes()
     await backend.start("first", first, AgentProfile(), {})
     try:
@@ -93,7 +107,9 @@ async def test_paths_and_metadata_cannot_target_another_worktree(tmp_path):
     await backend.start("run", workspace, AgentProfile(), {})
     try:
         with pytest.raises(FactoryError, match="inside"):
-            await backend.file_or_terminal("run", {"op": "write", "path": str(tmp_path / "outside"), "content": "no"})
+            await backend.file_or_terminal(
+                "run", {"op": "write", "path": str(tmp_path / "outside"), "content": "no"}
+            )
     finally:
         await backend.stop("run")
     metadata = backend.metadata_path(workspace.key)
@@ -110,12 +126,19 @@ async def test_native_terminal_env_cwd_output_and_hooks(tmp_path, monkeypatch):
     monkeypatch.setenv("TRACKER_TEST_SECRET", "never inherit")
     await backend.start("run", workspace, AgentProfile(), {"MODEL_TEST_SECRET": "profile key"})
     try:
-        terminal = await backend.file_or_terminal("run", {
-            "op": "terminal_create", "command": sys.executable,
-            "args": ["-c", "import os; print(os.getcwd()); print(os.environ.get('MODEL_TEST_SECRET')); "
-                     "print(os.environ.get('TRACKER_TEST_SECRET')); print(os.environ.get('EXTRA'))"],
-            "env": [{"name": "EXTRA", "value": "terminal value"}],
-        })
+        terminal = await backend.file_or_terminal(
+            "run",
+            {
+                "op": "terminal_create",
+                "command": sys.executable,
+                "args": [
+                    "-c",
+                    "import os; print(os.getcwd()); print(os.environ.get('MODEL_TEST_SECRET')); "
+                    "print(os.environ.get('TRACKER_TEST_SECRET')); print(os.environ.get('EXTRA'))",
+                ],
+                "env": [{"name": "EXTRA", "value": "terminal value"}],
+            },
+        )
         proc = backend.names["run"]["terminals"][terminal["terminal_id"]]["proc"]
         await asyncio.wait_for(proc.wait(), 10)
         result = await backend.file_or_terminal("run", {"op": "terminal_output", **terminal})
@@ -132,15 +155,23 @@ async def test_timeouts_and_nonzero_commands_are_reported_without_losing_workspa
     _, backend, workspace = await prepared(tmp_path)
     await backend.start("run", workspace, AgentProfile(), {})
     try:
-        with pytest.raises(TimeoutError):
+        with pytest.raises(FactoryError) as error:
             await backend.hook("run", "sleep 120", 500)
+        assert error.value.code == "hook_timeout"
         with pytest.raises(FactoryError, match="hook failed"):
             await backend.hook("run", "exit 7", 10000)
-        terminal = await backend.file_or_terminal("run", {
-            "op": "terminal_create", "command": sys.executable, "args": ["-c", "raise SystemExit(7)"],
-        })
+        terminal = await backend.file_or_terminal(
+            "run",
+            {
+                "op": "terminal_create",
+                "command": sys.executable,
+                "args": ["-c", "raise SystemExit(7)"],
+            },
+        )
         await asyncio.wait_for(backend.names["run"]["terminals"][terminal["terminal_id"]]["proc"].wait(), 10)
-        assert (await backend.file_or_terminal("run", {"op": "terminal_output", **terminal}))["exit_status"] == {"exit_code": 7}
+        assert (await backend.file_or_terminal("run", {"op": "terminal_output", **terminal}))[
+            "exit_status"
+        ] == {"exit_code": 7}
     finally:
         await backend.stop("run")
     assert Path(workspace.path).exists()
@@ -155,9 +186,14 @@ async def test_windows_command_wrapper_with_spaces(tmp_path):
     )
     await backend.start("run", workspace, AgentProfile(), {})
     try:
-        terminal = await backend.file_or_terminal("run", {
-            "op": "terminal_create", "command": str(wrapper), "args": ["argument with spaces"],
-        })
+        terminal = await backend.file_or_terminal(
+            "run",
+            {
+                "op": "terminal_create",
+                "command": str(wrapper),
+                "args": ["argument with spaces"],
+            },
+        )
         await asyncio.wait_for(backend.names["run"]["terminals"][terminal["terminal_id"]]["proc"].wait(), 10)
         result = await backend.file_or_terminal("run", {"op": "terminal_output", **terminal})
         assert result["exit_status"] == {"exit_code": 0}, result
@@ -205,8 +241,12 @@ async def test_cancel_kills_descendants_and_keeps_other_task_running(tmp_path):
             f"p=subprocess.Popen([sys.executable,'-c',{child!r}]); "
             "Path('pid.txt').write_text(str(p.pid)); time.sleep(120)"
         )
-        await backend.file_or_terminal("run", {"op": "terminal_create", "command": sys.executable, "args": ["-c", code]})
-        await backend.file_or_terminal("other", {"op": "terminal_create", "command": sys.executable, "args": ["-c", code]})
+        await backend.file_or_terminal(
+            "run", {"op": "terminal_create", "command": sys.executable, "args": ["-c", code]}
+        )
+        await backend.file_or_terminal(
+            "other", {"op": "terminal_create", "command": sys.executable, "args": ["-c", code]}
+        )
         paths = [Path(w.path) / "pid.txt" for w in (workspace, second)]
         await wait_until(lambda: all(p.exists() and p.read_text() for p in paths))
         first_pid, second_pid = [int(p.read_text()) for p in paths]
@@ -230,7 +270,7 @@ async def test_service_crash_stops_supervisor_and_its_descendants(tmp_path):
         f"    backend = LocalBackend(Path({str(tmp_path / 'data')!r}), Settings(), {'a' * 16!r})\n"
         "    workspace = backend.read_workspace('task')\n"
         "    await backend.start('run', workspace, AgentProfile(), {})\n"
-        "    command = \"import os,time; from pathlib import Path; "
+        '    command = "import os,time; from pathlib import Path; '
         "Path('pid.txt').write_text(str(os.getpid())); time.sleep(120)\"\n"
         "    await backend.spawn('run', [sys.executable, '-c', command])\n"
         f"    while not Path({str(gate)!r}).exists():\n        await asyncio.sleep(.05)\n"
@@ -260,9 +300,13 @@ async def native_engine(tmp_path, gate=None):
     settings.profiles[0].command = [sys.executable, str(AGENT), *([str(gate)] if gate else [])]
     # Keep validation cross-platform and use the exact interpreter installed for this test.
     workflow_path = Path(settings.sources[0].workflow)
-    workflow_path.write_text(workflow_path.read_text(encoding="utf-8").replace(
-        "polling:", "validation:\n  - " + json.dumps([sys.executable, "-c", "print('validated')"]) + "\npolling:"
-    ), encoding="utf-8")
+    workflow_path.write_text(
+        workflow_path.read_text(encoding="utf-8").replace(
+            "polling:",
+            "validation:\n  - " + json.dumps([sys.executable, "-c", "print('validated')"]) + "\npolling:",
+        ),
+        encoding="utf-8",
+    )
     store.save_settings(settings)
     engine = Orchestrator(store, demo=True)
     await engine.configure_sources()
@@ -278,10 +322,13 @@ async def test_two_real_acp_agents_parallel_resume_correction_and_terminal_clean
         first, second = [await engine.decide(f"demo:{i}", "approve") for i in (1, 2)]
         await engine.tick()
         assert len(engine.running) == 2
-        await wait_until(lambda: all(
-            (r := store.get("runs", run["id"])).get("workspace")
-            and (Path(r["workspace"]["path"]) / "result.txt").exists() for run in (first, second)
-        ))
+        await wait_until(
+            lambda: all(
+                (r := store.get("runs", run["id"])).get("workspace")
+                and (Path(r["workspace"]["path"]) / "result.txt").exists()
+                for run in (first, second)
+            )
+        )
         gate.touch()
         await asyncio.wait_for(asyncio.gather(*list(engine.running.values())), 30)
         runs = [store.get("runs", r["id"]) for r in (first, second)]
@@ -303,7 +350,10 @@ async def test_two_real_acp_agents_parallel_resume_correction_and_terminal_clean
         await engine.tick(force=True)
         assert not workspace.exists()
         assert store.get("runs", corrected["id"])["workspace_removed"]
-        assert b"also export this" in (store.directory / "artifacts" / corrected["id"] / "changes.patch").read_bytes()
+        assert (
+            b"also export this"
+            in (store.directory / "artifacts" / corrected["id"] / "changes.patch").read_bytes()
+        )
         assert Path(runs[1]["workspace"]["path"]).exists()
     finally:
         await engine.close()
@@ -335,7 +385,9 @@ async def test_modes_diagnostics_and_legacy_approvals(tmp_path, monkeypatch):
     settings = Settings.model_validate({})
     assert settings.execution_mode == "local"
     assert isinstance(build_backend(settings, tmp_path), LocalBackend)
-    assert isinstance(build_backend(settings.model_copy(update={"execution_mode": "podman"}), tmp_path), PodmanBackend)
+    assert isinstance(
+        build_backend(settings.model_copy(update={"execution_mode": "podman"}), tmp_path), PodmanBackend
+    )
     settings.profiles = [AgentProfile(command=["missing-dark-factory-agent"])]
     backend = build_backend(settings, tmp_path)
 

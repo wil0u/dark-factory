@@ -24,9 +24,25 @@ ARTIFACT_LIMIT = 128 * 1024 * 1024
 
 def local_environment(extra=None):
     allowed = {
-        "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "COMSPEC", "PATHEXT", "LANG",
-        "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
-        "SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMDRIVE", "HOMEDRIVE", "HOMEPATH",
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "COMSPEC",
+        "PATHEXT",
+        "LANG",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "SYSTEMDRIVE",
+        "HOMEDRIVE",
+        "HOMEPATH",
     }
     env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
     for key, value in (extra or {}).items():
@@ -64,9 +80,18 @@ class LocalBackend:
 
     async def git(self, repository, *args, env=None):
         proc = await asyncio.create_subprocess_exec(
-            "git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
-            "-c", "core.pager=cat", "-C", str(repository), *args,
-            env=env or local_environment(), stdout=asyncio.subprocess.PIPE,
+            "git",
+            "-c",
+            "core.hooksPath=" + os.devnull,
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.pager=cat",
+            "-C",
+            str(repository),
+            *args,
+            env=env or local_environment(),
+            stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
         )
@@ -78,7 +103,9 @@ class LocalBackend:
             await proc.wait()
             raise
         if proc.returncode:
-            raise FactoryError("git_command_failed", "Git operation failed; check repository and worktree state")
+            raise FactoryError(
+                "git_command_failed", "Git operation failed; check repository and worktree state"
+            )
         return stdout
 
     def metadata_path(self, key):
@@ -92,16 +119,23 @@ class LocalBackend:
         expected = self.root / digest(value.repository)[:16] / key
         path = Path(value.path)
         if (
-            value.key != key or not value.repository or not value.branch
-            or path != expected or path.is_symlink() or path.resolve() != expected
-            or not path.is_relative_to(self.root) or path == self.root
+            value.key != key
+            or not value.repository
+            or not value.branch
+            or path != expected
+            or path.is_symlink()
+            or path.resolve() != expected
+            or not path.is_relative_to(self.root)
+            or path == self.root
         ):
             raise FactoryError("invalid_workspace", "Workspace ownership or path does not match")
         return value
 
     async def verify(self, workspace):
         path = Path(workspace.path)
-        common = (await self.git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")).decode().strip()
+        common = (
+            (await self.git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")).decode().strip()
+        )
         branch = (await self.git(path, "symbolic-ref", "--short", "HEAD")).decode().strip()
         if str(Path(common).resolve()) != workspace.repository or branch != workspace.branch:
             raise FactoryError("workspace_changed", "Workspace repository or branch changed")
@@ -109,7 +143,7 @@ class LocalBackend:
         await self.git(path, "merge-base", "--is-ancestor", workspace.base_sha, "HEAD")
 
     async def prepare(self, key, source, sha):
-        common = (await self.git(source.repository, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        common = await self.git(source.repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
         repository = str(Path(common.decode().strip()).resolve())
         lock = self.locks.setdefault(repository, asyncio.Lock())
         async with lock:
@@ -125,8 +159,12 @@ class LocalBackend:
                 raise FactoryError("workspace_exists", "An unmanaged path occupies the workspace")
             path.parent.mkdir(parents=True, exist_ok=True)
             workspace = Workspace(
-                key=key, path=str(path), repository=repository, base_sha=sha,
-                branch=f"dark-factory/{self.namespace}/{key}", created_now=True,
+                key=key,
+                path=str(path),
+                repository=repository,
+                base_sha=sha,
+                branch=f"dark-factory/{self.namespace}/{key}",
+                created_now=True,
             )
             # Record ownership before starting Git so interrupted preparation can be recovered safely.
             metadata.write_text(workspace.model_dump_json(), encoding="utf-8")
@@ -138,7 +176,13 @@ class LocalBackend:
         git = shutil.which("git")
         checks.append({"name": "git", "ready": bool(git)})
         for profile in self.settings.profiles:
-            checks.append({"name": profile.id, "command": profile.command, "ready": bool(shutil.which(profile.command[0]))})
+            checks.append(
+                {
+                    "name": profile.id,
+                    "command": profile.command,
+                    "ready": bool(shutil.which(profile.command[0])),
+                }
+            )
         for source in self.settings.sources:
             try:
                 await self.git(source.repository, "rev-parse", "--git-common-dir")
@@ -157,7 +201,12 @@ class LocalBackend:
         await self.verify(owned)
         if any(s["workspace"].key == owned.key for s in self.names.values()):
             raise FactoryError("workspace_active", "Workspace is already running")
-        self.names[name] = {"workspace": owned, "env": local_environment(env), "processes": [], "terminals": {}}
+        self.names[name] = {
+            "workspace": owned,
+            "env": local_environment(env),
+            "processes": [],
+            "terminals": {},
+        }
 
     def workspace_path(self, name):
         return self.names[name]["workspace"].path
@@ -169,7 +218,9 @@ class LocalBackend:
         if not executable:
             raise FactoryError("agent_not_found", "Local executable is missing; run doctor")
         command = [executable, *command[1:]]
-        payload = base64.b64encode(json.dumps({"command": command, "owner_pid": os.getpid()}).encode()).decode()
+        payload = base64.b64encode(
+            json.dumps({"command": command, "owner_pid": os.getpid()}).encode()
+        ).decode()
         if getattr(sys, "frozen", False):
             helper = Path(sys.executable).with_name("DarkFactoryCLI.exe")
             launcher = [str(helper), "--local-process", payload]
@@ -178,9 +229,14 @@ class LocalBackend:
             helper = files("dark_factory.runtime").joinpath("local_process.py")
             launcher = [getattr(sys, "_base_executable", sys.executable), str(helper), payload]
         proc = await asyncio.create_subprocess_exec(
-            *launcher, cwd=kwargs.pop("cwd", self.workspace_path(name)),
+            *launcher,
+            cwd=kwargs.pop("cwd", self.workspace_path(name)),
             env=env,
-            **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}),
+            **(
+                {"creationflags": subprocess.CREATE_NO_WINDOW}
+                if os.name == "nt"
+                else {"start_new_session": True}
+            ),
             **kwargs,
         )
         state["processes"].append(proc)
@@ -188,8 +244,12 @@ class LocalBackend:
 
     async def spawn_agent(self, name, profile):
         return await self.spawn(
-            name, profile.command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, limit=LIMIT,
+            name,
+            profile.command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=LIMIT,
         )
 
     async def kill(self, proc):
@@ -249,9 +309,13 @@ class LocalBackend:
             env = {**local_environment(extra), **state["env"], **extra}
             try:
                 proc = await self.spawn(
-                    name, [data["command"], *(data.get("args") or [])],
-                    cwd=str(self.confined(name, data.get("cwd"))), env=env,
-                    stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                    name,
+                    [data["command"], *(data.get("args") or [])],
+                    cwd=str(self.confined(name, data.get("cwd"))),
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=log,
                 )
             except BaseException:
                 log.close()
@@ -266,7 +330,8 @@ class LocalBackend:
             with terminal["path"].open("rb") as stream:
                 output = stream.read(limit + 1)
             return {
-                "output": output[:limit].decode(errors="replace"), "truncated": len(output) > limit,
+                "output": output[:limit].decode(errors="replace"),
+                "truncated": len(output) > limit,
                 "exit_status": {"exit_code": proc.returncode} if proc.returncode is not None else None,
             }
         if op in {"terminal_kill", "terminal_release"}:
@@ -281,8 +346,11 @@ class LocalBackend:
     async def hook(self, name, script, timeout_ms):
         with tempfile.TemporaryFile() as output:
             proc = await self.spawn(
-                name, [bash_command(), "--noprofile", "--norc", "-s"],
-                stdin=asyncio.subprocess.PIPE, stdout=output, stderr=output,
+                name,
+                [bash_command(), "--noprofile", "--norc", "-s"],
+                stdin=asyncio.subprocess.PIPE,
+                stdout=output,
+                stderr=output,
             )
             try:
                 await asyncio.wait_for(proc.communicate(script.encode()), timeout_ms / 1000)
@@ -290,6 +358,10 @@ class LocalBackend:
                     raise FactoryError("hook_failed", "Local hook failed")
                 output.seek(0)
                 return {"output": output.read(65536).decode(errors="replace")}
+            except TimeoutError as exc:
+                raise FactoryError(
+                    "hook_timeout", f"Hook exceeded its {timeout_ms / 1000:g} s timeout"
+                ) from exc
             finally:
                 await self.kill(proc)
 
@@ -300,17 +372,28 @@ class LocalBackend:
             await self.git(workspace.path, "read-tree", "HEAD", env=env)
             await self.git(workspace.path, "add", "--all", "--", ".", env=env)
             patch = await self.git(
-                workspace.path, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv",
-                workspace.base_sha, "--", env=env,
+                workspace.path,
+                "diff",
+                "--cached",
+                "--binary",
+                "--no-ext-diff",
+                "--no-textconv",
+                workspace.base_sha,
+                "--",
+                env=env,
             )
-            names = await self.git(workspace.path, "diff", "--cached", "--name-status", workspace.base_sha, "--", env=env)
+            names = await self.git(
+                workspace.path, "diff", "--cached", "--name-status", workspace.base_sha, "--", env=env
+            )
             bundle = Path(temp) / "changes.bundle"
             await self.git(workspace.path, "bundle", "create", str(bundle), "refs/heads/" + workspace.branch)
             if len(patch) > ARTIFACT_LIMIT or bundle.stat().st_size > ARTIFACT_LIMIT:
                 raise FactoryError("artifacts_too_large", "Artifacts exceed 128 MiB")
             result = {
-                "base_sha": workspace.base_sha, "branch": workspace.branch,
-                "files": names.decode(errors="replace"), "patch_sha256": hashlib.sha256(patch).hexdigest(),
+                "base_sha": workspace.base_sha,
+                "branch": workspace.branch,
+                "files": names.decode(errors="replace"),
+                "patch_sha256": hashlib.sha256(patch).hexdigest(),
                 "execution_mode": self.mode,
             }
             directory = Path(directory)

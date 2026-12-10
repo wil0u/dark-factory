@@ -18,22 +18,30 @@ def windows_job():
 
     class Basic(ctypes.Structure):
         _fields_ = [
-            ("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64),
-            ("flags", wintypes.DWORD), ("min_working_set", ctypes.c_size_t),
-            ("max_working_set", ctypes.c_size_t), ("active_processes", wintypes.DWORD),
-            ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD),
+            ("process_time", ctypes.c_int64),
+            ("job_time", ctypes.c_int64),
+            ("flags", wintypes.DWORD),
+            ("min_working_set", ctypes.c_size_t),
+            ("max_working_set", ctypes.c_size_t),
+            ("active_processes", wintypes.DWORD),
+            ("affinity", ctypes.c_size_t),
+            ("priority", wintypes.DWORD),
             ("scheduling", wintypes.DWORD),
         ]
 
     class IO(ctypes.Structure):
-        _fields_ = [(name, ctypes.c_uint64) for name in (
-            "read_ops", "write_ops", "other_ops", "read_bytes", "write_bytes", "other_bytes"
-        )]
+        _fields_ = [
+            (name, ctypes.c_uint64)
+            for name in ("read_ops", "write_ops", "other_ops", "read_bytes", "write_bytes", "other_bytes")
+        ]
 
     class Extended(ctypes.Structure):
         _fields_ = [
-            ("basic", Basic), ("io", IO), ("process_memory", ctypes.c_size_t),
-            ("job_memory", ctypes.c_size_t), ("peak_process", ctypes.c_size_t),
+            ("basic", Basic),
+            ("io", IO),
+            ("process_memory", ctypes.c_size_t),
+            ("job_memory", ctypes.c_size_t),
+            ("peak_process", ctypes.c_size_t),
             ("peak_job", ctypes.c_size_t),
         ]
 
@@ -81,7 +89,10 @@ def main(payload):
     threading.Thread(target=monitor, daemon=True).start()
     try:
         result = subprocess.run(
-            command, stdin=sys.stdin.buffer, stdout=sys.stdout.buffer, stderr=sys.stderr.buffer,
+            command,
+            stdin=sys.stdin.buffer,
+            stdout=sys.stdout.buffer,
+            stderr=sys.stderr.buffer,
             creationflags=subprocess.CREATE_NO_WINDOW if job else 0,
         )
         return result.returncode

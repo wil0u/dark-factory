@@ -23,7 +23,8 @@ class LocalAgent(Agent):
 
     async def prompt(self, session_id, prompt, **kwargs):
         permission = await self.conn.request_permission(
-            session_id, ToolCallProgress(tool_call_id="edit"),
+            session_id,
+            ToolCallProgress(tool_call_id="edit"),
             [PermissionOption(option_id="once", name="Once", kind="allow_once")],
         )
         assert permission.outcome.option_id == "once"

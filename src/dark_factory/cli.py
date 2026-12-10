@@ -108,9 +108,7 @@ def main(argv=None):
 
         store = Store(directory)
         try:
-            result = asyncio.run(
-                build_backend(store.settings(), directory).doctor()
-            )
+            result = asyncio.run(build_backend(store.settings(), directory).doctor())
             print(json.dumps(result, indent=2))
             if not result["ready"]:
                 raise SystemExit(1)

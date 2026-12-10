@@ -157,8 +157,12 @@ class ACPSession:
             else:
                 command = self.backend.agent_command(self.name, self.profile)
                 self.proc = await asyncio.create_subprocess_exec(
-                    *command, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE, limit=10 * 1024 * 1024,
+                    *command,
+                    env=env,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    limit=10 * 1024 * 1024,
                     **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
                 )
             self.stderr_task = asyncio.create_task(self.drain_stderr())
@@ -177,7 +181,11 @@ class ACPSession:
             )
             if initialized.protocol_version != 1:
                 raise FactoryError("protocol_incompatible", "Agent must support ACP v1")
-            cwd = self.backend.workspace_path(self.name) if hasattr(self.backend, "workspace_path") else "/workspace"
+            cwd = (
+                self.backend.workspace_path(self.name)
+                if hasattr(self.backend, "workspace_path")
+                else "/workspace"
+            )
             session = await asyncio.wait_for(
                 self.conn.new_session(cwd=cwd, mcp_servers=[]), self.config.read_timeout_ms / 1000
             )

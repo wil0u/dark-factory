@@ -67,7 +67,10 @@ async def test_real_rootless_runtime_preflight():
     assert result["rootless"] and result["cgroup_version"] == "v2"
 
 
-def bridge():
+def bridge(monkeypatch):
+    # The bridge normally runs in Linux/WSL; emulate its UID when testing its RPC on Windows.
+    if not hasattr(os, "getuid"):
+        monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
     path = Path(__file__).parents[1] / "src/dark_factory/runtime/bridge.py"
     spec = importlib.util.spec_from_file_location("tested_bridge", path)
     module = importlib.util.module_from_spec(spec)
@@ -100,7 +103,7 @@ async def test_hook_timeout_is_reported_as_such(monkeypatch):
 
 
 def test_bridge_reports_hook_timeout_instead_of_failing(monkeypatch):
-    module = bridge()
+    module = bridge(monkeypatch)
 
     def expired(args, *, input=None, timeout=120):
         raise subprocess.TimeoutExpired(args, timeout)
