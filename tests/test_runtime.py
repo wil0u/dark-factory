@@ -1,9 +1,15 @@
 import importlib.util
+import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
+from dark_factory import execution
+from dark_factory.config import Hooks
+from dark_factory.domain import FactoryError
 from dark_factory.execution import PodmanBackend
 from dark_factory.instance import InstanceLock
 
@@ -59,3 +65,53 @@ def test_runtime_namespaces_and_protocol_command_are_isolated():
 async def test_real_rootless_runtime_preflight():
     result = await PodmanBackend().doctor()
     assert result["rootless"] and result["cgroup_version"] == "v2"
+
+
+def bridge():
+    path = Path(__file__).parents[1] / "src/dark_factory/runtime/bridge.py"
+    spec = importlib.util.spec_from_file_location("tested_bridge", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def test_hook_rpc_timeout_follows_the_hook_timeout(monkeypatch):
+    calls = []
+
+    async def fake_process(args, *, input=None, timeout=120):
+        calls.append(timeout)
+        return json.dumps({"ok": True, "result": {"output": "ok"}}).encode()
+
+    monkeypatch.setattr(execution, "process", fake_process)
+    result = await PodmanBackend().hook("df-" + "0" * 32, "echo ok", 600000)
+    assert result == {"output": "ok"}
+    # A 10-minute hook must not be cut by the default 180 s RPC limit.
+    assert calls == [600 + execution.HOOK_RPC_MARGIN]
+
+
+async def test_hook_timeout_is_reported_as_such(monkeypatch):
+    async def fake_process(args, *, input=None, timeout=120):
+        return json.dumps({"ok": True, "result": {"timed_out": True, "output": ""}}).encode()
+
+    monkeypatch.setattr(execution, "process", fake_process)
+    with pytest.raises(FactoryError) as error:
+        await PodmanBackend().hook("df-" + "0" * 32, "sleep 999", 1000)
+    assert error.value.code == "hook_timeout"
+
+
+def test_bridge_reports_hook_timeout_instead_of_failing(monkeypatch):
+    module = bridge()
+
+    def expired(args, *, input=None, timeout=120):
+        raise subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(module, "owned", lambda name: {})
+    monkeypatch.setattr(module, "checked", expired)
+    result = module.main({"op": "hook", "name": "df-" + "0" * 32, "script": "sleep 999", "timeout": 1})
+    assert result == {"timed_out": True, "output": ""}
+
+
+def test_hook_timeout_has_an_upper_bound():
+    with pytest.raises(ValidationError):
+        Hooks(timeout_ms=3600001)
+    assert Hooks(timeout_ms=3600000).timeout_ms == 3600000

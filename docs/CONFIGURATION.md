@@ -19,8 +19,8 @@ Le front matter est un mapping YAML suivi d’un prompt Liquid strict (`issue` e
 |---|---|
 | `tracker` | `kind`, `provider`, `active_states`, `terminal_states`, `required_labels` |
 | `polling` | `interval_ms`, défaut 30000 |
-| `agent` | `handoff`, `max_turns`, `max_retry_backoff_ms`, limites globale/par état, délais de lecture/tour/stall |
-| `hooks` | `after_create`, `before_run`, `after_run`, `before_remove`, `timeout_ms` |
+| `agent` | `handoff`, `max_turns`, `max_retry_backoff_ms`, limites globale/par état, délais de lecture/tour/stall. `turn_timeout_ms` borne la durée totale d’un tour ; `stall_timeout_ms` borne le silence de l’agent |
+| `hooks` | `after_create`, `before_run`, `after_run`, `before_remove`, `timeout_ms` (défaut 60000, maximum 3600000 ; un dépassement donne l’erreur `hook_timeout`) |
 | `validation` | Liste de commandes, chaque commande étant un tableau d’arguments |
 | `validation_timeout_ms` | Délai par commande de validation, défaut 120000 |
 

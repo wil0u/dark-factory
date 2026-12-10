@@ -194,17 +194,22 @@ class ACPSession:
             pass
 
     async def turn(self, prompt):
-        self.client.last_activity = time.monotonic()
+        started = self.client.last_activity = time.monotonic()
         pending = asyncio.create_task(
             self.conn.prompt(session_id=self.session_id, prompt=[TextContentBlock(text=prompt)])
         )
         try:
             while not pending.done():
                 await asyncio.wait({pending}, timeout=0.25)
-                silence = time.monotonic() - self.client.last_activity
+                if pending.done():
+                    break
+                current = time.monotonic()
+                # stall_timeout_ms bounds silence; turn_timeout_ms bounds the whole turn, even when
+                # the agent keeps reporting activity.
+                silence = current - self.client.last_activity
                 if self.config.stall_timeout_ms > 0 and silence * 1000 > self.config.stall_timeout_ms:
                     raise FactoryError("agent_stalled", "Agent stopped reporting activity", retryable=True)
-                if silence * 1000 > self.config.turn_timeout_ms:
+                if (current - started) * 1000 > self.config.turn_timeout_ms:
                     raise FactoryError("turn_timeout", "Agent turn timed out", retryable=True)
                 if self.proc.returncode is not None and not pending.done():
                     raise FactoryError(
