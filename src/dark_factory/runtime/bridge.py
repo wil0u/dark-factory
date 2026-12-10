@@ -223,11 +223,15 @@ def main(data):
         )
     if op == "hook":
         owned(data["name"])
-        output = checked(
-            ["podman", "exec", "-i", "-w", "/workspace", data["name"], "bash", "-s"],
-            input=data["script"].encode(),
-            timeout=data["timeout"],
-        )
+        try:
+            output = checked(
+                ["podman", "exec", "-i", "-w", "/workspace", data["name"], "bash", "-s"],
+                input=data["script"].encode(),
+                timeout=data["timeout"],
+            )
+        except subprocess.TimeoutExpired:
+            # The caller stops or restarts the container afterwards, which ends the hook's processes.
+            return {"timed_out": True, "output": ""}
         return {"output": output[:65536].decode(errors="replace")}
     raise ValueError("Unknown runtime operation")
 

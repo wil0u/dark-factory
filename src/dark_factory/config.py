@@ -28,7 +28,7 @@ class Hooks(BaseModel):
     before_run: str | None = None
     after_run: str | None = None
     before_remove: str | None = None
-    timeout_ms: int = Field(default=60000, gt=0)
+    timeout_ms: int = Field(default=60000, gt=0, le=3600000)
 
 
 class AgentConfig(BaseModel):

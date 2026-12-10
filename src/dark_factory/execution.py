@@ -12,6 +12,9 @@ from pathlib import Path
 
 from .domain import AgentProfile, FactoryError, Source, Workspace
 
+# Time left to the WSL/Podman round trip once a hook has reached its own timeout.
+HOOK_RPC_MARGIN = 30
+
 
 async def process(args, *, input=None, timeout=120):
     proc = await asyncio.create_subprocess_exec(
@@ -82,9 +85,11 @@ class PodmanBackend:
             ]
         return ["python3", "-c", self.code]
 
-    async def rpc(self, op, **payload):
+    async def rpc(self, op, *, rpc_timeout=180, **payload):
         try:
-            raw = await process(self.command(), input=json.dumps({"op": op, **payload}).encode(), timeout=180)
+            raw = await process(
+                self.command(), input=json.dumps({"op": op, **payload}).encode(), timeout=rpc_timeout
+            )
             result = json.loads(raw)
         except (OSError, ValueError, TimeoutError, FactoryError) as exc:
             raise FactoryError(
@@ -137,7 +142,14 @@ class PodmanBackend:
         return await self.rpc("container_op", name=name, script=self.ops, data=data)
 
     async def hook(self, name: str, script: str, timeout_ms: int):
-        return await self.rpc("hook", name=name, script=script, timeout=timeout_ms / 1000)
+        timeout = timeout_ms / 1000
+        # The bridge enforces the hook's own timeout; the outer RPC only needs a margin on top of it.
+        result = await self.rpc(
+            "hook", name=name, script=script, timeout=timeout, rpc_timeout=timeout + HOOK_RPC_MARGIN
+        )
+        if result.get("timed_out"):
+            raise FactoryError("hook_timeout", f"Hook exceeded its {timeout:g} s timeout")
+        return result
 
     async def stop(self, name: str):
         await self.rpc("stop", name=name)
