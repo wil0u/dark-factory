@@ -4,9 +4,18 @@ import hashlib
 import json
 import re
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, get_args
 
 from pydantic import BaseModel, Field, field_validator
+
+# Every status a stored run may have. Issues (tracked tickets) mirror their run's status,
+# plus the states that only exist before or after a run.
+RunStatus = Literal[
+    "queued", "running", "retrying", "awaiting_review", "completed", "failed", "interrupted", "stale"
+]
+IssueStatus = Literal[RunStatus, "detected", "ignored", "reviewed"]
+RUN_STATUSES = frozenset(get_args(RunStatus))
+ISSUE_STATUSES = RUN_STATUSES | {"detected", "ignored", "reviewed"}
 
 
 def now() -> str:
