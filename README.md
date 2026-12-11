@@ -110,3 +110,7 @@ Le test Podman réel est opt-in : `DF_RUN_SANDBOX=1 uv run pytest -m sandbox`. L
 Pour un smoke test en lecture seule sur un vrai board, définir `DF_LIVE_WORKFLOW` avec le chemin du workflow configuré et exécuter `uv run pytest -m integration`.
 
 Pour reprendre ou évaluer l’implémentation : [architecture](docs/ARCHITECTURE.md), [configuration et contrats](docs/CONFIGURATION.md), [adaptation de la spec et limites](docs/CONFORMANCE.md).
+
+## Licence
+
+Dark Factory est distribué sous la [licence Apache 2.0](LICENSE). Les contributions proposées par pull request sont acceptées sous cette même licence (section 5 de la licence).

@@ -6,6 +6,8 @@ build-backend = "hatchling.build"
 name = "dark-factory"
 version = "0.1.0"
 description = "Human-approved coding orchestration over ACP"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.14"
 dependencies = [
   "agent-client-protocol==1.1.0", "fastapi>=0.115,<1", "uvicorn>=0.34,<1",
