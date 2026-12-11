@@ -48,12 +48,3 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
-      # The built UI is committed under src/dark_factory/static. Reject any change to it
-      # that the sources do not reproduce, so minified code cannot slip in unreviewed.
-      - name: Check committed frontend build
-        run: |
-          if [ -n "$(git status --porcelain -- src/dark_factory/static)" ]; then
-            git status --porcelain -- src/dark_factory/static
-            echo "::error::src/dark_factory/static does not match the frontend build. Run npm run build in frontend/ and commit the result."
-            exit 1
-          fi

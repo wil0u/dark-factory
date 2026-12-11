@@ -25,6 +25,8 @@ dark-factory = "dark_factory.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dark_factory"]
+# The frontend build is not versioned (see .gitignore): include it when present.
+artifacts = ["src/dark_factory/static/"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
