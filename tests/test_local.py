@@ -219,8 +219,14 @@ def alive(pid):
             return api.WaitForSingleObject(handle, 0) == 0x102
         finally:
             api.CloseHandle(handle)
-    status = Path(f"/proc/{pid}/stat")
-    if status.exists() and status.read_text().split()[2] == "Z":
+    # A zombie still answers os.kill; /proc tells it apart. The process may exit between any
+    # two checks, and /proc then raises instead of returning: that also means it is gone.
+    try:
+        if Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z":
+            return False
+    except FileNotFoundError:
+        pass
+    except ProcessLookupError:
         return False
     try:
         os.kill(pid, 0)
