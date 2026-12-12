@@ -13,6 +13,8 @@ npm.cmd --prefix frontend run build
 uv run dark-factory desktop --demo
 ```
 
+L’interface compilée (`src/dark_factory/static/`) n’est pas versionnée : elle est générée par `npm run build`, à relancer après chaque modification de `frontend/`. Sans elle, le serveur affiche une page invitant à la construire.
+
 La démonstration crée son propre dépôt Git et trois tickets fictifs. L’agent déterministe communique réellement en ACP et produit un patch ; **aucun modèle ni board distant n’est appelé et aucune sandbox n’est testée par cette démonstration**. Le bandeau de l’interface l’indique explicitement.
 
 Pour utiliser un navigateur plutôt que la fenêtre desktop :
