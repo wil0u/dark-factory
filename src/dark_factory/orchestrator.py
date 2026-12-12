@@ -114,7 +114,7 @@ class Orchestrator:
 
     async def start(self):
         interrupted = False
-        for run in self.store.all("runs"):
+        for run in self.store.find("runs", "status", {"running", "queued", "retrying"}):
             if run["status"] in {"running", "queued", "retrying"}:
                 interrupted = True
                 run.update(
@@ -292,7 +292,7 @@ class Orchestrator:
         if not item["eligible"]:
             await self.cancel_issue(item, "eligibility_changed")
         if workflow.terminal(issue) and item.get("run_id") not in self.running:
-            for candidate in self.store.all("runs"):
+            for candidate in self.store.find("runs", "issue_id", [issue.id]):
                 # All attempts for this ticket are eligible, including superseded workspaces.
                 run = self.store.get("runs", candidate["id"])
                 if (
@@ -432,9 +432,7 @@ class Orchestrator:
 
     async def dispatch(self):
         queued = [
-            r
-            for r in self.store.all("runs")
-            if r["status"] in {"queued", "retrying"} and r["due_at"] <= time.time()
+            r for r in self.store.find("runs", "status", {"queued", "retrying"}) if r["due_at"] <= time.time()
         ]
 
         def rank(run):
@@ -714,7 +712,7 @@ class Orchestrator:
                 finally:
                     await backend.stop(name)
             await backend.cleanup(run["workspace_key"])
-            for related in self.store.all("runs"):
+            for related in self.store.find("runs", "workspace_key", [run["workspace_key"]]):
                 if related["workspace_key"] == run["workspace_key"]:
                     related["workspace"] = None
                     related["workspace_removed"] = True
@@ -723,21 +721,18 @@ class Orchestrator:
             await self.emit({"event": "cleanup_failed", "run_id": run["id"]})
 
     def state(self):
-        runs = self.store.all("runs")
+        retrying = self.store.find("runs", "status", ["retrying"])
         return {
             "generated_at": now(),
             "demo": self.demo,
             "execution_mode": self.execution_mode,
             "counts": {
                 "running": len(self.running),
-                "retrying": sum(r["status"] == "retrying" for r in runs),
+                "retrying": len(retrying),
             },
-            "running": [r for r in runs if r["id"] in self.running],
-            "retrying": [r for r in runs if r["status"] == "retrying"],
-            "agent_totals": {
-                key: sum((r.get("tokens") or {}).get(key, 0) for r in runs)
-                for key in ["input_tokens", "output_tokens", "total_tokens"]
-            },
+            "running": self.store.find("runs", "id", self.running),
+            "retrying": retrying,
+            "agent_totals": self.store.token_totals(),
             "rate_limits": None,
             "last_error": self.last_error,
             "sources": [
