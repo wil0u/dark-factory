@@ -6,6 +6,9 @@ from pathlib import Path
 
 from .domain import Settings, now
 
+# Run fields the orchestrator looks up often enough to be indexed (see Store.find).
+RUN_INDEXES = {"id", "status", "issue_id", "workspace_key"}
+
 
 class Store:
     """Local operator journal. Only the orchestrator writes issue/run decisions."""
@@ -21,6 +24,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, value TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS runs_status ON runs (json_extract(value, '$.status'));
+            CREATE INDEX IF NOT EXISTS runs_issue_id ON runs (json_extract(value, '$.issue_id'));
+            CREATE INDEX IF NOT EXISTS runs_workspace_key ON runs (json_extract(value, '$.workspace_key'));
         """)
         self.db.commit()
 
@@ -49,6 +55,30 @@ class Store:
         return [
             json.loads(row[0]) for row in self.db.execute(f"SELECT value FROM {table} ORDER BY rowid DESC")
         ]
+
+    def find(self, table: str, field: str, values) -> list[dict]:
+        """Rows whose `field` is one of `values`, most recently written first.
+
+        Uses the expression indexes above instead of decoding the whole table.
+        """
+        assert table == "runs" and field in RUN_INDEXES
+        values = list(values)
+        if not values:
+            return []
+        column = "id" if field == "id" else f"json_extract(value, '$.{field}')"
+        marks = ",".join("?" * len(values))
+        return [
+            json.loads(row[0])
+            for row in self.db.execute(
+                f"SELECT value FROM {table} WHERE {column} IN ({marks}) ORDER BY rowid DESC", values
+            )
+        ]
+
+    def token_totals(self) -> dict[str, int]:
+        """Token usage summed over every run, computed by SQLite without loading the runs."""
+        keys = ["input_tokens", "output_tokens", "total_tokens"]
+        sums = ",".join(f"COALESCE(SUM(json_extract(value, '$.tokens.{key}')), 0)" for key in keys)
+        return dict(zip(keys, self.db.execute(f"SELECT {sums} FROM runs").fetchone(), strict=True))
 
     def event(self, event: dict) -> int:
         cursor = self.db.execute("INSERT INTO events(at,value) VALUES (?,?)", (now(), json.dumps(event)))
