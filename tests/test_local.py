@@ -334,7 +334,7 @@ async def test_two_real_acp_agents_parallel_resume_correction_and_terminal_clean
         runs = [store.get("runs", r["id"]) for r in (first, second)]
         assert all(r["status"] == "awaiting_review" for r in runs), runs
         assert all(r["validations"][0]["exit_code"] == 0 for r in runs)
-        assert all(any(e["event"] == "permission_allowed" for e in r["events"]) for r in runs)
+        assert all(any(e["event"] == "permission_allowed" for e in store.run_events(r["id"])) for r in runs)
         assert runs[0]["workspace"]["branch"] != runs[1]["workspace"]["branch"]
         corrected = await engine.decide("demo:1", "correct", "Keep working")
         assert corrected["workspace_key"] == first["workspace_key"]

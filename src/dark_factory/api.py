@@ -145,7 +145,7 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
 
     @app.get("/api/v1/runs/{run_id}")
     async def run(run_id: str):
-        value = store.get("runs", run_id)
+        value = store.run_with_events(run_id)
         if not value:
             raise FactoryError("run_not_found", "Unknown execution")
         return value

@@ -6,6 +6,9 @@ from pathlib import Path
 
 from .domain import Settings, now
 
+# Activity entries kept per run, as when they were stored inside the run itself.
+RUN_EVENT_LIMIT = 250
+
 # Run fields the orchestrator looks up often enough to be indexed (see Store.find).
 RUN_INDEXES = {"id", "status", "issue_id", "workspace_key"}
 
@@ -24,6 +27,10 @@ class Store:
             CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS run_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, at TEXT NOT NULL,
+                value TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS run_events_run_id ON run_events (run_id, id);
             CREATE INDEX IF NOT EXISTS runs_status ON runs (json_extract(value, '$.status'));
             CREATE INDEX IF NOT EXISTS runs_issue_id ON runs (json_extract(value, '$.issue_id'));
             CREATE INDEX IF NOT EXISTS runs_workspace_key ON runs (json_extract(value, '$.workspace_key'));
@@ -79,6 +86,39 @@ class Store:
         keys = ["input_tokens", "output_tokens", "total_tokens"]
         sums = ",".join(f"COALESCE(SUM(json_extract(value, '$.tokens.{key}')), 0)" for key in keys)
         return dict(zip(keys, self.db.execute(f"SELECT {sums} FROM runs").fetchone(), strict=True))
+
+    def add_run_event(self, run_id: str, event: dict):
+        """Append to a run's activity without rewriting the run; keep its last RUN_EVENT_LIMIT entries.
+
+        Kept apart from the `events` table: that one is the global SSE feed, trimmed across all runs.
+        """
+        self.db.execute(
+            "INSERT INTO run_events(run_id,at,value) VALUES (?,?,?)", (run_id, now(), json.dumps(event))
+        )
+        self.db.execute(
+            """DELETE FROM run_events WHERE run_id=? AND id <= (
+                SELECT id FROM run_events WHERE run_id=? ORDER BY id DESC LIMIT 1 OFFSET ?)""",
+            (run_id, run_id, RUN_EVENT_LIMIT),
+        )
+        self.db.commit()
+
+    def run_events(self, run_id: str) -> list[dict]:
+        return [
+            {"at": at, **json.loads(value)}
+            for at, value in self.db.execute(
+                "SELECT at,value FROM run_events WHERE run_id=? ORDER BY id", (run_id,)
+            )
+        ]
+
+    def run_with_events(self, run_id: str) -> dict | None:
+        """A run as the API serves it, with its activity under `events`.
+
+        Runs written before the run_events table keep their activity inside the run.
+        """
+        run = self.get("runs", run_id)
+        if run is not None:
+            run["events"] = (run.get("events", []) + self.run_events(run_id))[-RUN_EVENT_LIMIT:]
+        return run
 
     def event(self, event: dict) -> int:
         cursor = self.db.execute("INSERT INTO events(at,value) VALUES (?,?)", (now(), json.dumps(event)))

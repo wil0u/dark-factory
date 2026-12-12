@@ -392,7 +392,6 @@ class Orchestrator:
                 "tokens": None,
                 "turn_count": 0,
                 "correction": message[:20000],
-                "events": [],
                 "artifacts": None,
                 "workspace": None,
                 "validations": [],
@@ -508,7 +507,7 @@ class Orchestrator:
                 import json
 
                 value = json.loads(self.secrets.redact(json.dumps(value), secret_values))
-            run["events"] = (run["events"] + [{"at": now(), **value}])[-250:]
+            self.store.add_run_event(run["id"], value)
             if value.get("session_id"):
                 run["session_id"] = value["session_id"]
             if value.get("usage"):
