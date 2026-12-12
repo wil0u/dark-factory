@@ -55,8 +55,15 @@ class Orchestrator:
     def execution_mode(self):
         return getattr(self.backend, "mode", "demo" if self.demo else self.settings.execution_mode)
 
+    def run_mode(self, run):
+        """Execution mode a run was approved with.
+
+        Runs stored before the field existed were demo or Podman runs.
+        """
+        return run.get("execution_mode", "demo" if self.demo else "podman")
+
     def backend_for(self, run):
-        mode = run.get("execution_mode", "demo" if self.demo else "podman")
+        mode = self.run_mode(run)
         if mode not in self.backends:
             self.backends[mode] = build_backend(
                 self.settings.model_copy(update={"execution_mode": mode}), self.store.directory
@@ -291,7 +298,7 @@ class Orchestrator:
                 if (
                     run["issue_id"] == issue.id
                     and run.get("workspace")
-                    and run.get("execution_mode", "demo" if self.demo else "podman") == self.execution_mode
+                    and self.run_mode(run) == self.execution_mode
                     and (run.get("artifacts") or run.get("execution_mode") == "local")
                 ):
                     await self.cleanup_terminal(run)
@@ -301,7 +308,7 @@ class Orchestrator:
         if not entry or entry["workflow"].error:
             return False
         return (
-            run.get("execution_mode", "demo" if self.demo else "podman") == self.execution_mode
+            self.run_mode(run) == self.execution_mode
             and run["issue_fingerprint"] == issue.fingerprint()
             and run["workflow_hash"] == entry["workflow"].hash
             and run["routing_hash"] == digest(entry["source"].model_dump())
@@ -354,7 +361,7 @@ class Orchestrator:
             previous = self.store.get("runs", item.get("run_id", ""))
             # A correction/resume keeps its approved baseline and persistent workspace.
             if previous and action in {"resume", "correct"}:
-                if previous.get("execution_mode", "demo" if self.demo else "podman") != self.execution_mode:
+                if self.run_mode(previous) != self.execution_mode:
                     raise FactoryError(
                         "execution_mode_changed",
                         "Start a new run in the current mode; old results are preserved",
