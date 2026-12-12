@@ -1,4 +1,4 @@
-"""The orchestrator's hot paths must not decode the whole run history (issue #4, point 3a)."""
+"""The orchestrator must not decode or rewrite the whole run history (issue #4, points 3a and 3b)."""
 
 import asyncio
 import time
@@ -6,7 +6,7 @@ import time
 import pytest
 
 from dark_factory.orchestrator import Orchestrator
-from dark_factory.store import Store
+from dark_factory.store import RUN_EVENT_LIMIT, Store
 
 HISTORY = 500
 
@@ -108,3 +108,46 @@ def test_state_and_dispatch_only_decode_active_runs(store, decoded):
 
     assert {r["id"] for r in decoded} == {"retry-due", "queued-later", "live"}
     assert len(decoded) < 10
+
+
+# Point 3b: run activity lives in its own table instead of inside each run.
+
+
+def test_run_events_keep_the_last_entries_of_each_run_only(tmp_path):
+    store = Store(tmp_path)
+    for index in range(RUN_EVENT_LIMIT + 40):
+        store.add_run_event("a", {"event": "agent_update", "index": index})
+    store.add_run_event("b", {"event": "session_started"})
+
+    events = store.run_events("a")
+    assert len(events) == RUN_EVENT_LIMIT
+    assert [e["index"] for e in events] == list(range(40, RUN_EVENT_LIMIT + 40))
+    assert all(e["at"] for e in events)
+    assert [e["event"] for e in store.run_events("b")] == ["session_started"]
+    store.close()
+
+
+def test_run_with_events_serves_new_and_legacy_runs(tmp_path):
+    store = Store(tmp_path)
+    store.put("runs", "new", {"id": "new", "status": "running"})
+    store.add_run_event("new", {"event": "preparing_workspace"})
+    store.add_run_event("new", {"event": "session_started", "session_id": "s"})
+    legacy = [{"at": "2026-01-01T00:00:00+00:00", "event": "turn_completed"}]
+    store.put("runs", "legacy", {"id": "legacy", "status": "completed", "events": legacy})
+
+    new = store.run_with_events("new")
+    assert [e["event"] for e in new["events"]] == ["preparing_workspace", "session_started"]
+    assert "events" not in store.get("runs", "new")
+    assert store.run_with_events("legacy")["events"] == legacy
+    assert store.run_with_events("missing") is None
+    store.close()
+
+
+def test_stored_run_stays_small_however_long_the_activity(tmp_path):
+    store = Store(tmp_path)
+    store.put("runs", "r", {"id": "r", "status": "running"})
+    for _ in range(RUN_EVENT_LIMIT):
+        store.add_run_event("r", {"event": "agent_update", "data": {"text": "x" * 200}})
+    (size,) = store.db.execute("SELECT length(value) FROM runs WHERE id='r'").fetchone()
+    assert size < 100
+    store.close()

@@ -44,6 +44,10 @@ def test_real_acp_demo_approval_review_and_restart(tmp_path):
         assert run["status"] == "awaiting_review", run
         assert run["session_id"]
         assert "Démonstration ACP" in run["final_message"]
+        # The activity is served with the run but stored apart from it (issue #4, point 3b).
+        assert [e["event"] for e in run["events"]][:2] == ["preparing_workspace", "session_started"]
+        assert "turn_completed" in [e["event"] for e in run["events"]]
+        assert "events" not in client.app.state.orchestrator.store.get("runs", run_id)
         patch = client.get(f"/api/v1/runs/{run_id}/artifacts/changes.patch")
         assert patch.status_code == 200 and b"def greet" in patch.content
         assert client.get(f"/api/v1/runs/{run_id}/artifacts/changes.bundle").content.startswith(
