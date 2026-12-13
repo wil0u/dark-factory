@@ -1,4 +1,5 @@
 import { AppRoute } from '../types/factory';
+import { Icon } from './Icon';
 
 interface SidebarProps {
   activeRoute: AppRoute;
@@ -7,6 +8,7 @@ interface SidebarProps {
   runningCount: number;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  demo: boolean;
 }
 
 export function Sidebar({
@@ -16,6 +18,7 @@ export function Sidebar({
   runningCount,
   mobileOpen,
   onCloseMobile,
+  demo,
 }: SidebarProps) {
   const handleNav = (route: AppRoute) => {
     onNavigate(route);
@@ -46,9 +49,7 @@ export function Sidebar({
             aria-label="Fermer le menu"
             className="md:hidden p-1 rounded text-light-on-surface-variant hover:bg-light-surface-container"
           >
-            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-              close
-            </span>
+            <Icon name="close" size={20} />
           </button>
         </div>
 
@@ -65,18 +66,10 @@ export function Sidebar({
             }`}
           >
             <span className="flex items-center gap-gutter-sm">
-              <span
-                className={`material-symbols-outlined text-[18px] ${
-                  activeRoute === 'tickets' ? 'text-light-primary' : ''
-                }`}
-                aria-hidden="true"
-              >
-                inbox
-              </span>
+              <Icon name="inbox" className={activeRoute === 'tickets' ? 'text-light-primary' : ''} />
               <span>Mes tickets</span>
             </span>
             <span
-              role="status"
               className="inline-flex items-center justify-center px-gutter-sm py-0.5 rounded-full bg-light-surface-container text-light-on-surface-variant font-label text-label-sm tabular-nums"
             >
               <span>{ticketCount}</span>
@@ -94,20 +87,12 @@ export function Sidebar({
             }`}
           >
             <span className="flex items-center gap-gutter-sm">
-              <span
-                className={`material-symbols-outlined text-[18px] ${
-                  activeRoute === 'executions' ? 'text-light-primary' : ''
-                }`}
-                aria-hidden="true"
-              >
-                play_circle
-              </span>
+              <Icon name="play_circle" className={activeRoute === 'executions' ? 'text-light-primary' : ''} />
               <span>Exécutions</span>
             </span>
             {runningCount > 0 ? (
               <span
-                role="status"
-                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-0.5 rounded-full bg-status-info-bg text-status-info-fg font-label text-label-sm tabular-nums"
+                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-0.5 rounded-full bg-status-info-bg text-status-info-fg font-label text-label-sm tabular-nums"
               >
                 <span
                   className="inline-block w-1.5 h-1.5 rounded-full bg-status-info-fg animate-pulse"
@@ -117,8 +102,7 @@ export function Sidebar({
               </span>
             ) : (
               <span
-                role="status"
-                className="inline-flex items-center justify-center px-gutter-sm py-0.5 rounded-full bg-light-surface-container text-light-on-surface-variant font-label text-label-sm tabular-nums"
+                  className="inline-flex items-center justify-center px-gutter-sm py-0.5 rounded-full bg-light-surface-container text-light-on-surface-variant font-label text-label-sm tabular-nums"
               >
                 <span>0</span>
               </span>
@@ -136,14 +120,7 @@ export function Sidebar({
             }`}
           >
             <span className="flex items-center gap-gutter-sm">
-              <span
-                className={`material-symbols-outlined text-[18px] ${
-                  activeRoute === 'configuration' ? 'text-light-primary' : ''
-                }`}
-                aria-hidden="true"
-              >
-                tune
-              </span>
+              <Icon name="tune" className={activeRoute === 'configuration' ? 'text-light-primary' : ''} />
               <span>Configuration</span>
             </span>
           </button>
@@ -158,7 +135,7 @@ export function Sidebar({
             aria-hidden="true"
           />
           <span className="font-label text-label-md text-light-on-surface">
-            Démonstration locale
+            {demo ? 'Démonstration locale' : 'Espace personnel'}
           </span>
         </div>
         <p className="px-gutter-xs font-body text-body-sm text-light-on-surface-variant">

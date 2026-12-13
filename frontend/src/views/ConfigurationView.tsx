@@ -1,115 +1,199 @@
-import { useMemo, useState } from 'react';
-import {
-  DiagnosticCheck,
-  ExecutionMode,
-  FactoryConfig,
-  SourceConnection,
-} from '../types/factory';
+import { useEffect, useMemo, useState } from 'react';
+import { api } from '../api';
+import { Icon } from '../components/Icon';
+import { PageHeader } from '../components/common';
+import type { ExecutionMode, FactoryState, Settings } from '../types/factory';
 
 interface ConfigurationViewProps {
-  config: FactoryConfig;
-  onChangeMode: (mode: ExecutionMode) => void;
-  onSaveJson: (jsonText: string) => { ok: boolean; error?: string };
-  onVerifySource: (sourceName: SourceConnection['name']) => void;
-  onSaveSecret: (name: string, value: string) => void;
-  onRunDiagnostics: () => void;
-  isRunningDiagnostics: boolean;
-  verifyingSource: SourceConnection['name'] | null;
+  state: FactoryState | null;
+  onSaved: () => void;
   onRefresh: () => void;
   isRefreshing: boolean;
 }
 
-export function ConfigurationView({
-  config,
-  onChangeMode,
-  onSaveJson,
-  onVerifySource,
-  onSaveSecret,
-  onRunDiagnostics,
-  isRunningDiagnostics,
-  verifyingSource,
-  onRefresh,
-  isRefreshing,
-}: ConfigurationViewProps) {
-  const [jsonDraft, setJsonDraft] = useState(config.jsonText);
-  const [jsonFeedback, setJsonFeedback] = useState<{
-    type: 'success' | 'error';
-    message: string;
-  } | null>(null);
+type Feedback = { type: 'success' | 'error'; message: string } | null;
 
-  const [secretName, setSecretName] = useState('gitlab-personal');
-  const [secretValue, setSecretValue] = useState('glpat-xxxxxxxxxxxx');
-  const [savedSecretRef, setSavedSecretRef] = useState('keyring:gitlab-personal');
+type Verification =
+  | { status: 'checking' }
+  | { status: 'ok'; identity: string; boards: string[] }
+  | { status: 'error'; message: string };
+
+interface DoctorResult {
+  ready: boolean;
+  execution_mode?: string;
+  checks?: { name: string; ready: boolean; command?: string[] }[];
+  error?: { message: string };
+  [key: string]: unknown;
+}
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function FeedbackLine({ feedback }: { feedback: Feedback }) {
+  if (!feedback) return null;
+  return (
+    <div
+      role="status"
+      className={`px-gutter-md py-gutter-sm rounded font-body text-body-sm flex items-center gap-gutter-sm break-words ${
+        feedback.type === 'success' ? 'bg-status-success-bg text-status-success-fg' : 'bg-status-error-bg text-status-error-fg'
+      }`}
+    >
+      <Icon name={feedback.type === 'success' ? 'check_circle' : 'error'} size={16} />
+      <span className="min-w-0">{feedback.message}</span>
+    </div>
+  );
+}
+
+function ModeCard({ mode, current, disabled, title, description, onSelect }: {
+  mode: ExecutionMode;
+  current: string;
+  disabled: boolean;
+  title: string;
+  description: string;
+  onSelect: (mode: ExecutionMode) => void;
+}) {
+  const selected = current === mode;
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      disabled={disabled}
+      onClick={() => onSelect(mode)}
+      className={`text-left p-gutter-md rounded flex items-start gap-gutter-sm transition-colors duration-100 disabled:opacity-60 ${
+        selected
+          ? 'border-2 border-light-primary bg-light-secondary-container/25'
+          : 'border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low'
+      }`}
+    >
+      <Icon
+        name={selected ? 'radio_button_checked' : 'radio_button_unchecked'}
+        className={`mt-0.5 ${selected ? 'text-light-primary' : 'text-light-on-surface-variant'}`}
+      />
+      <div className="flex flex-col gap-gutter-xs">
+        <span className="font-title text-title-sm text-light-on-surface">{title}</span>
+        <span className="font-body text-body-sm text-light-on-surface-variant">{description}</span>
+      </div>
+    </button>
+  );
+}
+
+export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: ConfigurationViewProps) {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [jsonDraft, setJsonDraft] = useState('');
+  const [jsonFeedback, setJsonFeedback] = useState<Feedback>(null);
+  const [saving, setSaving] = useState(false);
+  const [verifications, setVerifications] = useState<Record<string, Verification>>({});
+  const [secretName, setSecretName] = useState('');
+  const [secretValue, setSecretValue] = useState('');
+  const [secretFeedback, setSecretFeedback] = useState<Feedback>(null);
+  const [doctor, setDoctor] = useState<DoctorResult | null>(null);
+  const [doctorError, setDoctorError] = useState('');
+  const [runningDoctor, setRunningDoctor] = useState(false);
+
+  const show = (value: Settings) => {
+    setSettings(value);
+    setJsonDraft(JSON.stringify(value, null, 2));
+  };
+
+  useEffect(() => {
+    api<Settings>('/settings')
+      .then(show)
+      .catch((e) => setJsonFeedback({ type: 'error', message: `Lecture de la configuration impossible : ${message(e)}` }));
+  }, []);
+
+  const parsedDraft = useMemo(() => {
+    try {
+      return JSON.parse(jsonDraft) as Settings;
+    } catch {
+      return null;
+    }
+  }, [jsonDraft]);
+  const saved = settings ? JSON.stringify(settings, null, 2) : '';
+  const dirty = Boolean(settings) && jsonDraft !== saved;
+  const draftMode = parsedDraft?.execution_mode || settings?.execution_mode || 'local';
+  const lineCount = Math.max(12, jsonDraft.split('\n').length);
 
   const handleModeClick = (mode: ExecutionMode) => {
-    onChangeMode(mode);
+    if (!parsedDraft) return;
+    setJsonDraft(JSON.stringify({ ...parsedDraft, execution_mode: mode }, null, 2));
+    setJsonFeedback(null);
+  };
+
+  const handleSave = async () => {
+    let value: unknown;
     try {
-      const parsed = JSON.parse(jsonDraft);
-      parsed.executionMode = mode;
-      setJsonDraft(JSON.stringify(parsed, null, 2));
-    } catch {
-      // Keep draft untouched if user is currently editing invalid JSON
+      value = JSON.parse(jsonDraft);
+    } catch (e) {
+      setJsonFeedback({ type: 'error', message: `Erreur de syntaxe JSON : ${message(e)}` });
+      return;
+    }
+    setSaving(true);
+    try {
+      show(await api<Settings>('/settings', 'PUT', value));
+      setDoctor(null);
+      setVerifications({});
+      setJsonFeedback({ type: 'success', message: 'Configuration enregistrée.' });
+      onSaved();
+    } catch (e) {
+      setJsonFeedback({ type: 'error', message: message(e) });
+    } finally {
+      setSaving(false);
     }
   };
 
-  const lineCount = useMemo(() => {
-    const count = jsonDraft.split('\n').length;
-    return Math.max(12, count);
-  }, [jsonDraft]);
-
-  const handleSaveConfigClick = () => {
-    const res = onSaveJson(jsonDraft);
-    if (res.ok) {
-      setJsonFeedback({
-        type: 'success',
-        message: 'Configuration enregistrée dans ~/.config/dark-factory/config.json',
-      });
-    } else {
-      setJsonFeedback({
-        type: 'error',
-        message: res.error || 'JSON invalide.',
-      });
+  const verify = async (sourceId: string) => {
+    setVerifications((prev) => ({ ...prev, [sourceId]: { status: 'checking' } }));
+    try {
+      const result = await api<{ user: { id: string; name?: string | null }; boards: { id: string; name: string }[] }>(
+        `/connections/${encodeURIComponent(sourceId)}/boards`
+      );
+      setVerifications((prev) => ({
+        ...prev,
+        [sourceId]: {
+          status: 'ok',
+          identity: result.user.name || result.user.id,
+          boards: result.boards.map((board) => board.name || board.id),
+        },
+      }));
+    } catch (e) {
+      setVerifications((prev) => ({ ...prev, [sourceId]: { status: 'error', message: message(e) } }));
     }
   };
 
-  const handleSaveSecretClick = () => {
-    const trimmed = secretName.trim() || 'secret';
-    onSaveSecret(trimmed, secretValue);
-    setSavedSecretRef(`keyring:${trimmed}`);
+  const saveSecret = async () => {
+    const name = secretName.trim();
+    try {
+      await api('/secrets', 'POST', { name, value: secretValue });
+      setSecretValue('');
+      setSecretFeedback({ type: 'success', message: `Secret enregistré. Référence : keyring:${name}` });
+    } catch (e) {
+      setSecretFeedback({ type: 'error', message: message(e) });
+    }
   };
+
+  const runDoctor = async () => {
+    setRunningDoctor(true);
+    setDoctorError('');
+    try {
+      setDoctor(await api<DoctorResult>('/doctor', 'POST'));
+    } catch (e) {
+      setDoctorError(message(e));
+    } finally {
+      setRunningDoctor(false);
+    }
+  };
+
+  const sourceErrors = Object.fromEntries((state?.sources ?? []).map((source) => [source.id, source]));
 
   return (
     <main className="flex-1 px-page-margin py-gutter-xl flex flex-col gap-gutter-xl max-w-5xl">
-      {/* En-tête de page */}
-      <header className="flex flex-wrap items-start justify-between gap-gutter-xl">
-        <div className="flex flex-col gap-gutter-xs">
-          <span className="font-mono text-mono-xs text-light-primary tracking-wider uppercase">
-            PARAMÈTRES DE L&apos;ATELIER
-          </span>
-          <h1 className="font-headline text-headline-lg text-light-on-surface text-balance">
-            Votre environnement
-          </h1>
-          <p className="font-body text-body-md text-light-on-surface-variant text-pretty">
-            Connectez vos boards, choisissez vos agents et votre mode d&apos;exécution.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={isRefreshing}
-          className="shrink-0 inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary"
-        >
-          <span
-            className={`material-symbols-outlined text-[16px] ${
-              isRefreshing ? 'animate-spin' : ''
-            }`}
-            aria-hidden="true"
-          >
-            refresh
-          </span>
-          <span>{isRefreshing ? 'Actualisation...' : 'Actualiser'}</span>
-        </button>
-      </header>
+      <PageHeader
+        eyebrow="PARAMÈTRES DE L'ATELIER"
+        title="Votre environnement"
+        subtitle="Connectez vos boards, choisissez vos agents et votre mode d'exécution."
+        onRefresh={onRefresh}
+        isRefreshing={isRefreshing}
+      />
 
       {/* Section 1 : Sources et profils d'agents */}
       <section
@@ -121,108 +205,50 @@ export function ConfigurationView({
             Sources et profils d&apos;agents
           </h2>
           <p className="font-body text-body-sm text-light-on-surface-variant">
-            Définissez le mode d&apos;isolation de l&apos;agent et la configuration JSON de vos dépôts et boards.
+            Associez chaque fichier WORKFLOW.md à un dépôt local. Les secrets utilisent uniquement des références.
           </p>
         </div>
 
-        {/* Sélecteur Mode d'exécution */}
         <div className="flex flex-col gap-gutter-sm">
-          <span className="font-label text-label-md text-light-on-surface">
+          <span id="mode-label" className="font-label text-label-md text-light-on-surface">
             Mode d&apos;exécution
           </span>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
-            <button
-              type="button"
-              onClick={() => handleModeClick('local')}
-              className={`text-left p-gutter-md rounded flex items-start gap-gutter-sm transition-colors duration-100 ${
-                config.executionMode === 'local'
-                  ? 'border-2 border-light-primary bg-light-secondary-container/25'
-                  : 'border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low'
-              }`}
-            >
-              <span
-                className={`material-symbols-outlined text-[18px] mt-0.5 shrink-0 ${
-                  config.executionMode === 'local'
-                    ? 'text-light-primary'
-                    : 'text-light-on-surface-variant'
-                }`}
-                aria-hidden="true"
-              >
-                {config.executionMode === 'local'
-                  ? 'radio_button_checked'
-                  : 'radio_button_unchecked'}
-              </span>
-              <div className="flex flex-col gap-gutter-xs">
-                <span className="font-title text-title-sm text-light-on-surface">
-                  Local — worktrees Git
-                </span>
-                <span className="font-body text-body-sm text-light-on-surface-variant">
-                  L&apos;agent travaille directement dans un worktree dédié sur votre poste.
-                </span>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleModeClick('podman')}
-              className={`text-left p-gutter-md rounded flex items-start gap-gutter-sm transition-colors duration-100 ${
-                config.executionMode === 'podman'
-                  ? 'border-2 border-light-primary bg-light-secondary-container/25'
-                  : 'border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low'
-              }`}
-            >
-              <span
-                className={`material-symbols-outlined text-[18px] mt-0.5 shrink-0 ${
-                  config.executionMode === 'podman'
-                    ? 'text-light-primary'
-                    : 'text-light-on-surface-variant'
-                }`}
-                aria-hidden="true"
-              >
-                {config.executionMode === 'podman'
-                  ? 'radio_button_checked'
-                  : 'radio_button_unchecked'}
-              </span>
-              <div className="flex flex-col gap-gutter-xs">
-                <span className="font-title text-title-sm text-light-on-surface">
-                  Isolé — Podman
-                </span>
-                <span className="font-body text-body-sm text-light-on-surface-variant">
-                  Exécution confinée dans un conteneur sans racine.
-                </span>
-              </div>
-            </button>
+          <div role="radiogroup" aria-labelledby="mode-label" className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
+            <ModeCard
+              mode="local"
+              current={draftMode}
+              disabled={!parsedDraft}
+              title="Local — worktrees Git"
+              description="L'agent travaille directement dans un worktree dédié sur votre poste."
+              onSelect={handleModeClick}
+            />
+            <ModeCard
+              mode="podman"
+              current={draftMode}
+              disabled={!parsedDraft}
+              title="Isolé — Podman"
+              description="Exécution confinée dans un conteneur sans racine."
+              onSelect={handleModeClick}
+            />
           </div>
 
-          {/* Avertissement en mode local */}
-          {config.executionMode === 'local' && (
-            <div
-              role="region"
-              aria-label="Avertissement mode local"
-              className="flex items-start gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-status-attention-bg text-status-attention-fg"
-            >
-              <span
-                className="material-symbols-outlined text-[18px] mt-0.5 shrink-0"
-                aria-hidden="true"
-              >
-                warning
-              </span>
+          {draftMode === 'local' && (
+            <div className="flex items-start gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-status-attention-bg text-status-attention-fg">
+              <Icon name="warning" className="mt-0.5" />
               <p className="font-body text-body-sm">
-                En mode local, l&apos;agent exécute les commandes sur votre machine dans le worktree du ticket. Relisez toujours le diff avant validation.
+                L&apos;agent s&apos;exécute sur votre machine dans un worktree par tâche. Les demandes ponctuelles de permission
+                sont autorisées après acceptation du ticket. Relisez toujours le diff avant validation.
               </p>
             </div>
           )}
         </div>
 
-        {/* Éditeur JSON monospace avec numéros de ligne */}
         <div className="flex flex-col gap-gutter-sm">
           <div className="flex items-center justify-between gap-gutter-md">
             <label htmlFor="json-config-editor" className="font-label text-label-md text-light-on-surface">
-              Configuration JSON
+              Configuration de l&apos;application
             </label>
-            <span className="font-mono text-mono-xs text-light-on-surface-variant">
-              ~/.config/dark-factory/config.json
-            </span>
+            {dirty && <span className="font-body text-body-sm text-status-attention-fg">Modifications non enregistrées</span>}
           </div>
           <div className="rounded border border-light-outline-variant bg-light-surface-container-low overflow-hidden flex font-mono text-mono-xs">
             <div
@@ -238,87 +264,77 @@ export function ConfigurationView({
               value={jsonDraft}
               onChange={(e) => {
                 setJsonDraft(e.target.value);
-                if (jsonFeedback) setJsonFeedback(null);
+                setJsonFeedback(null);
               }}
+              disabled={!settings}
               spellCheck={false}
               rows={lineCount}
               className="p-gutter-md text-light-on-surface bg-transparent leading-relaxed flex-1 resize-y font-mono text-mono-xs focus:outline-none overflow-x-auto whitespace-pre"
             />
           </div>
 
-          {jsonFeedback && (
-            <div
-              role="status"
-              className={`px-gutter-md py-gutter-sm rounded font-body text-body-sm flex items-center gap-gutter-sm ${
-                jsonFeedback.type === 'success'
-                  ? 'bg-status-success-bg text-status-success-fg'
-                  : 'bg-status-error-bg text-status-error-fg'
-              }`}
-            >
-              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-                {jsonFeedback.type === 'success' ? 'check_circle' : 'error'}
-              </span>
-              <span>{jsonFeedback.message}</span>
-            </div>
-          )}
+          <FeedbackLine feedback={jsonFeedback} />
 
           <div className="flex items-center justify-end">
             <button
               type="button"
-              onClick={handleSaveConfigClick}
-              className="inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100"
+              onClick={handleSave}
+              disabled={!settings || saving}
+              className="inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100 disabled:opacity-45"
             >
-              <span>Enregistrer la configuration</span>
+              {saving ? 'Enregistrement...' : 'Enregistrer la configuration'}
             </button>
           </div>
         </div>
 
-        {/* Vérification par source */}
         <div className="flex flex-col gap-gutter-sm pt-gutter-md border-t border-light-outline-variant">
-          <h3 className="font-title text-title-sm text-light-on-surface">
-            Sources connectées
-          </h3>
-          <div className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
-            {config.sources.map((src) => {
-              const isVerifying = verifyingSource === src.name;
-              return (
-                <div
-                  key={src.name}
-                  className="p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md"
-                >
-                  <div className="flex flex-col gap-gutter-xs">
-                    <span className="font-mono text-mono-sm text-light-on-surface font-medium">
-                      {src.name}
-                    </span>
-                    {src.connected ? (
-                      <span className="font-body text-body-sm text-status-success-fg">
-                        Connecté en tant que{' '}
-                        <span className="font-mono text-mono-xs">{src.identity}</span> · Boards :{' '}
-                        <span className="font-mono text-mono-xs">
-                          {src.boards?.join(', ')}
+          <h3 className="font-title text-title-sm text-light-on-surface">Sources connectées</h3>
+          {!settings?.sources.length ? (
+            <p className="font-body text-body-sm text-light-on-surface-variant">
+              Aucune source configurée. Ajoutez-en une dans <span className="font-mono text-mono-xs">sources</span> puis enregistrez.
+            </p>
+          ) : (
+            <div className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
+              {settings.sources.map((source) => {
+                const check = verifications[source.id];
+                const reported = sourceErrors[source.id];
+                return (
+                  <div key={source.id} className="p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+                    <div className="flex flex-col gap-gutter-xs min-w-0">
+                      <span className="font-mono text-mono-sm text-light-on-surface font-medium">{source.id}</span>
+                      <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{source.repository}</span>
+                      {check?.status === 'ok' ? (
+                        <span className="font-body text-body-sm text-status-success-fg">
+                          Connecté en tant que <span className="font-mono text-mono-xs">{check.identity}</span>
+                          {check.boards.length > 0 && (
+                            <>
+                              {' '}· Boards : <span className="font-mono text-mono-xs">{check.boards.join(', ')}</span>
+                            </>
+                          )}
                         </span>
-                      </span>
-                    ) : (
-                      <span className="font-body text-body-sm text-status-error-fg">
-                        {src.errorMessage} (
-                        <span className="font-mono text-mono-xs">{src.secretRef}</span>)
-                      </span>
-                    )}
+                      ) : check?.status === 'error' ? (
+                        <span className="font-body text-body-sm text-status-error-fg break-words">{check.message}</span>
+                      ) : reported?.error ? (
+                        <span className="font-body text-body-sm text-status-error-fg break-words">{reported.error.message}</span>
+                      ) : reported?.user ? (
+                        <span className="font-body text-body-sm text-light-on-surface-variant">
+                          Connecté en tant que <span className="font-mono text-mono-xs">{reported.user.name || reported.user.id}</span>
+                        </span>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={check?.status === 'checking'}
+                      onClick={() => verify(source.id)}
+                      className="shrink-0 inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
+                    >
+                      {check?.status === 'checking' ? 'Vérification...' : 'Vérifier la connexion et les boards'}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={isVerifying}
-                    onClick={() => onVerifySource(src.name)}
-                    className="shrink-0 inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
-                  >
-                    {isVerifying
-                      ? 'Vérification...'
-                      : 'Vérifier la connexion et les boards'}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </section>
 
@@ -345,6 +361,7 @@ export function ConfigurationView({
               id="secret-name"
               type="text"
               value={secretName}
+              placeholder="gitlab-personal"
               onChange={(e) => setSecretName(e.target.value)}
               className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface focus:border-light-primary focus:outline-none"
             />
@@ -356,6 +373,7 @@ export function ConfigurationView({
             <input
               id="secret-value"
               type="password"
+              autoComplete="off"
               value={secretValue}
               onChange={(e) => setSecretValue(e.target.value)}
               className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface focus:border-light-primary focus:outline-none"
@@ -364,27 +382,16 @@ export function ConfigurationView({
           <div className="col-span-12 sm:col-span-3 flex justify-end">
             <button
               type="button"
-              onClick={handleSaveSecretClick}
-              className="w-full inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100"
+              onClick={saveSecret}
+              disabled={!secretName.trim() || !secretValue}
+              className="w-full inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100 disabled:opacity-45"
             >
-              <span>Enregistrer le secret</span>
+              Enregistrer le secret
             </button>
           </div>
         </div>
 
-        {/* Confirmation d'enregistrement */}
-        <div
-          role="status"
-          className="px-gutter-md py-gutter-sm rounded bg-status-success-bg text-status-success-fg font-body text-body-sm flex items-center gap-gutter-sm"
-        >
-          <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-            check_circle
-          </span>
-          <span>
-            Secret enregistré. Référence :{' '}
-            <span className="font-mono text-mono-xs font-medium">{savedSecretRef}</span>
-          </span>
-        </div>
+        <FeedbackLine feedback={secretFeedback} />
       </section>
 
       {/* Section 3 : Environnement d'exécution */}
@@ -398,46 +405,59 @@ export function ConfigurationView({
               Environnement d&apos;exécution
             </h2>
             <p className="font-body text-body-sm text-light-on-surface-variant">
-              Vérifiez la disponibilité des outils locaux requis par les worktrees et les agents.
+              Diagnostic du mode enregistré : {settings?.execution_mode === 'podman' ? 'Isolé — Podman' : 'Local — worktrees Git'}.
+              {dirty && ' Enregistrez la configuration avant de lancer le diagnostic.'}
             </p>
           </div>
           <button
             type="button"
-            disabled={isRunningDiagnostics}
-            onClick={onRunDiagnostics}
+            disabled={runningDoctor || dirty || !settings}
+            onClick={runDoctor}
             className="shrink-0 inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
           >
-            <span>
-              {isRunningDiagnostics ? 'Diagnostic en cours...' : 'Lancer le diagnostic'}
-            </span>
+            {runningDoctor ? 'Diagnostic en cours...' : 'Lancer le diagnostic'}
           </button>
         </div>
 
-        <ul className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
-          {config.diagnostics.map((item: DiagnosticCheck) => (
-            <li
-              key={item.id}
-              className="px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-md"
-            >
-              <span
-                className={`font-body text-body-md font-medium ${
-                  item.ok ? 'text-status-success-fg' : 'text-status-error-fg'
-                }`}
-              >
-                {item.ok ? '✓' : '✕'} {item.label}
-              </span>
-              <span
-                className={
-                  item.ok
-                    ? 'font-mono text-mono-xs text-light-on-surface-variant'
-                    : 'font-body text-body-sm text-light-on-surface-variant'
-                }
-              >
-                {item.detail}
-              </span>
-            </li>
-          ))}
-        </ul>
+        {doctorError && <FeedbackLine feedback={{ type: 'error', message: doctorError }} />}
+
+        {doctor && (
+          <div className="flex flex-col gap-gutter-sm">
+            <FeedbackLine
+              feedback={
+                doctor.ready
+                  ? { type: 'success', message: 'Environnement prêt.' }
+                  : { type: 'error', message: doctor.error?.message || 'Environnement incomplet : voir les vérifications ci-dessous.' }
+              }
+            />
+            {doctor.checks ? (
+              <ul className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
+                {doctor.checks.map((item) => (
+                  <li key={item.name} className="px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-md">
+                    <span className={`font-body text-body-md font-medium ${item.ready ? 'text-status-success-fg' : 'text-status-error-fg'}`}>
+                      {item.ready ? '✓' : '✕'} {item.name}
+                    </span>
+                    {item.command && (
+                      <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{item.command.join(' ')}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : typeof doctor.message === 'string' ? (
+              <p className="font-body text-body-sm text-light-on-surface-variant">{doctor.message}</p>
+            ) : (
+              <pre className="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low font-mono text-mono-xs whitespace-pre-wrap break-all">
+                {JSON.stringify(doctor, null, 2)}
+              </pre>
+            )}
+          </div>
+        )}
+
+        <p className="font-body text-body-sm text-light-on-surface-variant">
+          {settings?.execution_mode === 'podman'
+            ? 'WSL 2 et Podman rootless sur Windows ; Podman rootless sous Linux. Préparation Windows : scripts/bootstrap-wsl.ps1. Images : scripts/build-images.sh.'
+            : 'Git et les commandes ACP des profils doivent être installés localement. Les hooks nécessitent Git Bash sous Windows, ou Bash sous Linux.'}
+        </p>
       </section>
     </main>
   );

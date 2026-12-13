@@ -157,21 +157,6 @@
   --ease-surface-exit: cubic-bezier(0.3, 0, 1, 1);
 }
 
-@layer base {
-  .material-symbols-outlined {
-    display: inline-block;
-    width: 1em;
-    height: 1em;
-    line-height: 1 !important;
-    box-sizing: content-box;
-    overflow: hidden;
-    white-space: nowrap;
-    direction: ltr;
-    vertical-align: middle;
-    font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .animate-pulse {
     animation: none !important;

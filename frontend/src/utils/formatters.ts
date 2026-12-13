@@ -1,127 +1,148 @@
-import { TicketItem, TicketStatus } from '../types/factory';
+import type { ActivityEntry, DiffFile, Run, RunEvent } from '../types/factory';
 
-export function formatDuration(totalSeconds: number): string {
-  const mins = Math.floor(Math.max(0, totalSeconds) / 60);
-  const secs = Math.max(0, totalSeconds) % 60;
-  return `${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
-}
+export const statusLabel: Record<string, string> = {
+  detected: 'À examiner',
+  queued: 'En file',
+  running: 'En cours',
+  retrying: 'Nouvelle tentative',
+  awaiting_review: 'À revoir',
+  reviewed: 'Validé localement',
+  ignored: 'Ignoré',
+  interrupted: 'Interrompu',
+  failed: 'Échec',
+  stale: 'À réaccepter',
+  completed: 'Terminé',
+};
 
-export function formatTimeNow(): string {
-  const now = new Date();
-  return [
-    String(now.getHours()).padStart(2, '0'),
-    String(now.getMinutes()).padStart(2, '0'),
-    String(now.getSeconds()).padStart(2, '0'),
-  ].join(':');
-}
+export const ACTIVE_STATUSES = ['queued', 'running', 'retrying'];
+export const TO_EXAMINE_STATUSES = ['detected', 'stale'];
 
-export function getStatusBadgeStyle(status: TicketStatus): {
+export function getStatusBadgeStyle(status: string): {
   bgClass: string;
   fgClass: string;
   dotClass?: string;
   pulse: boolean;
 } {
   switch (status) {
-    case 'En cours':
-    case 'En file':
-      return {
-        bgClass: 'bg-status-info-bg',
-        fgClass: 'text-status-info-fg',
-        dotClass: 'bg-status-info-fg',
-        pulse: true,
-      };
-    case 'À revoir':
-      return {
-        bgClass: 'bg-status-attention-bg',
-        fgClass: 'text-status-attention-fg',
-        pulse: false,
-      };
-    case 'Validé localement':
-      return {
-        bgClass: 'bg-status-success-bg',
-        fgClass: 'text-status-success-fg',
-        pulse: false,
-      };
-    case 'Échec':
-    case 'Interrompu':
-      return {
-        bgClass: 'bg-status-error-bg',
-        fgClass: 'text-status-error-fg',
-        pulse: false,
-      };
-    case 'À réaccepter':
-      return {
-        bgClass: 'bg-status-reaccept-bg',
-        fgClass: 'text-status-reaccept-fg',
-        pulse: false,
-      };
-    case 'À examiner':
-    case 'Ignoré':
+    case 'running':
+    case 'queued':
+    case 'retrying':
+      return { bgClass: 'bg-status-info-bg', fgClass: 'text-status-info-fg', dotClass: 'bg-status-info-fg', pulse: true };
+    case 'awaiting_review':
+      return { bgClass: 'bg-status-attention-bg', fgClass: 'text-status-attention-fg', pulse: false };
+    case 'reviewed':
+    case 'completed':
+      return { bgClass: 'bg-status-success-bg', fgClass: 'text-status-success-fg', pulse: false };
+    case 'failed':
+    case 'interrupted':
+      return { bgClass: 'bg-status-error-bg', fgClass: 'text-status-error-fg', pulse: false };
+    case 'stale':
+      return { bgClass: 'bg-status-reaccept-bg', fgClass: 'text-status-reaccept-fg', pulse: false };
     default:
-      return {
-        bgClass: 'bg-status-neutral-bg',
-        fgClass: 'text-status-neutral-fg',
-        pulse: false,
-      };
+      return { bgClass: 'bg-status-neutral-bg', fgClass: 'text-status-neutral-fg', pulse: false };
   }
 }
 
-export function buildPatchContent(ticket: TicketItem): string {
-  if (ticket.diffFiles.length === 0) {
-    return `# Aucun diff disponible pour ${ticket.id} (${ticket.branch})\n`;
+export function formatDuration(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(seconds / 60);
+  return `${String(mins).padStart(2, '0')}m ${String(seconds % 60).padStart(2, '0')}s`;
+}
+
+/** Seconds a run has been working: until it finished, or until `now` while it runs. */
+export function runDurationSec(run: Pick<Run, 'started_at' | 'finished_at'> | null | undefined, now = Date.now()) {
+  if (!run?.started_at) return 0;
+  const end = run.finished_at ? Date.parse(run.finished_at) : now;
+  return (end - Date.parse(run.started_at)) / 1000;
+}
+
+export function formatTime(at: string): string {
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('fr-FR');
+}
+
+export function modeLabel(mode?: string | null): string {
+  return mode === 'podman' ? 'Podman' : mode === 'demo' ? 'Démonstration' : 'Local';
+}
+
+const eventLabel: Record<string, [string, ActivityEntry['tone']]> = {
+  preparing_workspace: ['Préparation de l’espace de travail', 'default'],
+  session_started: ['Agent démarré', 'default'],
+  turn_completed: ['Tour de l’agent terminé', 'default'],
+  permission_allowed: ['Permission accordée', 'info'],
+  validation_completed: ['Validation exécutée', 'default'],
+  after_run: ['Hook after_run exécuté', 'default'],
+  hook_failed: ['Échec d’un hook', 'error'],
+  artifact_error: ['Export des changements impossible', 'error'],
+  run_finished: ['Exécution terminée', 'success'],
+};
+
+/** Turns raw run events into readable log lines; streamed text and empty progress are left out. */
+export function activityEntries(events: RunEvent[] = []): ActivityEntry[] {
+  const titles: Record<string, string> = {};
+  const entries: ActivityEntry[] = [];
+  for (const event of events) {
+    let [text, tone]: [string | null, ActivityEntry['tone']] = eventLabel[event.event] || [event.event, 'default'];
+    if (event.event === 'agent_update') {
+      const data = event.data || {};
+      const id = data.toolCallId;
+      if (data.title && id) titles[id] = data.title;
+      tone = 'default';
+      if (data.sessionUpdate === 'tool_call') {
+        text = data.title || 'Action de l’agent';
+        tone = 'info';
+      } else if (data.sessionUpdate === 'tool_call_update') {
+        const name = titles[id] || 'Action';
+        if (data.status === 'completed') [text, tone] = [`✓ ${name}`, 'success'];
+        else if (data.status === 'failed') [text, tone] = [`✕ ${name}`, 'error'];
+        else text = data.title || null;
+      } else if (data.sessionUpdate === 'plan') text = 'Plan mis à jour';
+      else text = null;
+    } else if (event.event === 'validation_completed' && event.command) {
+      const ok = event.exit_code === 0;
+      text = `${ok ? '✓' : '✕'} ${([] as string[]).concat(event.command).join(' ')}`;
+      tone = ok ? 'success' : 'error';
+    } else if (event.event === 'run_finished' && event.status && event.status !== 'awaiting_review') {
+      text = `Exécution terminée : ${statusLabel[event.status] || event.status}`;
+      tone = ['failed', 'interrupted'].includes(event.status) ? 'error' : 'default';
+    }
+    if (text) entries.push({ at: event.at, text, tone });
   }
-  return ticket.diffFiles
-    .map((file) => {
-      const header = [
-        `diff --git a/${file.path} b/${file.path}`,
-        `--- a/${file.path}`,
-        `+++ b/${file.path}`,
-        file.hunkHeader,
-      ].join('\n');
-      const body = file.lines
-        .map((line) => {
-          if (line.type === 'context') return ` ${line.content.replace(/^\s{2}/, '')}`;
-          return line.content.replace(/^([+-])\s/, '$1');
-        })
-        .join('\n');
-      return `${header}\n${body}`;
-    })
-    .join('\n\n');
+  return entries;
 }
 
-export function buildCommitsContent(ticket: TicketItem): string {
-  const shortId = ticket.id.toLowerCase();
-  const filesSummary =
-    ticket.diffFiles.length > 0
-      ? ticket.diffFiles.map((f) => ` ${f.path} | +${f.additions} -${f.deletions}`).join('\n')
-      : ' (aucun fichier modifié)';
-  return [
-    `From 8f3a1c2d9e4b7012a56c3d8e9f0123456789abcd Mon Sep 17 00:00:00 2001`,
-    `From: Dark Factory Agent <agent@dark-factory.local>`,
-    `Date: ${new Date().toUTCString()}`,
-    `Subject: [PATCH ${ticket.id}] ${ticket.title}`,
-    ``,
-    `Branche : ${ticket.branch}`,
-    `Worktree : ${ticket.worktree}`,
-    `Source : ${ticket.source}`,
-    ``,
-    ticket.report.summary,
-    ``,
-    `---`,
-    filesSummary,
-    ``,
-    `Ref: ${shortId}`,
-  ].join('\n');
-}
-
-export function downloadTextFile(filename: string, content: string): void {
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+/** Splits a `git diff` / `git format-patch` text into files with their lines. */
+export function parseUnifiedDiff(text: string): DiffFile[] {
+  const files: DiffFile[] = [];
+  let current: DiffFile | null = null;
+  let inHunk = false;
+  for (const line of text.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      const match = / b\/(.+)$/.exec(line);
+      current = { path: match ? match[1] : line.slice(11), additions: 0, deletions: 0, lines: [] };
+      files.push(current);
+      inHunk = false;
+    } else if (!current) {
+      continue; // format-patch mail headers before the first file
+    } else if (line.startsWith('+++ ') && !inHunk) {
+      const path = line.slice(4).replace(/^b\//, '');
+      if (path !== '/dev/null') current.path = path;
+    } else if (line.startsWith('@@')) {
+      inHunk = true;
+      current.lines.push({ type: 'hunk', content: line });
+    } else if (!inHunk) {
+      continue; // index, mode and --- headers
+    } else if (line === '-- ' || line.startsWith('From ')) {
+      inHunk = false; // format-patch signature or next commit
+    } else if (line.startsWith('+')) {
+      current.additions += 1;
+      current.lines.push({ type: 'add', content: line });
+    } else if (line.startsWith('-')) {
+      current.deletions += 1;
+      current.lines.push({ type: 'del', content: line });
+    } else if (line.startsWith(' ')) {
+      current.lines.push({ type: 'context', content: line });
+    }
+  }
+  return files;
 }

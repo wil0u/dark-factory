@@ -1,28 +1,32 @@
-import { useEffect, useState } from 'react';
-import { DetailTab, ExecutionMode, TicketItem } from '../types/factory';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { api, safeUrl } from '../api';
+import type { DetailTab, Run, Ticket } from '../types/factory';
 import {
-  buildCommitsContent,
-  buildPatchContent,
-  downloadTextFile,
+  ACTIVE_STATUSES,
+  activityEntries,
   formatDuration,
+  formatTime,
+  modeLabel,
+  parseUnifiedDiff,
+  runDurationSec,
 } from '../utils/formatters';
+import { Icon } from './Icon';
 import { StatusBadge } from './StatusBadge';
 
+export type Decision = 'approve' | 'resume' | 'correct' | 'ignore' | 'review' | 'cancel';
+
 interface TicketDetailPanelProps {
-  ticket: TicketItem | null;
+  ticket: Ticket | null;
+  /** The ticket's run as listed by /runs; the panel loads its details and events itself. */
+  runSummary?: Run;
+  /** Bumped when the backend reports activity for this run. */
+  runTick?: number;
   activeTab: DetailTab;
   onTabChange: (tab: DetailTab) => void;
-  globalExecutionMode: ExecutionMode;
+  globalExecutionMode: string;
   variant: 'tickets' | 'executions';
-  onAcceptAndLaunch: (ticketId: string) => void;
-  onIgnore: (ticketId: string) => void;
-  onRestore: (ticketId: string) => void;
-  onCancelRun: (ticketId: string) => void;
-  onResumeRun: (ticketId: string) => void;
-  onValidateLocally: (ticketId: string) => void;
-  onRequestFix: (ticketId: string, feedback: string) => void;
-  onOpenExternalPreview: (kind: 'ticket' | 'board', ticket: TicketItem) => void;
-  onNotify: (message: string) => void;
+  busy: boolean;
+  onDecision: (ticket: Ticket, action: Decision, message?: string) => Promise<boolean>;
 }
 
 const TABS: { id: DetailTab; label: string }[] = [
@@ -32,24 +36,114 @@ const TABS: { id: DetailTab; label: string }[] = [
   { id: 'activite', label: 'Activité' },
 ];
 
+const secondaryButton =
+  'inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container transition-colors duration-100 disabled:opacity-45 disabled:cursor-not-allowed';
+const primaryButton =
+  'inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100 disabled:opacity-45 disabled:cursor-not-allowed';
+
+/** Run details (events included) and its diff, reloaded when the run changes. */
+function useRunDetail(runId: string | null | undefined, tick: number, version: string) {
+  const [run, setRun] = useState<Run | null>(null);
+  const [diff, setDiff] = useState<{ text: string; truncated: boolean }>({ text: '', truncated: false });
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setRun(null);
+    setDiff({ text: '', truncated: false });
+    setError('');
+  }, [runId]);
+
+  useEffect(() => {
+    if (!runId) return;
+    let alive = true;
+    api<Run>(`/runs/${runId}`)
+      .then((value) => alive && (setRun(value), setError('')))
+      .catch((e) => alive && setError(String(e.message || e)));
+    return () => {
+      alive = false;
+    };
+  }, [runId, tick]);
+
+  // The patch only changes when the run changes state, not on each streamed event.
+  useEffect(() => {
+    if (!runId) return;
+    let alive = true;
+    api<{ text: string; truncated: boolean }>(`/runs/${runId}/diff`)
+      .then((value) => alive && setDiff(value))
+      .catch((e) => alive && setError(String(e.message || e)));
+    return () => {
+      alive = false;
+    };
+  }, [runId, version]);
+
+  return { run, diff, error };
+}
+
+function useNow(enabled: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [enabled]);
+  return now;
+}
+
+function ExternalLink({ url, children }: { url?: string | null; children: ReactNode }) {
+  const href = safeUrl(url);
+  if (!href) return null;
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer noopener"
+      className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary"
+    >
+      <span>{children}</span>
+      <Icon name="open_in_new" size={14} />
+    </a>
+  );
+}
+
+function ExportLinks({ run, compact = false }: { run: Run; compact?: boolean }) {
+  const size = compact ? 'py-gutter-xs text-label-md' : 'py-gutter-sm text-label-md';
+  const className = `inline-flex items-center justify-center px-gutter-md ${size} rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100`;
+  return (
+    <div className="flex items-center gap-gutter-sm">
+      <a className={className} href={`/api/v1/runs/${run.id}/artifacts/changes.patch`} download>
+        Exporter le patch
+      </a>
+      <a className={className} href={`/api/v1/runs/${run.id}/artifacts/changes.bundle`} download>
+        Exporter les commits
+      </a>
+    </div>
+  );
+}
+
 export function TicketDetailPanel({
   ticket,
+  runSummary,
+  runTick = 0,
   activeTab,
   onTabChange,
   globalExecutionMode,
   variant,
-  onAcceptAndLaunch,
-  onIgnore,
-  onRestore,
-  onCancelRun,
-  onResumeRun,
-  onValidateLocally,
-  onRequestFix,
-  onOpenExternalPreview,
-  onNotify,
+  busy,
+  onDecision,
 }: TicketDetailPanelProps) {
   const [selectedFileIndex, setSelectedFileIndex] = useState(0);
   const [correctionText, setCorrectionText] = useState('');
+  const runId = ticket?.run_id;
+  const { run: detail, diff, error: loadError } = useRunDetail(
+    runId,
+    runTick,
+    `${runSummary?.status}|${runSummary?.finished_at}`
+  );
+  const run = detail ?? runSummary ?? null;
+  const active = Boolean(ticket && ACTIVE_STATUSES.includes(ticket.status));
+  const now = useNow(active);
+  const diffFiles = useMemo(() => parseUnifiedDiff(diff.text), [diff.text]);
+  const activity = useMemo(() => activityEntries(detail?.events), [detail?.events]);
 
   useEffect(() => {
     setSelectedFileIndex(0);
@@ -59,12 +153,8 @@ export function TicketDetailPanel({
   if (!ticket) {
     return (
       <div className="col-span-12 lg:col-span-7 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-xl flex flex-col items-center justify-center min-h-[420px] text-center gap-gutter-sm">
-        <span className="material-symbols-outlined text-[28px] text-light-on-surface-variant" aria-hidden="true">
-          inbox
-        </span>
-        <p className="font-headline text-headline-sm text-light-on-surface">
-          Aucun élément sélectionné
-        </p>
+        <Icon name="inbox" size={28} className="text-light-on-surface-variant" />
+        <p className="font-headline text-headline-sm text-light-on-surface">Aucun élément sélectionné</p>
         <p className="font-body text-body-sm text-light-on-surface-variant max-w-sm">
           Sélectionnez un ticket dans la liste de gauche ou modifiez votre filtre pour afficher les détails.
         </p>
@@ -72,42 +162,31 @@ export function TicketDetailPanel({
     );
   }
 
-  const effectiveMode =
-    variant === 'executions' || ticket.hasRun
-      ? ticket.executionMode
-      : globalExecutionMode === 'podman'
-        ? 'Podman'
-        : 'Local';
-
-  const modeBannerText =
-    effectiveMode === 'Podman'
-      ? "Mode Podman : l'agent s'exécute dans un conteneur isolé sur le worktree dédié."
-      : "Mode local : l'agent agit sur votre machine. Accepter la tâche autorise ses demandes ponctuelles de permission.";
-
+  const effectiveMode = run?.execution_mode || globalExecutionMode;
+  // A run made in another mode, or whose worktree was cleaned, cannot be resumed: start afresh.
+  const freshRun = Boolean(run && ((run.execution_mode || 'podman') !== globalExecutionMode || run.workspace_removed));
+  const duration = formatDuration(runDurationSec(run, now));
+  const branch = run?.workspace?.branch || run?.artifacts?.branch;
+  const activeDiffFile = diffFiles[selectedFileIndex] ?? diffFiles[0] ?? null;
+  const priority = ticket.issue.priority ? ` · Priorité ${ticket.issue.priority}` : '';
   const metaLine =
-    variant === 'executions'
-      ? `${ticket.source} · ${ticket.boardStatus} · Priorité ${ticket.priority} · Mode ${effectiveMode} · ${formatDuration(ticket.durationSec)}`
-      : `${ticket.source} · ${ticket.boardStatus} · Priorité ${ticket.priority}`;
+    variant === 'executions' && run
+      ? `${ticket.source_id} · ${ticket.issue.state}${priority} · Mode ${modeLabel(effectiveMode)} · ${duration}`
+      : `${ticket.source_id} · ${ticket.issue.state}${priority}`;
+  const modeBannerText =
+    effectiveMode === 'podman'
+      ? "Mode Podman : l'agent s'exécute dans un conteneur isolé sur le worktree dédié."
+      : effectiveMode === 'demo'
+        ? 'Démonstration : agent déterministe, aucun modèle ni board distant.'
+        : "Mode local : l'agent agit sur votre machine. Accepter la tâche autorise ses demandes ponctuelles de permission.";
+  const ineligibleText = ticket.routing_conflict
+    ? 'Ce ticket est associé à plusieurs dépôts ou workflows incompatibles.'
+    : 'Ce ticket ne remplit pas les conditions de lancement du workflow.';
 
-  const activeDiffFile = ticket.diffFiles[selectedFileIndex] ?? ticket.diffFiles[0] ?? null;
-
-  const handleExportPatch = () => {
-    const patch = buildPatchContent(ticket);
-    downloadTextFile(`${ticket.id.toLowerCase()}.patch`, patch);
-    onNotify(`Patch exporté : ${ticket.id.toLowerCase()}.patch`);
-  };
-
-  const handleExportCommits = () => {
-    const commits = buildCommitsContent(ticket);
-    downloadTextFile(`${ticket.id.toLowerCase()}-commits.mbox`, commits);
-    onNotify(`Commits exportés : ${ticket.id.toLowerCase()}-commits.mbox`);
-  };
-
-  const handleRequestFixSubmit = () => {
+  const decide = (action: Decision, message?: string) => onDecision(ticket, action, message);
+  const submitCorrection = async () => {
     const trimmed = correctionText.trim();
-    if (!trimmed) return;
-    onRequestFix(ticket.id, trimmed);
-    setCorrectionText('');
+    if (trimmed && (await decide(freshRun ? 'approve' : 'correct', trimmed))) setCorrectionText('');
   };
 
   return (
@@ -117,56 +196,28 @@ export function TicketDetailPanel({
         <div className="flex flex-wrap items-start justify-between gap-gutter-md">
           <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
             <div className="flex items-center gap-gutter-sm">
-              <span className="font-mono text-mono-md text-light-on-surface font-medium">
-                {ticket.id}
-              </span>
+              <span className="font-mono text-mono-md text-light-on-surface font-medium">{ticket.issue.identifier}</span>
               <StatusBadge status={ticket.status} />
             </div>
-            <h2 className="font-headline text-headline-md text-light-on-surface">
-              {ticket.title}
-            </h2>
-            <p className="font-body text-body-sm text-light-on-surface-variant tabular-nums">
-              {metaLine}
-            </p>
+            <h2 className="font-headline text-headline-md text-light-on-surface break-words">{ticket.issue.title}</h2>
+            <p className="font-body text-body-sm text-light-on-surface-variant tabular-nums">{metaLine}</p>
           </div>
-
           <div className="flex items-center gap-gutter-sm shrink-0">
-            <button
-              type="button"
-              onClick={() => onOpenExternalPreview('ticket', ticket)}
-              className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary"
-            >
-              <span>Ouvrir le ticket ↗</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenExternalPreview('board', ticket)}
-              className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary"
-            >
-              <span>Ouvrir le board ↗</span>
-            </button>
+            <ExternalLink url={ticket.issue.url}>Ouvrir le ticket</ExternalLink>
+            <ExternalLink url={ticket.issue.board_url}>Ouvrir le board</ExternalLink>
           </div>
         </div>
 
-        {/* Bandeau mode d'exécution */}
         <div
-          role="region"
-          aria-label="Information mode d'exécution"
+          role="note"
           className="flex items-start gap-gutter-md px-gutter-md py-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-low text-light-on-surface"
         >
-          <span
-            className="material-symbols-outlined text-[18px] text-light-primary mt-0.5 shrink-0"
-            aria-hidden="true"
-          >
-            info
-          </span>
-          <p className="font-body text-body-sm text-light-on-surface-variant">
-            {modeBannerText}
-          </p>
+          <Icon name="info" className="text-light-primary mt-0.5" />
+          <p className="font-body text-body-sm text-light-on-surface-variant">{modeBannerText}</p>
         </div>
       </div>
 
-      {/* 4 Onglets : Ticket, Résultat, Diff, Activité */}
+      {/* Onglets */}
       <div className="px-gutter-xl pt-gutter-md flex-1 flex flex-col">
         <div className="w-full flex-1 flex flex-col">
           <div
@@ -192,226 +243,167 @@ export function TicketDetailPanel({
                       : 'border-transparent text-light-on-surface-variant hover:text-light-on-surface'
                   }`}
                 >
-                  <span>{tab.label}</span>
+                  {tab.label}
                 </button>
               );
             })}
           </div>
 
-          {/* Panneau Ticket */}
-          {activeTab === 'ticket' && (
-            <div
-              role="tabpanel"
-              id="panel-ticket"
-              aria-labelledby="tab-ticket"
-              tabIndex={0}
-              className="py-gutter-lg flex flex-col gap-gutter-lg"
-            >
-              <div className="flex flex-col gap-gutter-sm">
-                <h3 className="font-title text-title-sm text-light-on-surface">
-                  Description
-                </h3>
-                <p className="font-body text-body-md text-light-on-surface-variant max-w-prose whitespace-pre-line text-pretty">
-                  {ticket.desc}
-                </p>
-              </div>
-
-              <div className="flex flex-col gap-gutter-sm">
-                <h3 className="font-title text-title-sm text-light-on-surface">
-                  Labels
-                </h3>
-                <div className="flex flex-wrap items-center gap-gutter-xs">
-                  {ticket.labels.map((label) => (
-                    <span
-                      key={label}
-                      className="px-gutter-sm py-0.5 rounded-full bg-light-surface-container text-light-on-surface-variant font-label text-label-sm"
-                    >
-                      {label}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
+          {loadError && (
+            <p role="alert" className="mt-gutter-md px-gutter-md py-gutter-sm rounded bg-status-error-bg text-status-error-fg font-body text-body-sm">
+              {loadError}
+            </p>
           )}
 
-          {/* Panneau Résultat */}
-          {activeTab === 'resultat' && (
-            <div
-              role="tabpanel"
-              id="panel-resultat"
-              aria-labelledby="tab-resultat"
-              tabIndex={0}
-              className="py-gutter-lg flex flex-col gap-gutter-lg"
-            >
-              <div className="flex flex-col gap-gutter-md">
-                <h3 className="font-headline text-headline-sm text-light-on-surface">
-                  Compte rendu de l&apos;agent
-                </h3>
-                <div className="flex flex-col gap-gutter-md font-body text-body-md text-light-on-surface max-w-prose">
-                  <p className="text-pretty">{ticket.report.summary}</p>
-                  {ticket.report.changes.length > 0 && (
-                    <div className="flex flex-col gap-gutter-xs">
-                      <h4 className="font-title text-title-sm text-light-on-surface">
-                        {ticket.report.changesTitle}
-                      </h4>
-                      <ul className="list-disc pl-gutter-lg flex flex-col gap-gutter-xs text-light-on-surface-variant">
-                        {ticket.report.changes.map((item, idx) => (
-                          <li key={idx}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
+          {activeTab === 'ticket' && (
+            <div role="tabpanel" id="panel-ticket" aria-labelledby="tab-ticket" tabIndex={0} className="py-gutter-lg flex flex-col gap-gutter-lg">
+              <div className="flex flex-col gap-gutter-sm">
+                <h3 className="font-title text-title-sm text-light-on-surface">Description</h3>
+                <p className="font-body text-body-md text-light-on-surface-variant max-w-prose whitespace-pre-line text-pretty break-words">
+                  {ticket.issue.description || 'Aucune description.'}
+                </p>
               </div>
-
-              <div className="p-gutter-md rounded bg-light-surface-container-low border border-light-outline-variant grid grid-cols-1 gap-gutter-xs">
-                <div className="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
-                  <span>Mode d&apos;exécution :</span>
-                  <span className="font-mono text-mono-xs text-light-on-surface">
-                    {effectiveMode === 'Podman' ? 'Podman' : 'Mode local'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
-                  <span>Branche :</span>
-                  <span className="font-mono text-mono-xs text-light-on-surface">
-                    {ticket.branch}
-                  </span>
-                </div>
-                <div className="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
-                  <span>Worktree :</span>
-                  <span className="font-mono text-mono-xs text-light-on-surface">
-                    {ticket.worktree}
-                  </span>
-                </div>
-              </div>
-
-              {ticket.report.checks.length > 0 && (
+              {ticket.issue.labels.length > 0 && (
                 <div className="flex flex-col gap-gutter-sm">
-                  <h4 className="font-title text-title-sm text-light-on-surface">
-                    Validations automatiques
-                  </h4>
-                  <div className="flex flex-col gap-gutter-sm">
-                    {ticket.report.checks.map((chk) => (
-                      <details
-                        key={chk.id}
-                        className="rounded border border-light-outline-variant bg-light-surface-container-lowest"
-                      >
-                        <summary
-                          className={`px-gutter-md py-gutter-sm cursor-pointer flex items-center justify-between font-mono text-mono-sm ${
-                            chk.passed ? 'text-status-success-fg' : 'text-status-error-fg'
-                          }`}
-                        >
-                          <span>
-                            {chk.passed ? '✓' : '✕'} {chk.command}
-                          </span>
-                          <span className="font-body text-body-sm text-light-on-surface-variant">
-                            {chk.summary}
-                          </span>
-                        </summary>
-                        <pre className="px-gutter-md py-gutter-sm border-t border-light-outline-variant bg-light-surface-container-low font-mono text-mono-xs text-light-on-surface overflow-x-auto">
-                          {chk.output}
-                        </pre>
-                      </details>
+                  <h3 className="font-title text-title-sm text-light-on-surface">Labels</h3>
+                  <div className="flex flex-wrap items-center gap-gutter-xs">
+                    {ticket.issue.labels.map((label) => (
+                      <span key={label} className="px-gutter-sm py-0.5 rounded-full bg-light-surface-container text-light-on-surface-variant font-label text-label-sm">
+                        {label}
+                      </span>
                     ))}
                   </div>
                 </div>
               )}
-
-              <p className="font-body text-body-sm text-light-on-surface-variant">
-                Un résultat disponible reste à vérifier par un humain.
-              </p>
             </div>
           )}
 
-          {/* Panneau Diff */}
-          {activeTab === 'diff' && (
-            <div
-              role="tabpanel"
-              id="panel-diff"
-              aria-labelledby="tab-diff"
-              tabIndex={0}
-              className="py-gutter-lg flex flex-col gap-gutter-md"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-                <h3 className="font-headline text-headline-sm text-light-on-surface">
-                  Changements proposés
-                </h3>
-                <div className="flex items-center gap-gutter-sm">
-                  <button
-                    type="button"
-                    onClick={handleExportPatch}
-                    disabled={ticket.diffFiles.length === 0}
-                    className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-45 disabled:cursor-not-allowed"
-                  >
-                    Exporter le patch
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleExportCommits}
-                    disabled={ticket.diffFiles.length === 0}
-                    className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-45 disabled:cursor-not-allowed"
-                  >
-                    Exporter les commits
-                  </button>
-                </div>
+          {activeTab === 'resultat' && (
+            <div role="tabpanel" id="panel-resultat" aria-labelledby="tab-resultat" tabIndex={0} className="py-gutter-lg flex flex-col gap-gutter-lg">
+              <div className="flex flex-col gap-gutter-md">
+                <h3 className="font-headline text-headline-sm text-light-on-surface">Compte rendu de l&apos;agent</h3>
+                <p className="font-body text-body-md text-light-on-surface max-w-prose whitespace-pre-wrap break-words text-pretty">
+                  {run?.final_message || (run ? 'Le compte rendu apparaîtra après l’exécution.' : 'Aucune exécution pour ce ticket.')}
+                </p>
               </div>
 
-              {ticket.diffFiles.length === 0 ? (
-                <div className="p-gutter-lg rounded border border-light-outline-variant bg-light-surface-container-low text-center">
-                  <p className="font-body text-body-sm text-light-on-surface-variant">
-                    Aucun changement généré pour ce ticket pour le moment.
-                  </p>
+              {run && (
+                <div className="p-gutter-md rounded bg-light-surface-container-low border border-light-outline-variant grid grid-cols-1 gap-gutter-xs">
+                  <div className="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
+                    <span>Mode d&apos;exécution :</span>
+                    <span className="font-mono text-mono-xs text-light-on-surface">{modeLabel(effectiveMode)}</span>
+                  </div>
+                  {branch && (
+                    <div className="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
+                      <span>Branche :</span>
+                      <span className="font-mono text-mono-xs text-light-on-surface break-all">{branch}</span>
+                    </div>
+                  )}
+                  {run.workspace?.path && (
+                    <div className="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
+                      <span>Worktree :</span>
+                      <span className="font-mono text-mono-xs text-light-on-surface break-all">{run.workspace.path}</span>
+                    </div>
+                  )}
+                  {run.workspace_removed && (
+                    <p className="font-body text-body-sm text-light-on-surface-variant">Worktree nettoyé ; branche et exports conservés.</p>
+                  )}
                 </div>
-              ) : (
-                <>
-                  {/* Liste des fichiers modifiés */}
-                  <div className="p-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-xs">
-                    {ticket.diffFiles.map((file, idx) => {
-                      const isActive = idx === selectedFileIndex;
+              )}
+
+              {run && run.validations.length > 0 && (
+                <div className="flex flex-col gap-gutter-sm">
+                  <h4 className="font-title text-title-sm text-light-on-surface">Validations automatiques</h4>
+                  <div className="flex flex-col gap-gutter-sm">
+                    {run.validations.map((check, index) => {
+                      const passed = check.exit_code === 0;
                       return (
-                        <button
-                          key={file.path}
-                          type="button"
-                          onClick={() => setSelectedFileIndex(idx)}
-                          className={`w-full flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm font-mono text-mono-xs text-left transition-colors duration-100 ${
-                            isActive
-                              ? 'bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface'
-                              : 'hover:bg-light-surface-container text-light-on-surface'
-                          }`}
-                        >
-                          <span className="truncate">{file.path}</span>
-                          <span className="text-light-on-surface-variant tabular-nums shrink-0 ml-2">
-                            +{file.additions} -{file.deletions}
-                          </span>
-                        </button>
+                        <details key={index} className="rounded border border-light-outline-variant bg-light-surface-container-lowest">
+                          <summary
+                            className={`px-gutter-md py-gutter-sm cursor-pointer flex items-center justify-between gap-gutter-md font-mono text-mono-sm ${
+                              passed ? 'text-status-success-fg' : 'text-status-error-fg'
+                            }`}
+                          >
+                            <span className="break-all">
+                              {passed ? '✓' : '✕'} {check.command.join(' ')}
+                            </span>
+                            <span className="font-body text-body-sm text-light-on-surface-variant shrink-0">
+                              {passed ? 'Réussi' : `Code ${check.exit_code ?? '?'}`}
+                            </span>
+                          </summary>
+                          <pre className="px-gutter-md py-gutter-sm border-t border-light-outline-variant bg-light-surface-container-low font-mono text-mono-xs text-light-on-surface overflow-x-auto whitespace-pre-wrap">
+                            {check.output}
+                            {check.truncated ? '\n… (sortie tronquée)' : ''}
+                          </pre>
+                        </details>
                       );
                     })}
                   </div>
+                </div>
+              )}
 
-                  {/* Diff unifié */}
+              {run?.artifacts && (
+                <p className="font-body text-body-sm text-light-on-surface-variant">Un résultat disponible reste à vérifier par un humain.</p>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'diff' && (
+            <div role="tabpanel" id="panel-diff" aria-labelledby="tab-diff" tabIndex={0} className="py-gutter-lg flex flex-col gap-gutter-md">
+              <div className="flex flex-wrap items-center justify-between gap-gutter-md">
+                <h3 className="font-headline text-headline-sm text-light-on-surface">Changements proposés</h3>
+                {run?.artifacts && <ExportLinks run={run} compact />}
+              </div>
+
+              {diff.truncated && (
+                <p className="px-gutter-md py-gutter-sm rounded bg-status-attention-bg text-status-attention-fg font-body text-body-sm">
+                  Diff tronqué à 1 Mio : exportez le patch pour le voir en entier.
+                </p>
+              )}
+
+              {diffFiles.length === 0 ? (
+                <div className="p-gutter-lg rounded border border-light-outline-variant bg-light-surface-container-low text-center">
+                  <p className="font-body text-body-sm text-light-on-surface-variant">Aucun changement généré pour ce ticket pour le moment.</p>
+                </div>
+              ) : (
+                <>
+                  <div className="p-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-xs">
+                    {diffFiles.map((file, index) => (
+                      <button
+                        key={`${index}-${file.path}`}
+                        type="button"
+                        onClick={() => setSelectedFileIndex(index)}
+                        className={`w-full flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm font-mono text-mono-xs text-left transition-colors duration-100 ${
+                          index === selectedFileIndex
+                            ? 'bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface'
+                            : 'hover:bg-light-surface-container text-light-on-surface'
+                        }`}
+                      >
+                        <span className="truncate">{file.path}</span>
+                        <span className="text-light-on-surface-variant tabular-nums shrink-0 ml-2">
+                          +{file.additions} -{file.deletions}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
                   {activeDiffFile && (
                     <div className="rounded border border-light-outline-variant overflow-hidden">
-                      <div className="px-gutter-md py-gutter-sm bg-light-surface-container-low border-b border-light-outline-variant flex items-center justify-between">
-                        <span className="font-mono text-mono-xs text-light-on-surface">
-                          {activeDiffFile.path}
-                        </span>
-                        <span className="font-mono text-mono-xs text-light-on-surface-variant tabular-nums">
-                          {activeDiffFile.hunkHeader}
-                        </span>
+                      <div className="px-gutter-md py-gutter-sm bg-light-surface-container-low border-b border-light-outline-variant">
+                        <span className="font-mono text-mono-xs text-light-on-surface break-all">{activeDiffFile.path}</span>
                       </div>
-                      <div className="bg-light-surface-container-lowest font-mono text-mono-xs overflow-x-auto divide-y divide-light-surface-container">
-                        {activeDiffFile.lines.map((line, i) => {
+                      <div className="bg-light-surface-container-lowest font-mono text-mono-xs overflow-x-auto max-h-[480px] overflow-y-auto divide-y divide-light-surface-container">
+                        {activeDiffFile.lines.map((line, index) => {
                           const rowClass =
                             line.type === 'del'
                               ? 'bg-status-error-bg text-status-error-fg'
                               : line.type === 'add'
                                 ? 'bg-status-success-bg text-status-success-fg'
-                                : 'text-light-on-surface-variant';
+                                : line.type === 'hunk'
+                                  ? 'bg-light-surface-container-low text-light-on-surface-variant'
+                                  : 'text-light-on-surface-variant';
                           return (
-                            <div
-                              key={i}
-                              className={`px-gutter-md py-0.5 whitespace-pre ${rowClass}`}
-                            >
+                            <div key={index} className={`px-gutter-md py-0.5 whitespace-pre ${rowClass}`}>
                               {line.content}
                             </div>
                           );
@@ -424,168 +416,137 @@ export function TicketDetailPanel({
             </div>
           )}
 
-          {/* Panneau Activité */}
           {activeTab === 'activite' && (
-            <div
-              role="tabpanel"
-              id="panel-activite"
-              aria-labelledby="tab-activite"
-              tabIndex={0}
-              className="py-gutter-lg flex flex-col gap-gutter-md"
-            >
+            <div role="tabpanel" id="panel-activite" aria-labelledby="tab-activite" tabIndex={0} className="py-gutter-lg flex flex-col gap-gutter-md">
               <div className="flex items-center justify-between gap-gutter-md">
-                <h3 className="font-headline text-headline-sm text-light-on-surface">
-                  Journal de l&apos;exécution
-                </h3>
-                {ticket.hasRun && (
-                  <span className="font-mono text-mono-xs text-light-on-surface-variant tabular-nums">
-                    Durée : {formatDuration(ticket.durationSec)}
-                  </span>
+                <h3 className="font-headline text-headline-sm text-light-on-surface">Journal de l&apos;exécution</h3>
+                {run?.started_at && (
+                  <span className="font-mono text-mono-xs text-light-on-surface-variant tabular-nums">Durée : {duration}</span>
                 )}
               </div>
-              <ol className="flex flex-col gap-gutter-sm border-l border-light-outline-variant pl-gutter-md">
-                {ticket.activity.map((entry) => {
-                  const textToneClass =
-                    entry.tone === 'success'
-                      ? 'font-mono text-mono-xs text-status-success-fg'
-                      : entry.tone === 'error'
-                        ? 'font-mono text-mono-xs text-status-error-fg'
-                        : entry.tone === 'info'
-                          ? 'font-body text-body-sm text-status-info-fg'
-                          : 'font-body text-body-sm text-light-on-surface';
-
-                  return (
-                    <li key={entry.id} className="flex items-baseline gap-gutter-md">
-                      <span className="font-mono text-mono-xs text-light-on-surface-variant tabular-nums shrink-0">
-                        {entry.timestamp}
-                      </span>
-                      <span className={textToneClass}>
-                        {entry.command ? (
-                          <>
-                            {entry.text} ·{' '}
-                            <span className="font-mono text-mono-xs text-light-on-surface-variant">
-                              {entry.command}
-                            </span>
-                          </>
-                        ) : (
-                          entry.text
-                        )}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ol>
+              {!run ? (
+                <p className="font-body text-body-sm text-light-on-surface-variant">Aucune exécution.</p>
+              ) : activity.length === 0 ? (
+                <p className="font-body text-body-sm text-light-on-surface-variant">
+                  {detail ? 'Aucune activité pour le moment.' : 'Chargement du journal…'}
+                </p>
+              ) : (
+                <ol className="flex flex-col gap-gutter-sm border-l border-light-outline-variant pl-gutter-md">
+                  {activity.map((entry, index) => {
+                    const toneClass =
+                      entry.tone === 'success'
+                        ? 'font-mono text-mono-xs text-status-success-fg'
+                        : entry.tone === 'error'
+                          ? 'font-mono text-mono-xs text-status-error-fg'
+                          : entry.tone === 'info'
+                            ? 'font-body text-body-sm text-status-info-fg'
+                            : 'font-body text-body-sm text-light-on-surface';
+                    return (
+                      <li key={index} className="flex items-baseline gap-gutter-md">
+                        <time className="font-mono text-mono-xs text-light-on-surface-variant tabular-nums shrink-0">{formatTime(entry.at)}</time>
+                        <span className={`${toneClass} break-words min-w-0`}>{entry.text}</span>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
             </div>
           )}
         </div>
       </div>
 
-      {/* Zone d'actions en bas, toujours visible */}
+      {/* Actions : chaque bouton correspond à une décision de l'API */}
       <div
         id="detail-actions"
         className="px-gutter-xl py-gutter-md border-t border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-md"
       >
-        {(ticket.status === 'À examiner' || ticket.status === 'À réaccepter') && (
+        {run?.error && !active && (
+          <div role="alert" className="p-gutter-md rounded bg-light-error-container text-light-on-error-container font-body text-body-sm break-words">
+            {run.error.message}
+          </div>
+        )}
+
+        {['detected', 'stale', 'ignored'].includes(ticket.status) && (
           <div className="flex flex-wrap items-center justify-between gap-gutter-md">
             <span className="font-body text-body-sm text-light-on-surface-variant">
-              {ticket.eligible
-                ? "L'agent créera la branche dédiée et attendra votre relecture."
-                : ticket.ineligibleReason ||
-                  'Ce ticket ne remplit pas les conditions de lancement du workflow'}
+              {!ticket.eligible
+                ? ineligibleText
+                : ticket.status === 'ignored'
+                  ? 'Ce ticket a été ignoré localement. Vous pouvez encore le lancer.'
+                  : ticket.status === 'stale'
+                    ? 'Le ticket a changé depuis votre décision : relisez-le avant de le relancer.'
+                    : "L'agent créera la branche dédiée et attendra votre relecture."}
             </span>
             <div className="flex items-center gap-gutter-sm shrink-0">
-              <button
-                type="button"
-                onClick={() => onIgnore(ticket.id)}
-                className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container transition-colors duration-100"
-              >
-                Ignorer
-              </button>
-              <button
-                type="button"
-                disabled={!ticket.eligible}
-                onClick={() => onAcceptAndLaunch(ticket.id)}
-                className={`inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap transition-colors duration-100 ${
-                  ticket.eligible
-                    ? 'hover:bg-light-primary-container'
-                    : 'opacity-45 cursor-not-allowed'
-                }`}
-              >
+              {ticket.status !== 'ignored' && (
+                <button type="button" disabled={busy} onClick={() => decide('ignore')} className={secondaryButton}>
+                  Ignorer
+                </button>
+              )}
+              <button type="button" disabled={busy || !ticket.eligible} onClick={() => decide('approve')} className={primaryButton}>
                 Accepter et lancer →
               </button>
             </div>
           </div>
         )}
 
-        {ticket.status === 'Ignoré' && (
+        {['failed', 'interrupted'].includes(ticket.status) && (
           <div className="flex flex-wrap items-center justify-between gap-gutter-md">
             <span className="font-body text-body-sm text-light-on-surface-variant">
-              Ce ticket a été ignoré localement.
+              {!ticket.eligible
+                ? ineligibleText
+                : freshRun
+                  ? 'Cette exécution ne peut pas être reprise : un nouveau lancement repartira de zéro.'
+                  : "L'exécution s'est arrêtée avant la fin du workflow."}
             </span>
-            <button
-              type="button"
-              onClick={() => onRestore(ticket.id)}
-              className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container transition-colors duration-100"
-            >
-              Remettre à examiner
-            </button>
-          </div>
-        )}
-
-        {(ticket.status === 'Échec' || ticket.status === 'Interrompu') && (
-          <>
-            <div className="p-gutter-md rounded bg-light-error-container text-light-on-error-container font-body text-body-sm">
-              {ticket.errorMsg || "L'exécution s'est arrêtée avant la fin du workflow."}
-            </div>
-            <div className="flex items-center justify-end gap-gutter-sm">
-              <button
-                type="button"
-                onClick={() => onIgnore(ticket.id)}
-                className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container transition-colors duration-100"
-              >
+            <div className="flex items-center gap-gutter-sm shrink-0">
+              <button type="button" disabled={busy} onClick={() => decide('ignore')} className={secondaryButton}>
                 Ignorer
               </button>
               <button
                 type="button"
-                onClick={() => onResumeRun(ticket.id)}
-                className="inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100"
+                disabled={busy || !ticket.eligible}
+                onClick={() => decide(freshRun ? 'approve' : 'resume')}
+                className={primaryButton}
               >
-                Reprendre →
+                {freshRun ? 'Nouveau lancement →' : 'Reprendre →'}
               </button>
             </div>
-          </>
+          </div>
         )}
 
-        {(ticket.status === 'En file' || ticket.status === 'En cours') && (
+        {active && (
           <div className="flex flex-wrap items-center justify-between gap-gutter-md">
             <span className="font-body text-body-sm text-light-on-surface-variant">
-              Exécution active dans{' '}
-              <span className="font-mono text-mono-xs text-light-on-surface">
-                {ticket.branch}
-              </span>
+              {branch ? (
+                <>
+                  Exécution active dans <span className="font-mono text-mono-xs text-light-on-surface">{branch}</span>
+                </>
+              ) : (
+                'Exécution active.'
+              )}
             </span>
             <button
               type="button"
-              onClick={() => onCancelRun(ticket.id)}
-              className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-error border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container transition-colors duration-100"
+              disabled={busy}
+              onClick={() => decide('cancel')}
+              className={`${secondaryButton} text-light-error`}
             >
               Annuler l&apos;exécution
             </button>
           </div>
         )}
 
-        {ticket.status === 'À revoir' && (
+        {ticket.status === 'awaiting_review' && (
           <div className="flex flex-col sm:flex-row sm:items-end gap-gutter-md">
             <div className="flex-1 flex flex-col gap-gutter-xs">
-              <label
-                htmlFor="correction-input"
-                className="font-label text-label-sm text-light-on-surface-variant"
-              >
+              <label htmlFor="correction-input" className="font-label text-label-sm text-light-on-surface-variant">
                 Correction souhaitée
               </label>
               <textarea
                 id="correction-input"
                 rows={2}
+                maxLength={20000}
                 value={correctionText}
                 onChange={(e) => setCorrectionText(e.target.value)}
                 placeholder="Précisez la correction attendue..."
@@ -595,54 +556,38 @@ export function TicketDetailPanel({
             <div className="flex items-center gap-gutter-sm shrink-0">
               <button
                 type="button"
-                disabled={correctionText.trim().length === 0}
-                onClick={handleRequestFixSubmit}
-                className={`inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap transition-colors duration-100 ${
-                  correctionText.trim().length === 0
-                    ? 'opacity-45 cursor-not-allowed'
-                    : 'hover:bg-light-surface-container'
-                }`}
+                disabled={busy || correctionText.trim().length === 0}
+                onClick={submitCorrection}
+                className={secondaryButton}
               >
-                Demander une correction
+                {freshRun ? 'Nouveau lancement avec correction' : 'Demander une correction'}
               </button>
-              <button
-                type="button"
-                onClick={() => onValidateLocally(ticket.id)}
-                className="inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100"
-              >
+              <button type="button" disabled={busy} onClick={() => decide('review')} className={primaryButton}>
                 Valider localement ✓
               </button>
             </div>
           </div>
         )}
 
-        {ticket.status === 'Validé localement' && (
+        {ticket.status === 'reviewed' && (
           <div className="flex flex-wrap items-center justify-between gap-gutter-md">
             <div className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-lg text-status-success-fg">
-                Résultat validé — branche prête à être poussée
-              </span>
-              <span className="font-mono text-mono-xs text-light-on-surface-variant">
-                {ticket.branch}
-              </span>
+              <span className="font-label text-label-lg text-status-success-fg">Résultat validé — branche prête à être poussée</span>
+              {branch && <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{branch}</span>}
             </div>
-            <div className="flex items-center gap-gutter-sm shrink-0">
-              <button
-                type="button"
-                onClick={handleExportPatch}
-                className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container transition-colors duration-100"
-              >
-                Exporter le patch
-              </button>
-              <button
-                type="button"
-                onClick={handleExportCommits}
-                className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container transition-colors duration-100"
-              >
-                Exporter les commits
+            <div className="flex flex-wrap items-center gap-gutter-sm shrink-0">
+              {run?.artifacts && <ExportLinks run={run} />}
+              <button type="button" disabled={busy || !ticket.eligible} onClick={() => decide('approve')} className={secondaryButton}>
+                Nouveau lancement
               </button>
             </div>
           </div>
+        )}
+
+        {ticket.status === 'completed' && (
+          <span className="font-body text-body-sm text-light-on-surface-variant">
+            Exécution terminée : le workflow a mis à jour le ticket dans le board.
+          </span>
         )}
       </div>
     </div>

@@ -1,269 +1,143 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../components/common';
 import { StatusBadge } from '../components/StatusBadge';
-import { TicketDetailPanel } from '../components/TicketDetailPanel';
-import { DetailTab, ExecutionMode, TicketItem } from '../types/factory';
-import { formatDuration } from '../utils/formatters';
+import { TicketDetailPanel, type Decision } from '../components/TicketDetailPanel';
+import type { DetailTab, Run, Ticket } from '../types/factory';
+import { ACTIVE_STATUSES, formatDuration, modeLabel, runDurationSec } from '../utils/formatters';
 
 interface ExecutionsViewProps {
-  tickets: TicketItem[];
-  selectedTicketId: string;
+  tickets: Ticket[];
+  runs: Record<string, Run>;
+  runTicks: Record<string, number>;
+  selectedTicketId: string | null;
   onSelectTicket: (id: string) => void;
-  globalExecutionMode: ExecutionMode;
+  globalExecutionMode: string;
   onRefresh: () => void;
   isRefreshing: boolean;
-  onAcceptAndLaunch: (id: string) => void;
-  onIgnore: (id: string) => void;
-  onRestore: (id: string) => void;
-  onCancelRun: (id: string) => void;
-  onResumeRun: (id: string) => void;
-  onValidateLocally: (id: string) => void;
-  onRequestFix: (id: string, feedback: string) => void;
-  onOpenExternalPreview: (kind: 'ticket' | 'board', ticket: TicketItem) => void;
-  onNotify: (msg: string) => void;
+  busy: boolean;
+  onDecision: (ticket: Ticket, action: Decision, message?: string) => Promise<boolean>;
 }
 
 type RunFilter = 'all' | 'running' | 'revoir';
 
 export function ExecutionsView({
   tickets,
+  runs,
+  runTicks,
   selectedTicketId,
   onSelectTicket,
   globalExecutionMode,
   onRefresh,
   isRefreshing,
-  onAcceptAndLaunch,
-  onIgnore,
-  onRestore,
-  onCancelRun,
-  onResumeRun,
-  onValidateLocally,
-  onRequestFix,
-  onOpenExternalPreview,
-  onNotify,
+  busy,
+  onDecision,
 }: ExecutionsViewProps) {
   const [filter, setFilter] = useState<RunFilter>('all');
   const [activeTab, setActiveTab] = useState<DetailTab>('activite');
+  const withRun = useMemo(() => tickets.filter((t) => t.run_id), [tickets]);
 
-  const runs = useMemo(() => tickets.filter((t) => t.hasRun), [tickets]);
-
-  const counts = useMemo(() => {
-    const running = runs.filter(
-      (r) => r.status === 'En cours' || r.status === 'En file'
-    ).length;
-    const revoir = runs.filter((r) => r.status === 'À revoir').length;
-    const validated = runs.filter((r) => r.status === 'Validé localement').length;
-    const failed = runs.filter(
-      (r) => r.status === 'Échec' || r.status === 'Interrompu'
-    ).length;
-    return {
-      total: runs.length,
-      running,
-      revoir,
-      validated,
-      failed,
-    };
-  }, [runs]);
+  const counts = useMemo(
+    () => ({
+      total: withRun.length,
+      running: withRun.filter((t) => ACTIVE_STATUSES.includes(t.status)).length,
+      revoir: withRun.filter((t) => t.status === 'awaiting_review').length,
+      validated: withRun.filter((t) => t.status === 'reviewed').length,
+      failed: withRun.filter((t) => t.status === 'failed' || t.status === 'interrupted').length,
+    }),
+    [withRun]
+  );
 
   const filteredRuns = useMemo(() => {
-    if (filter === 'running') {
-      return runs.filter((r) => r.status === 'En cours' || r.status === 'En file');
-    }
-    if (filter === 'revoir') {
-      return runs.filter((r) => r.status === 'À revoir');
-    }
-    return runs;
-  }, [runs, filter]);
+    if (filter === 'running') return withRun.filter((t) => ACTIVE_STATUSES.includes(t.status));
+    if (filter === 'revoir') return withRun.filter((t) => t.status === 'awaiting_review');
+    return withRun;
+  }, [withRun, filter]);
 
-  const selectedRun = useMemo(() => {
-    return (
-      filteredRuns.find((r) => r.id === selectedTicketId) ??
-      runs.find((r) => r.id === selectedTicketId) ??
-      filteredRuns[0] ??
-      null
-    );
-  }, [filteredRuns, runs, selectedTicketId]);
+  const selectedRun =
+    filteredRuns.find((t) => t.id === selectedTicketId) ??
+    withRun.find((t) => t.id === selectedTicketId) ??
+    filteredRuns[0] ??
+    null;
+
+  // Durations of active runs tick every second.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!counts.running) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [counts.running]);
 
   return (
     <main className="flex-1 px-page-margin py-gutter-xl flex flex-col gap-gutter-lg">
-      {/* En-tête de page */}
-      <header className="flex flex-wrap items-start justify-between gap-gutter-xl">
-        <div className="flex flex-col gap-gutter-xs">
-          <span className="font-mono text-mono-xs text-light-primary tracking-wider uppercase">
-            JOURNAL DES EXÉCUTIONS
-          </span>
-          <h1 className="font-headline text-headline-lg text-light-on-surface text-balance">
-            Suivre le travail
-          </h1>
-          <p className="font-body text-body-md text-light-on-surface-variant text-pretty">
-            Observez l&apos;avancement des agents sur vos branches dédiées. Interrompez ou reprenez à tout moment.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={isRefreshing}
-          className="shrink-0 inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary"
-        >
-          <span
-            className={`material-symbols-outlined text-[16px] ${
-              isRefreshing ? 'animate-spin' : ''
-            }`}
-            aria-hidden="true"
-          >
-            refresh
-          </span>
-          <span>{isRefreshing ? 'Actualisation...' : 'Actualiser'}</span>
-        </button>
-      </header>
+      <PageHeader
+        eyebrow="JOURNAL DES EXÉCUTIONS"
+        title="Suivre le travail"
+        subtitle="Observez l'avancement des agents sur vos branches dédiées. Interrompez ou reprenez à tout moment."
+        onRefresh={onRefresh}
+        isRefreshing={isRefreshing}
+      />
 
-      {/* Rangée d'indicateurs */}
-      <section
-        aria-label="Indicateurs des exécutions"
-        className="flex flex-wrap items-center justify-between gap-gutter-md px-gutter-lg py-gutter-md rounded-md bg-light-surface-container-lowest border border-light-outline-variant"
-      >
-        <div className="flex flex-wrap items-center gap-gutter-xl">
-          <div className="flex items-center gap-gutter-sm">
-            <span
-              className={`inline-block w-2 h-2 rounded-full bg-status-info-fg ${
-                counts.running > 0 ? 'animate-pulse' : ''
-              }`}
-              aria-hidden="true"
-            />
-            <span className="font-label text-label-lg text-light-on-surface tabular-nums">
-              {counts.running} en cours
-            </span>
-          </div>
-          <div className="flex items-center gap-gutter-sm">
-            <span
-              className="inline-block w-2 h-2 rounded-full bg-status-attention-fg"
-              aria-hidden="true"
-            />
-            <span className="font-label text-label-lg text-light-on-surface tabular-nums">
-              {counts.revoir} {counts.revoir > 1 ? 'résultats à revoir' : 'résultat à revoir'}
-            </span>
-          </div>
-          <div className="flex items-center gap-gutter-sm">
-            <span
-              className="inline-block w-2 h-2 rounded-full bg-status-success-fg"
-              aria-hidden="true"
-            />
-            <span className="font-label text-label-lg text-light-on-surface tabular-nums">
-              {counts.validated}{' '}
-              {counts.validated > 1 ? 'validés localement' : 'validé localement'}
-            </span>
-          </div>
-          <div className="flex items-center gap-gutter-sm">
-            <span
-              className="inline-block w-2 h-2 rounded-full bg-status-error-fg"
-              aria-hidden="true"
-            />
-            <span className="font-label text-label-lg text-light-on-surface tabular-nums">
-              {counts.failed} {counts.failed > 1 ? 'échecs' : 'échec'}
-            </span>
-          </div>
-        </div>
-        <div className="flex items-center gap-gutter-xs text-light-primary font-label text-label-md">
-          <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-            check
-          </span>
-          <span>Accord humain avant chaque lancement</span>
-        </div>
-      </section>
+      <IndicatorRow label="Indicateurs des exécutions">
+        <Indicator dotClass="bg-status-info-fg" pulse={counts.running > 0}>
+          {counts.running} en cours
+        </Indicator>
+        <Indicator dotClass="bg-status-attention-fg">{plural(counts.revoir, 'résultat à revoir', 'résultats à revoir')}</Indicator>
+        <Indicator dotClass="bg-status-success-fg">{plural(counts.validated, 'validé localement', 'validés localement')}</Indicator>
+        <Indicator dotClass="bg-status-error-fg">{plural(counts.failed, 'échec', 'échecs')}</Indicator>
+      </IndicatorRow>
 
-      {/* Mise en page deux colonnes (40% / 60%) */}
-      <section
-        aria-label="Suivi des exécutions"
-        className="grid grid-cols-12 gap-gutter-lg items-start flex-1"
-      >
-        {/* Colonne gauche : Liste des tickets ayant un run */}
+      <section aria-label="Suivi des exécutions" className="grid grid-cols-12 gap-gutter-lg items-start flex-1">
         <div className="col-span-12 lg:col-span-5 rounded-md bg-light-surface-container-lowest border border-light-outline-variant flex flex-col overflow-hidden">
-          {/* Filtres */}
           <div className="px-gutter-lg py-gutter-md border-b border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-gutter-sm">
             <div role="group" aria-label="Filtrer les exécutions" className="flex flex-wrap items-center gap-gutter-xs">
-              <button
-                type="button"
-                onClick={() => setFilter('all')}
-                className={`px-gutter-md py-gutter-xs rounded-sm font-label text-label-md whitespace-nowrap transition-colors duration-100 ${
-                  filter === 'all'
-                    ? 'bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface'
-                    : 'text-light-on-surface-variant hover:bg-light-surface-container'
-                }`}
-              >
+              <FilterButton selected={filter === 'all'} onClick={() => setFilter('all')}>
                 Tous ({counts.total})
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilter('running')}
-                className={`px-gutter-md py-gutter-xs rounded-sm font-label text-label-md whitespace-nowrap transition-colors duration-100 ${
-                  filter === 'running'
-                    ? 'bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface'
-                    : 'text-light-on-surface-variant hover:bg-light-surface-container'
-                }`}
-              >
+              </FilterButton>
+              <FilterButton selected={filter === 'running'} onClick={() => setFilter('running')}>
                 En cours ({counts.running})
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilter('revoir')}
-                className={`px-gutter-md py-gutter-xs rounded-sm font-label text-label-md whitespace-nowrap transition-colors duration-100 ${
-                  filter === 'revoir'
-                    ? 'bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface'
-                    : 'text-light-on-surface-variant hover:bg-light-surface-container'
-                }`}
-              >
+              </FilterButton>
+              <FilterButton selected={filter === 'revoir'} onClick={() => setFilter('revoir')}>
                 À revoir ({counts.revoir})
-              </button>
+              </FilterButton>
             </div>
           </div>
 
-          {/* Liste des runs */}
           <div className="divide-y divide-light-outline-variant">
             {filteredRuns.length === 0 ? (
               <div className="p-gutter-xl text-center flex flex-col gap-gutter-xs">
-                <p className="font-title text-title-sm text-light-on-surface">
-                  Aucune exécution dans ce filtre
-                </p>
+                <p className="font-title text-title-sm text-light-on-surface">Aucune exécution dans ce filtre</p>
                 <p className="font-body text-body-sm text-light-on-surface-variant">
                   Modifiez le filtre ou lancez un ticket depuis Mes tickets.
                 </p>
               </div>
             ) : (
-              filteredRuns.map((run) => {
-                const isSelected = selectedRun?.id === run.id;
+              filteredRuns.map((ticket) => {
+                const run = runs[ticket.run_id!];
+                const isSelected = selectedRun?.id === ticket.id;
                 return (
                   <button
-                    key={run.id}
+                    key={ticket.id}
                     type="button"
-                    onClick={() => onSelectTicket(run.id)}
+                    onClick={() => onSelectTicket(ticket.id)}
+                    aria-current={isSelected ? 'true' : undefined}
                     className={`w-full text-left px-gutter-lg py-gutter-md flex flex-col gap-gutter-xs transition-colors duration-100 ${
-                      isSelected
-                        ? 'bg-light-secondary-container/35 border-l-2 border-light-primary'
-                        : 'hover:bg-light-surface-container-low'
+                      isSelected ? 'bg-light-secondary-container/35 border-l-2 border-light-primary' : 'hover:bg-light-surface-container-low'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-gutter-sm">
-                      <span className="font-mono text-mono-sm text-light-on-surface font-medium">
-                        {run.id}
-                      </span>
-                      <StatusBadge status={run.status} />
+                      <span className="font-mono text-mono-sm text-light-on-surface font-medium">{ticket.issue.identifier}</span>
+                      <StatusBadge status={ticket.status} />
                     </div>
-                    <p className="font-title text-title-sm text-light-on-surface">
-                      {run.title}
-                    </p>
+                    <p className="font-title text-title-sm text-light-on-surface break-words">{ticket.issue.title}</p>
                     <div className="flex items-center justify-between gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
                       <span>
-                        <span className="font-mono text-mono-xs">{run.source}</span> ·{' '}
-                        {run.executionMode}
+                        <span className="font-mono text-mono-xs">{ticket.source_id}</span>
+                        {run && <> · {modeLabel(run.execution_mode || 'podman')}</>}
                       </span>
-                      <span className="font-mono text-mono-xs tabular-nums">
-                        {formatDuration(run.durationSec)}
-                      </span>
+                      {run?.started_at && (
+                        <span className="font-mono text-mono-xs tabular-nums">{formatDuration(runDurationSec(run, now))}</span>
+                      )}
                     </div>
-                    {run.status === 'En cours' && run.currentStepText && (
-                      <p className="font-mono text-mono-xs text-status-info-fg truncate">
-                        {run.currentStepText}
-                      </p>
-                    )}
                   </button>
                 );
               })
@@ -271,22 +145,16 @@ export function ExecutionsView({
           </div>
         </div>
 
-        {/* Colonne droite : Détail du run sélectionné, ouvert par défaut sur Activité */}
         <TicketDetailPanel
           ticket={selectedRun}
+          runSummary={selectedRun?.run_id ? runs[selectedRun.run_id] : undefined}
+          runTick={selectedRun?.run_id ? runTicks[selectedRun.run_id] : 0}
           activeTab={activeTab}
           onTabChange={setActiveTab}
           globalExecutionMode={globalExecutionMode}
           variant="executions"
-          onAcceptAndLaunch={onAcceptAndLaunch}
-          onIgnore={onIgnore}
-          onRestore={onRestore}
-          onCancelRun={onCancelRun}
-          onResumeRun={onResumeRun}
-          onValidateLocally={onValidateLocally}
-          onRequestFix={onRequestFix}
-          onOpenExternalPreview={onOpenExternalPreview}
-          onNotify={onNotify}
+          busy={busy}
+          onDecision={onDecision}
         />
       </section>
     </main>

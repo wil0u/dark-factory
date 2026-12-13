@@ -2,29 +2,101 @@ export type AppRoute = 'tickets' | 'executions' | 'configuration';
 
 export type DetailTab = 'ticket' | 'resultat' | 'diff' | 'activite';
 
-export type TicketStatus =
-  | 'À examiner'
-  | 'En file'
-  | 'En cours'
-  | 'À revoir'
-  | 'Validé localement'
-  | 'Échec'
-  | 'Interrompu'
-  | 'Ignoré'
-  | 'À réaccepter';
-
 export type ExecutionMode = 'local' | 'podman';
 
-export interface CheckResult {
+/** Issue status as the backend stores it. */
+export type TicketStatus =
+  | 'detected'
+  | 'queued'
+  | 'running'
+  | 'retrying'
+  | 'awaiting_review'
+  | 'reviewed'
+  | 'ignored'
+  | 'interrupted'
+  | 'failed'
+  | 'stale'
+  | 'completed';
+
+export interface PublicError {
+  code?: string;
+  message: string;
+}
+
+export interface Ticket {
   id: string;
-  command: string;
-  passed: boolean;
-  summary: string;
+  source_id: string;
+  status: TicketStatus | string;
+  run_id: string | null;
+  eligible: boolean;
+  routing_conflict?: boolean;
+  issue: {
+    identifier: string;
+    title: string;
+    description: string | null;
+    state: string;
+    labels: string[];
+    priority: number | null;
+    url: string | null;
+    board_url: string | null;
+  };
+}
+
+export interface Validation {
+  command: string[];
   output: string;
+  truncated?: boolean;
+  exit_code: number | null;
+}
+
+export interface RunEvent {
+  at: string;
+  event: string;
+  data?: Record<string, any>;
+  command?: string[] | string;
+  exit_code?: number | null;
+  status?: string;
+  error?: PublicError | null;
+  [key: string]: unknown;
+}
+
+export interface Run {
+  id: string;
+  issue_id: string;
+  source_id: string;
+  execution_mode?: string;
+  status: string;
+  attempt: number;
+  approved_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  error: PublicError | null;
+  final_message: string;
+  correction?: string;
+  validations: Validation[];
+  artifacts: { branch?: string | null; [key: string]: unknown } | null;
+  workspace: { key: string; path: string; branch?: string | null } | null;
+  workspace_removed?: boolean;
+  events?: RunEvent[];
+}
+
+export interface FactoryState {
+  demo: boolean;
+  execution_mode: string;
+  counts: { running: number; retrying: number };
+  last_error: PublicError | null;
+  sources: { id: string; user: { id: string; name?: string | null } | null; error: PublicError | null }[];
+}
+
+export interface Settings {
+  execution_mode: ExecutionMode;
+  sources: { id: string; workflow: string; repository: string; base_ref?: string; profile?: string }[];
+  profiles: { id: string; command: string[]; [key: string]: unknown }[];
+  [key: string]: unknown;
 }
 
 export interface DiffLine {
-  type: 'context' | 'del' | 'add';
+  type: 'context' | 'del' | 'add' | 'hunk';
   content: string;
 }
 
@@ -32,72 +104,11 @@ export interface DiffFile {
   path: string;
   additions: number;
   deletions: number;
-  hunkHeader: string;
   lines: DiffLine[];
 }
 
 export interface ActivityEntry {
-  id: string;
-  timestamp: string;
+  at: string;
   text: string;
-  command?: string;
-  tone?: 'default' | 'info' | 'success' | 'error';
-}
-
-export interface TicketReport {
-  summary: string;
-  changesTitle: string;
-  changes: string[];
-  checks: CheckResult[];
-}
-
-export interface TicketItem {
-  id: string;
-  title: string;
-  status: TicketStatus;
-  eligible: boolean;
-  ineligibleReason?: string;
-  source: 'qa-campaign' | 'gitlab-core' | 'azdo-team';
-  boardStatus: string;
-  priority: number;
-  desc: string;
-  labels: string[];
-  branch: string;
-  worktree: string;
-  executionMode: 'Local' | 'Podman';
-  hasRun: boolean;
-  durationSec: number;
-  currentStepText?: string;
-  errorMsg?: string;
-  report: TicketReport;
-  diffFiles: DiffFile[];
-  activity: ActivityEntry[];
-  externalTicketUrl: string;
-  externalBoardUrl: string;
-}
-
-export interface SourceConnection {
-  name: 'qa-campaign' | 'gitlab-core' | 'azdo-team';
-  type: 'azure-devops' | 'gitlab';
-  connected: boolean;
-  identity?: string;
-  boards?: string[];
-  errorMessage?: string;
-  secretRef: string;
-  lastCheckedAt?: string;
-}
-
-export interface DiagnosticCheck {
-  id: string;
-  label: string;
-  ok: boolean;
-  detail: string;
-}
-
-export interface FactoryConfig {
-  executionMode: ExecutionMode;
-  jsonText: string;
-  sources: SourceConnection[];
-  savedSecrets: Record<string, string>;
-  diagnostics: DiagnosticCheck[];
+  tone: 'default' | 'info' | 'success' | 'error';
 }
