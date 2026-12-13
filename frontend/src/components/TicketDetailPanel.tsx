@@ -537,7 +537,18 @@ export function TicketDetailPanel({
           </div>
         )}
 
-        {ticket.status === 'awaiting_review' && (
+        {ticket.status === 'reviewed' && (
+          <div className="flex flex-wrap items-center justify-between gap-gutter-md">
+            <div className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-lg text-status-success-fg">Résultat validé — branche prête à être poussée</span>
+              {branch && <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{branch}</span>}
+            </div>
+            {run?.artifacts && <ExportLinks run={run} />}
+          </div>
+        )}
+
+        {/* Après validation, on ne relance pas de zéro (#12) : seule une correction repart du travail fait. */}
+        {(ticket.status === 'awaiting_review' || (ticket.status === 'reviewed' && !freshRun)) && (
           <div className="flex flex-col sm:flex-row sm:items-end gap-gutter-md">
             <div className="flex-1 flex flex-col gap-gutter-xs">
               <label htmlFor="correction-input" className="font-label text-label-sm text-light-on-surface-variant">
@@ -562,24 +573,11 @@ export function TicketDetailPanel({
               >
                 {freshRun ? 'Nouveau lancement avec correction' : 'Demander une correction'}
               </button>
-              <button type="button" disabled={busy} onClick={() => decide('review')} className={primaryButton}>
-                Valider localement ✓
-              </button>
-            </div>
-          </div>
-        )}
-
-        {ticket.status === 'reviewed' && (
-          <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-            <div className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-lg text-status-success-fg">Résultat validé — branche prête à être poussée</span>
-              {branch && <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{branch}</span>}
-            </div>
-            <div className="flex flex-wrap items-center gap-gutter-sm shrink-0">
-              {run?.artifacts && <ExportLinks run={run} />}
-              <button type="button" disabled={busy || !ticket.eligible} onClick={() => decide('approve')} className={secondaryButton}>
-                Nouveau lancement
-              </button>
+              {ticket.status === 'awaiting_review' && (
+                <button type="button" disabled={busy} onClick={() => decide('review')} className={primaryButton}>
+                  Valider localement ✓
+                </button>
+              )}
             </div>
           </div>
         )}

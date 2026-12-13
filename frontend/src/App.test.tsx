@@ -155,6 +155,17 @@ describe('human decision surface', () => {
     );
   });
 
+  it('never relaunches a validated result from scratch, only corrects it (#12)', async () => {
+    serveRun({ ...run, status: 'awaiting_review' });
+    const reviewed = { ...ticket, status: 'reviewed', run_id: 'run1' };
+    const { onDecision } = renderPanel({ ticket: reviewed, runSummary: run });
+    expect(screen.queryByRole('button', { name: /Accepter et lancer|Nouveau lancement/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Valider localement/ })).toBeNull();
+    await userEvent.type(screen.getByLabelText('Correction souhaitée'), 'Renomme la fonction');
+    await userEvent.click(screen.getByRole('button', { name: /Demander une correction/ }));
+    expect(onDecision).toHaveBeenCalledWith(reviewed, 'correct', 'Renomme la fonction');
+  });
+
   it('rejects executable URL protocols', () => {
     expect(safeUrl('javascript:alert(1)')).toBeUndefined();
     expect(safeUrl('file:///C:/Windows')).toBeUndefined();
