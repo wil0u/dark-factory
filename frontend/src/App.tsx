@@ -6,6 +6,38 @@ function ExternalLink({ url, children }: { url?: string | null; children: React.
   return href ? <a className="button secondary" href={href} target="_blank" rel="noreferrer noopener">{children} ↗</a> : null;
 }
 
+const eventLabel: Record<string, string> = {
+  preparing_workspace: 'Préparation de l’espace de travail', session_started: 'Agent démarré',
+  turn_completed: 'Tour de l’agent terminé', permission_allowed: 'Permission accordée',
+  validation_completed: 'Validation exécutée', after_run: 'Hook after_run exécuté', hook_failed: 'Échec d’un hook',
+  artifact_error: 'Export des changements impossible', run_finished: 'Exécution terminée',
+};
+
+/** Turns raw run events into readable log lines; streamed text and empty progress are left out. */
+export function activityEntries(events: any[] = []): { at: string; label: string }[] {
+  const titles: Record<string, string> = {};
+  const entries: { at: string; label: string }[] = [];
+  for (const event of events) {
+    let label: string | null = eventLabel[event.event] || event.event;
+    if (event.event === 'agent_update') {
+      const data = event.data || {};
+      const id = data.toolCallId;
+      if (data.title && id) titles[id] = data.title;
+      if (data.sessionUpdate === 'tool_call') label = data.title || 'Action de l’agent';
+      else if (data.sessionUpdate === 'tool_call_update') {
+        const name = titles[id] || 'Action';
+        label = data.status === 'completed' ? `✓ ${name}` : data.status === 'failed' ? `✕ ${name}`
+          : data.title || null;
+      } else if (data.sessionUpdate === 'plan') label = 'Plan mis à jour';
+      else label = null;
+    } else if (event.event === 'validation_completed' && event.command) {
+      label = `${event.exit_code === 0 ? '✓' : '✕'} ${[].concat(event.command).join(' ')}`;
+    }
+    if (label) entries.push({ at: event.at, label });
+  }
+  return entries;
+}
+
 export function TicketDetail({ ticket, run, diff, act, busy, executionMode = 'local' }: {
   ticket: Ticket; run: any; diff: string; act: (action: string, message?: string) => void; busy: boolean;
   executionMode?: string;
@@ -51,9 +83,9 @@ export function TicketDetail({ ticket, run, diff, act, busy, executionMode = 'lo
           <a className="button secondary" href={`/api/v1/runs/${run.id}/artifacts/changes.bundle`} download>Exporter les commits</a>
         </div>}</>}
       {tab === 'activité' && <><h3>Journal de l’exécution</h3>{!run && <p className="muted">Aucune exécution.</p>}
-        <ol className="activity">{run?.events?.map((event: any, i: number) => <li key={i}>
-          <time>{new Date(event.at).toLocaleTimeString('fr-FR')}</time>
-          <span>{event.data?.title || event.event}</span></li>)}</ol></>}
+        <ol className="activity">{run && activityEntries(run.events).map((entry, i) => <li key={i}>
+          <time>{new Date(entry.at).toLocaleTimeString('fr-FR')}</time>
+          <span>{entry.label}</span></li>)}</ol></>}
     </div>
     {run?.error && <p className="error" role="alert">{run.error.message}</p>}
     <div className="actions">

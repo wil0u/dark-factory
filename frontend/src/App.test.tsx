@@ -2,7 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Configuration, TicketDetail } from './App';
+import { activityEntries, Configuration, TicketDetail } from './App';
 import * as apiModule from './api';
 import { safeUrl, type Ticket } from './api';
 
@@ -64,5 +64,20 @@ describe('human decision surface', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Enregistrer la configuration' }));
     expect(api).toHaveBeenCalledWith('/settings', 'PUT', { ...initial, execution_mode: 'podman' });
     expect(saved).toHaveBeenCalled();
+  });
+  it('logs readable actions instead of one line per streamed word', () => {
+    const at = '2026-12-12T11:12:25Z';
+    const update = (data: any) => ({ at, event: 'agent_update', data });
+    expect(activityEntries([
+      { at, event: 'session_started' },
+      update({ sessionUpdate: 'agent_message_chunk', content: { text: 'mot' } }),
+      update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Terminal' }),
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', title: 'python -m unittest' }),
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 't1' }),
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' }),
+      { at, event: 'validation_completed', command: ['pytest', '-q'], exit_code: 1 },
+    ]).map(entry => entry.label)).toEqual([
+      'Agent démarré', 'Terminal', 'python -m unittest', '✓ python -m unittest', '✕ pytest -q',
+    ]);
   });
 });

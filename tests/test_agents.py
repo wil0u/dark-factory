@@ -3,8 +3,15 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from acp.schema import (
+    AgentMessageChunk,
+    AgentThoughtChunk,
+    TextContentBlock,
+    ToolCallProgress,
+    ToolCallStart,
+)
 
-from dark_factory.agents import ACPSession
+from dark_factory.agents import ACPClient, ACPSession
 from dark_factory.config import AgentConfig
 from dark_factory.domain import AgentProfile, FactoryError
 
@@ -65,3 +72,41 @@ async def test_turn_that_completes_in_time_returns_its_text():
     session = session_with(QuickConnection(), turn_timeout_ms=5000)
     session.client.text = "done"
     assert await session.turn("work") == "done"
+
+
+def text(value):
+    return AgentMessageChunk(
+        session_update="agent_message_chunk", content=TextContentBlock(type="text", text=value)
+    )
+
+
+async def test_agent_messages_build_the_report_without_flooding_the_activity_log():
+    """Issue #12: streamed words were logged one by one and messages around a tool call were glued."""
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    client = ACPClient(None, "df-test", emit)
+    updates = [
+        text("Je lis le workflow"),
+        text(" (cwd déjà prêt)."),
+        AgentThoughtChunk(
+            session_update="agent_thought_chunk", content=TextContentBlock(type="text", text="secret")
+        ),
+        ToolCallStart(session_update="tool_call", tool_call_id="t1", title="Terminal", status="in_progress"),
+        ToolCallProgress(session_update="tool_call_update", tool_call_id="t1", title="python -m unittest"),
+        ToolCallProgress(session_update="tool_call_update", tool_call_id="t1", raw_output={"out": "..."}),
+        ToolCallProgress(session_update="tool_call_update", tool_call_id="t1", status="completed"),
+        text("Je place la règle."),
+    ]
+    for update in updates:
+        await client.session_update("s", update)
+
+    assert client.text == "Je lis le workflow (cwd déjà prêt).\n\nJe place la règle."
+    logged = [(e["data"]["sessionUpdate"], e["data"].get("title"), e["data"].get("status")) for e in events]
+    assert logged == [
+        ("tool_call", "Terminal", "in_progress"),
+        ("tool_call_update", "python -m unittest", None),
+        ("tool_call_update", None, "completed"),
+    ]

@@ -30,17 +30,29 @@ class ACPClient(Client):
         self.backend, self.name, self.emit = backend, name, emit
         self.last_activity = time.monotonic()
         self.text = ""
+        self.last_update = None
         self.terminals = {}
 
     async def session_update(self, session_id, update, **kwargs):
         self.last_activity = time.monotonic()
         event = update.model_dump(mode="json", by_alias=True, exclude_none=True)
+        kind = event.get("sessionUpdate")
         # Do not persist private reasoning streams.
-        if event.get("sessionUpdate") == "agent_thought_chunk":
+        if kind == "agent_thought_chunk":
             return
-        if event.get("sessionUpdate") == "agent_message_chunk":
+        previous, self.last_update = self.last_update, kind
+        if kind == "agent_message_chunk":
             chunk = event.get("content", {}).get("text", "")
+            # A message that follows a tool call is a new paragraph, not the end of the previous one.
+            if chunk and self.text and previous != "agent_message_chunk":
+                chunk = "\n\n" + chunk
             self.text = (self.text + chunk)[-1000000:]
+            # The text arrives a few words at a time and is kept whole as the final message:
+            # recording each piece would bury the actions in the activity log and refresh the UI per word.
+            return
+        if kind == "tool_call_update" and not ({"title", "status"} & event.keys()):
+            # Progress without a new title or status (streamed output) adds nothing to the log.
+            return
         await self.emit({"event": "agent_update", "session_id": session_id, "data": event})
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
