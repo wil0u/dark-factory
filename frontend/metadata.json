@@ -1,0 +1,8 @@
+{
+  "name": "Dark Factory",
+  "description": "Atelier de code local pour examiner vos tickets, lancer des agents déterministes et valider chaque diff.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

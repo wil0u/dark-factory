@@ -1,196 +1,703 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, safeUrl, statusLabel, type Ticket } from './api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DemoBanner } from './components/DemoBanner';
+import { ExternalPreviewModal } from './components/ExternalPreviewModal';
+import { Sidebar } from './components/Sidebar';
+import {
+  INITIAL_CONFIG_JSON,
+  INITIAL_DIAGNOSTICS,
+  INITIAL_SOURCES,
+  INITIAL_TICKETS,
+} from './data/initialData';
+import {
+  AppRoute,
+  ExecutionMode,
+  FactoryConfig,
+  SourceConnection,
+  TicketItem,
+} from './types/factory';
+import { formatTimeNow } from './utils/formatters';
+import { ConfigurationView } from './views/ConfigurationView';
+import { ExecutionsView } from './views/ExecutionsView';
+import { TicketsView } from './views/TicketsView';
 
-function ExternalLink({ url, children }: { url?: string | null; children: React.ReactNode }) {
-  const href = safeUrl(url);
-  return href ? <a className="button secondary" href={href} target="_blank" rel="noreferrer noopener">{children} ↗</a> : null;
+const STORAGE_KEY = 'dark_factory_demo_state_v1';
+
+interface PersistedState {
+  tickets: TicketItem[];
+  config: FactoryConfig;
 }
 
-export function TicketDetail({ ticket, run, diff, act, busy, executionMode = 'local' }: {
-  ticket: Ticket; run: any; diff: string; act: (action: string, message?: string) => void; busy: boolean;
-  executionMode?: string;
-}) {
-  const [correction, setCorrection] = useState('');
-  const [tab, setTab] = useState('ticket');
-  useEffect(() => { setTab('ticket'); setCorrection(''); }, [ticket.id]);
-  const active = ['running', 'queued', 'retrying'].includes(ticket.status);
-  const canApprove = ['detected', 'stale', 'ignored', 'failed', 'interrupted', 'reviewed'].includes(ticket.status);
-  const freshRun = run && ((run.execution_mode || 'podman') !== executionMode || run.workspace_removed);
-  return <section className="detail" aria-label="Détail du ticket">
-    <div className="detail-top"><span className="mono">{ticket.issue.identifier}</span>
-      <span className={`status ${ticket.status}`}>{statusLabel[ticket.status] || ticket.status}</span></div>
-    <h2>{ticket.issue.title}</h2>
-    <div className="metadata"><span>{ticket.source_id}</span><span>{ticket.issue.state}</span>
-      {ticket.issue.priority && <span>Priorité {ticket.issue.priority}</span>}</div>
-    <div className="external-links"><ExternalLink url={ticket.issue.url}>Ouvrir le ticket</ExternalLink>
-      <ExternalLink url={ticket.issue.board_url}>Ouvrir le board</ExternalLink></div>
-    {executionMode === 'local' && <p className="notice">Mode local : l’agent agit sur votre machine.
-      Accepter la tâche autorise ses demandes ponctuelles de permission.</p>}
-    {!ticket.eligible && <p className="notice">{ticket.routing_conflict ?
-      'Ce ticket est associé à plusieurs dépôts ou workflows incompatibles.' :
-      'Ce ticket ne remplit pas les conditions de lancement du workflow.'}</p>}
-    <div className="tabs" role="tablist" aria-label="Contenu du ticket">
-      {['ticket', 'résultat', 'diff', 'activité'].map(value => <button key={value} role="tab"
-        aria-selected={tab === value} onClick={() => setTab(value)}>{value}</button>)}
-    </div>
-    <div className="detail-content" role="tabpanel">
-      {tab === 'ticket' && <><h3>Demande</h3><p className="description">{ticket.issue.description || 'Aucune description.'}</p>
-        <div className="labels">{ticket.issue.labels.map(label => <span key={label}>{label}</span>)}</div></>}
-      {tab === 'résultat' && <><h3>Compte rendu de l’agent</h3><p className="description">
-        {run?.final_message || 'Le compte rendu apparaîtra après l’exécution.'}</p>
-        {run && <p className="muted">Mode : {run.execution_mode || 'podman'}</p>}
-        {(run?.workspace?.branch || run?.artifacts?.branch) && <p className="mono">Branche : {run.workspace?.branch || run.artifacts.branch}</p>}
-        {run?.workspace?.path && <p className="mono">Worktree : {run.workspace.path}</p>}
-        {run?.workspace_removed && <p className="muted">Worktree nettoyé ; branche et exports conservés.</p>}
-        {run?.validations?.map((check: any, i: number) => <div key={i} className="validation">
-          <strong>{check.exit_code === 0 ? '✓' : '✕'} {check.command.join(' ')}</strong><pre>{check.output}</pre></div>)}
-        {run?.artifacts && <p className="muted">Un résultat disponible reste à vérifier par un humain.</p>}</>}
-      {tab === 'diff' && <><h3>Changements proposés</h3><pre className="diff">{diff || 'Aucun diff disponible.'}</pre>
-        {run?.artifacts && <div className="external-links">
-          <a className="button secondary" href={`/api/v1/runs/${run.id}/artifacts/changes.patch`} download>Exporter le patch</a>
-          <a className="button secondary" href={`/api/v1/runs/${run.id}/artifacts/changes.bundle`} download>Exporter les commits</a>
-        </div>}</>}
-      {tab === 'activité' && <><h3>Journal de l’exécution</h3>{!run && <p className="muted">Aucune exécution.</p>}
-        <ol className="activity">{run?.events?.map((event: any, i: number) => <li key={i}>
-          <time>{new Date(event.at).toLocaleTimeString('fr-FR')}</time>
-          <span>{event.data?.title || event.event}</span></li>)}</ol></>}
-    </div>
-    {run?.error && <p className="error" role="alert">{run.error.message}</p>}
-    <div className="actions">
-      {canApprove && <><button className="primary" disabled={busy || !ticket.eligible}
-        onClick={() => act(!freshRun && ['interrupted', 'failed'].includes(ticket.status) ? 'resume' : 'approve')}>
-          {freshRun ? 'Nouveau lancement dans le mode actuel' : ['interrupted', 'failed'].includes(ticket.status) ? 'Reprendre' : 'Accepter et lancer'} <span>→</span></button>
-        <button className="secondary" disabled={busy} onClick={() => act('ignore')}>Ignorer</button></>}
-      {active && <button className="secondary" disabled={busy} onClick={() => act('cancel')}>Annuler l’exécution</button>}
-      {ticket.status === 'awaiting_review' && <><button className="primary" disabled={busy} onClick={() => act('review')}>
-        Valider localement ✓</button><label className="correction">Correction souhaitée
-          <textarea value={correction} onChange={event => setCorrection(event.target.value)} placeholder="Précisez les changements attendus…" />
-        </label><button className="secondary" disabled={busy || !correction.trim()} onClick={() => act(freshRun ? 'approve' : 'correct', correction)}>
-          {freshRun ? 'Nouveau lancement avec correction' : 'Demander une correction'}</button></>}
-    </div>
-  </section>;
+function loadInitialState(): PersistedState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as PersistedState;
+      if (Array.isArray(parsed.tickets) && parsed.config) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore invalid storage
+  }
+  return {
+    tickets: INITIAL_TICKETS,
+    config: {
+      executionMode: 'local',
+      jsonText: INITIAL_CONFIG_JSON,
+      sources: INITIAL_SOURCES,
+      savedSecrets: {
+        'azdo-qa': 'configured',
+        'gitlab-personal': 'configured',
+      },
+      diagnostics: INITIAL_DIAGNOSTICS,
+    },
+  };
 }
 
-export function App() {
-  const [view, setView] = useState('tickets');
-  const [items, setItems] = useState<Ticket[]>([]);
-  const [state, setState] = useState<any>(null);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [run, setRun] = useState<any>(null);
-  const [diff, setDiff] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [filter, setFilter] = useState('all');
-  const load = useCallback(async () => {
-    try { const [tickets, snapshot] = await Promise.all([api<Ticket[]>('/issues'), api('/state')]);
-      setItems(tickets); setState(snapshot); setSelected(previous => previous || tickets[0]?.id || null);
-    } catch (e) { setError(String(e)); }
+export default function App() {
+  const initialState = useMemo(() => loadInitialState(), []);
+
+  const [activeRoute, setActiveRoute] = useState<AppRoute>('tickets');
+  const [tickets, setTickets] = useState<TicketItem[]>(initialState.tickets);
+  const [config, setConfig] = useState<FactoryConfig>(initialState.config);
+
+  const [selectedTicketId, setSelectedTicketId] = useState<string>('ADO-648');
+  const [selectedRunId, setSelectedRunId] = useState<string>('ADO-651');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [verifyingSource, setVerifyingSource] =
+    useState<SourceConnection['name'] | null>(null);
+  const [isRunningDiagnostics, setIsRunningDiagnostics] = useState(false);
+
+  const [externalPreview, setExternalPreview] = useState<{
+    kind: 'ticket' | 'board';
+    ticket: TicketItem;
+  } | null>(null);
+
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const runTimersRef = useRef<Record<string, number[]>>({});
+
+  const showToast = useCallback((message: string) => {
+    setToastMessage(message);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+    }, 3200);
   }, []);
-  useEffect(() => { void load(); const events = new EventSource('/api/v1/events');
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    events.onmessage = () => { if (!timer) timer = setTimeout(() => { timer = null; void load(); }, 350); };
-    return () => { events.close(); if (timer) clearTimeout(timer); }; }, [load]);
-  const ticket = items.find(item => item.id === selected);
-  useEffect(() => {
-    let alive = true;
-    if (!ticket?.run_id) { setRun(null); setDiff(''); return; }
-    Promise.all([api(`/runs/${ticket.run_id}`), api<{ text: string }>(`/runs/${ticket.run_id}/diff`)])
-      .then(([value, patch]) => { if (alive) { setRun(value); setDiff(patch.text); } }).catch(e => setError(String(e)));
-    return () => { alive = false; };
-  }, [ticket]);
-  async function act(action: string, message = '') {
-    if (!ticket) return;
-    setBusy(true); setError('');
-    try { await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', { action, message }); await load(); }
-    catch (e) { setError(String(e)); } finally { setBusy(false); }
-  }
-  const review = items.filter(item => item.status === 'awaiting_review').length;
-  const filtered = items.filter(item => (view !== 'runs' || item.run_id) &&
-    (filter === 'all' || (filter === 'review' ? item.status === 'awaiting_review' : ['detected', 'stale'].includes(item.status))));
-  return <div className="app-shell">
-    <aside className="sidebar"><div className="brand"><span className="brand-mark">df</span><span>DARK<br />FACTORY</span></div>
-      <p className="sidebar-caption">VOTRE ATELIER DE CODE</p><nav aria-label="Navigation principale">
-        <button className={view === 'tickets' ? 'selected' : ''} onClick={() => setView('tickets')}>◫ <span>Mes tickets</span><b>{items.length}</b></button>
-        <button className={view === 'runs' ? 'selected' : ''} onClick={() => setView('runs')}>▷ <span>Exécutions</span>
-          <b>{state?.counts.running || 0}</b></button>
-        <button className={view === 'settings' ? 'selected' : ''} onClick={() => setView('settings')}>⚙ <span>Configuration</span></button>
-      </nav><div className="sidebar-bottom"><span className="connection-dot" />{state?.demo ? 'Démonstration locale' : 'Espace personnel'}
-        <p>Vous décidez ce qui démarre.</p></div></aside>
-    <main className="workspace">
-      {state?.demo && <div className="demo-banner">DÉMONSTRATION · Tickets simulés et agent déterministe · Aucun board ni modèle distant</div>}
-      <header className="page-header"><div><p className="eyebrow">DU TICKET AU CHANGEMENT REVU</p>
-        <h1>{view === 'settings' ? 'Votre environnement' : view === 'runs' ? 'Suivre le travail' : 'Le prochain changement commence ici.'}</h1>
-        <p className="muted">{view === 'settings' ? 'Connectez vos boards, choisissez vos agents et votre mode d’exécution.' :
-          'Examinez vos tickets. Lancez ceux qui sont prêts. Gardez la main sur le résultat.'}</p></div>
-        {view !== 'settings' && <button className="secondary" onClick={async () => { try {
-          await api('/refresh', 'POST'); await load(); } catch (e) { setError(String(e)); } }}>↻ Actualiser</button>}</header>
-      {error && <div className="error global-error" role="alert">{error}<button onClick={() => setError('')}>Fermer</button></div>}
-      {state?.sources.filter((source: any) => source.error).map((source: any) => <p className="notice" key={source.id}>
-        {source.id} : {source.error.message}</p>)}
-      {state?.last_error && <p className="notice">{state.last_error.message}</p>}
-      {view === 'settings' ? <Configuration onSaved={load} /> : <>
-        <section className="overview" aria-label="Résumé"><div><span className="overview-number">{items.filter(x => ['detected', 'stale'].includes(x.status)).length}</span>
-          <span>tickets à examiner</span></div><div><span className="overview-number">{state?.counts.running || 0}</span><span>en cours</span></div>
-          <div><span className="overview-number">{review}</span><span>résultats à revoir</span></div>
-          <span className="approval-note">✓ Accord humain avant chaque lancement</span></section>
-        <div className="workbench"><section className="ticket-list" aria-label="Liste des tickets"><div className="list-header">
-          <h2>{view === 'runs' ? 'Exécutions' : 'Mes tickets'}</h2><select aria-label="Filtrer les tickets" value={filter}
-            onChange={event => setFilter(event.target.value)}><option value="all">Tous</option><option value="new">À examiner</option>
-            <option value="review">À revoir</option></select></div>
-          {filtered.map(item => <button key={item.id} className={`ticket-row ${selected === item.id ? 'chosen' : ''}`}
-            onClick={() => setSelected(item.id)}><div className="ticket-row-top"><span className="mono">{item.issue.identifier}</span>
-              <span className={`status ${item.status}`}>{statusLabel[item.status] || item.status}</span></div>
-            <h3>{item.issue.title}</h3><div className="ticket-row-bottom"><span>{item.source_id}</span><span>{item.issue.state}</span></div></button>)}
-          {!filtered.length && <div className="empty"><h3>{items.length ? 'Aucun ticket dans cette vue' : 'Votre atelier est prêt'}</h3>
-            <p>{items.length ? 'Choisissez un autre filtre.' : 'Ajoutez une source dans Configuration ou lancez le mode démonstration.'}</p>
-            {!items.length && <button className="secondary" onClick={() => setView('settings')}>Configurer une source</button>}</div>}</section>
-          {ticket ? <TicketDetail ticket={ticket} run={run} diff={diff} act={act} busy={busy} executionMode={state?.execution_mode} /> :
-            <section className="detail empty"><p className="eyebrow">CHAQUE CHANGEMENT RESTE VOTRE CHOIX</p>
-              <h2>Un ticket. Une branche dédiée.<br />Un résultat à examiner.</h2><p>Sélectionnez un ticket pour lire la demande et décider de son lancement.</p></section>}
-        </div></>}
-    </main></div>;
-}
 
-export function Configuration({ onSaved }: { onSaved: () => void }) {
-  const [settings, setSettings] = useState<any>(null);
-  const [text, setText] = useState('');
-  const [message, setMessage] = useState('');
-  const [secretName, setSecretName] = useState('');
-  const [secretValue, setSecretValue] = useState('');
-  const [doctor, setDoctor] = useState<any>(null);
-  let edited: any = null;
-  try { edited = JSON.parse(text); } catch { /* Keep invalid JSON editable. */ }
-  useEffect(() => { api('/settings').then(value => { setSettings(value); setText(JSON.stringify(value, null, 2)); }); }, []);
-  async function save() {
-    try { const value = await api('/settings', 'PUT', JSON.parse(text)); setSettings(value); setText(JSON.stringify(value, null, 2)); setDoctor(null);
-      setMessage('Configuration enregistrée.'); onSaved(); } catch (e) { setMessage(String(e)); }
-  }
-  return <section className="configuration"><div><h2>Sources et profils d’agents</h2>
-    <p className="muted">Associez chaque fichier WORKFLOW.md à un dépôt local. Les secrets utilisent uniquement des références.</p>
-    <label>Mode d’exécution<select value={edited?.execution_mode || 'local'} disabled={!edited} onChange={e => {
-      setText(JSON.stringify({ ...edited, execution_mode: e.target.value }, null, 2)); setDoctor(null);
-    }}><option value="local">Local — worktrees Git</option><option value="podman">Isolé — Podman</option></select></label>
-    {(edited?.execution_mode || 'local') === 'local' && <p className="notice">L’agent s’exécute sur votre machine dans un worktree par tâche.
-      Les demandes ponctuelles de permission sont autorisées après acceptation du ticket.</p>}
-    <label>Configuration de l’application<textarea className="config-editor" value={text} onChange={e => setText(e.target.value)} spellCheck={false} /></label>
-    <button className="primary" onClick={save}>Enregistrer la configuration</button>
-    {settings?.sources.map((source: any) => <div className="source-check" key={source.id}><span>{source.id}</span>
-      <button className="secondary" onClick={async () => { try { const result = await api(`/connections/${source.id}/boards`);
-        setMessage(`${result.user.name || result.user.id} · ${result.boards.map((board: any) => `${board.name} (${board.id})`).join(', ')}`);
-      } catch (e) { setMessage(String(e)); } }}>Vérifier la connexion et les boards</button></div>)}</div>
-    <hr /><div><h2>Coffre de secrets</h2><p className="muted">Les valeurs sont enregistrées dans le coffre système et ne sont jamais relues par l’interface.</p>
-      <div className="secret-fields"><label>Nom<input value={secretName} onChange={e => setSecretName(e.target.value)} placeholder="gitlab-personal" /></label>
-      <label>Valeur<input type="password" autoComplete="off" value={secretValue} onChange={e => setSecretValue(e.target.value)} /></label></div>
-      <button className="secondary" disabled={!secretName || !secretValue} onClick={async () => { try {
-        await api('/secrets', 'POST', { name: secretName, value: secretValue }); setSecretValue('');
-        setMessage(`Secret enregistré. Référence : keyring:${secretName}`); } catch (e) { setMessage(String(e)); } }}>Enregistrer le secret</button></div>
-    <hr /><div><h2>Environnement d’exécution</h2><p className="muted">Diagnostic du mode enregistré : {settings?.execution_mode || 'local'}.</p>
-      <button className="secondary" disabled={text !== JSON.stringify(settings, null, 2)} onClick={async () => { try { setDoctor(await api('/doctor', 'POST')); }
-        catch (e) { setMessage(String(e)); } }}>Lancer le diagnostic</button>
-      {doctor && <pre className={doctor.ready ? 'diagnostic' : 'error'}>{JSON.stringify(doctor, null, 2)}</pre>}
-      {settings?.execution_mode === 'podman' ? <p className="muted">WSL 2 et Podman rootless sur Windows ; Podman rootless sous Linux.
-        Préparation Windows : scripts/bootstrap-wsl.ps1. Images : scripts/build-images.sh.</p> :
-        <p className="muted">Git et les commandes ACP des profils doivent être installés localement. Les hooks nécessitent Git Bash sous Windows, ou Bash sous Linux.</p>}</div>
-    {message && <p role="status" className="notice">{message}</p>}
-  </section>;
+  // Persist state in localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ tickets, config }));
+    } catch {
+      // Ignore quota issues
+    }
+  }, [tickets, config]);
+
+  // Update document title per view
+  useEffect(() => {
+    const titles: Record<AppRoute, string> = {
+      tickets: 'Mes tickets — Dark Factory',
+      executions: 'Exécutions — Dark Factory',
+      configuration: 'Configuration — Dark Factory',
+    };
+    document.title = titles[activeRoute];
+  }, [activeRoute]);
+
+  // Live 1s timer for any running execution
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setTickets((prev) => {
+        let changed = false;
+        const next = prev.map((t) => {
+          if (t.status === 'En cours') {
+            changed = true;
+            return { ...t, durationSec: t.durationSec + 1 };
+          }
+          return t;
+        });
+        return changed ? next : prev;
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  // Cleanup active simulation timers on unmount
+  useEffect(() => {
+    return () => {
+      Object.values(runTimersRef.current).forEach((ids) =>
+        ids.forEach((id) => window.clearTimeout(id))
+      );
+    };
+  }, []);
+
+  const clearTicketTimers = useCallback((ticketId: string) => {
+    const existing = runTimersRef.current[ticketId];
+    if (existing) {
+      existing.forEach((id) => window.clearTimeout(id));
+      delete runTimersRef.current[ticketId];
+    }
+  }, []);
+
+  const scheduleDeterministicRun = useCallback(
+    (ticketId: string, modeLabel: 'Local' | 'Podman', customNote?: string) => {
+      clearTicketTimers(ticketId);
+      const timers: number[] = [];
+
+      const appendActivity = (
+        text: string,
+        tone: 'default' | 'info' | 'success' | 'error' = 'default',
+        command?: string,
+        stepPreview?: string
+      ) => {
+        setTickets((prev) =>
+          prev.map((t) => {
+            if (t.id !== ticketId || t.status !== 'En cours') return t;
+            return {
+              ...t,
+              currentStepText: stepPreview ?? t.currentStepText,
+              activity: [
+                ...t.activity,
+                {
+                  id: `${ticketId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  timestamp: formatTimeNow(),
+                  text,
+                  tone,
+                  command,
+                },
+              ],
+            };
+          })
+        );
+      };
+
+      timers.push(
+        window.setTimeout(() => {
+          appendActivity(
+            customNote
+              ? `Reprise suite au retour : « ${customNote} »`
+              : `Agent démarré (${modeLabel === 'Podman' ? 'conteneur Podman' : 'worktree local'})`,
+            'default',
+            undefined,
+            `↳ Agent démarré (${modeLabel})`
+          );
+        }, 1200)
+      );
+
+      timers.push(
+        window.setTimeout(() => {
+          appendActivity(
+            'Terminal',
+            'info',
+            'npm test -- --run',
+            '↳ Terminal · npm test -- --run'
+          );
+        }, 2800)
+      );
+
+      timers.push(
+        window.setTimeout(() => {
+          appendActivity(
+            '✓ Suite de tests validée (100%)',
+            'success',
+            undefined,
+            '↳ Validations terminées'
+          );
+        }, 4500)
+      );
+
+      timers.push(
+        window.setTimeout(() => {
+          setTickets((prev) =>
+            prev.map((t) => {
+              if (t.id !== ticketId || t.status !== 'En cours') return t;
+              return {
+                ...t,
+                status: 'À revoir',
+                currentStepText: undefined,
+                errorMsg: undefined,
+                report: {
+                  ...t.report,
+                  checks:
+                    t.report.checks.length > 0
+                      ? t.report.checks.map((c) => ({
+                          ...c,
+                          passed: true,
+                          summary: 'Tous réussis',
+                        }))
+                      : [
+                          {
+                            id: `chk-${ticketId}`,
+                            command: 'npm test -- --run',
+                            passed: true,
+                            summary: '12 réussis',
+                            output: '12 passed in 0.78s',
+                          },
+                        ],
+                },
+                activity: [
+                  ...t.activity,
+                  {
+                    id: `${ticketId}-done-${Date.now()}`,
+                    timestamp: formatTimeNow(),
+                    text: 'Exécution terminée · Prêt pour relecture humaine',
+                    tone: 'success',
+                  },
+                ],
+              };
+            })
+          );
+          showToast(`${ticketId} : exécution terminée, résultat prêt à revoir`);
+        }, 6200)
+      );
+
+      runTimersRef.current[ticketId] = timers;
+    },
+    [clearTicketTimers, showToast]
+  );
+
+  const handleAcceptAndLaunch = useCallback(
+    (ticketId: string) => {
+      const modeLabel: 'Local' | 'Podman' =
+        config.executionMode === 'podman' ? 'Podman' : 'Local';
+
+      setTickets((prev) =>
+        prev.map((t) => {
+          if (t.id !== ticketId) return t;
+          return {
+            ...t,
+            status: 'En cours',
+            hasRun: true,
+            executionMode: modeLabel,
+            durationSec: 0,
+            currentStepText: `↳ Préparation du worktree ${t.worktree}`,
+            activity: [
+              ...t.activity,
+              {
+                id: `${ticketId}-start-${Date.now()}`,
+                timestamp: formatTimeNow(),
+                text: `Préparation du worktree ${t.worktree}`,
+              },
+            ],
+          };
+        })
+      );
+      setSelectedRunId(ticketId);
+      showToast(`Exécution lancée pour ${ticketId} (${modeLabel})`);
+      scheduleDeterministicRun(ticketId, modeLabel);
+    },
+    [config.executionMode, scheduleDeterministicRun, showToast]
+  );
+
+  const handleCancelRun = useCallback(
+    (ticketId: string) => {
+      clearTicketTimers(ticketId);
+      setTickets((prev) =>
+        prev.map((t) => {
+          if (t.id !== ticketId) return t;
+          return {
+            ...t,
+            status: 'Interrompu',
+            currentStepText: undefined,
+            errorMsg: "Exécution interrompue manuellement par l'utilisateur.",
+            activity: [
+              ...t.activity,
+              {
+                id: `${ticketId}-cancel-${Date.now()}`,
+                timestamp: formatTimeNow(),
+                text: "Exécution annulée par l'utilisateur",
+                tone: 'error',
+              },
+            ],
+          };
+        })
+      );
+      showToast(`Exécution annulée pour ${ticketId}`);
+    },
+    [clearTicketTimers, showToast]
+  );
+
+  const handleResumeRun = useCallback(
+    (ticketId: string) => {
+      const modeLabel: 'Local' | 'Podman' =
+        config.executionMode === 'podman' ? 'Podman' : 'Local';
+
+      setTickets((prev) =>
+        prev.map((t) => {
+          if (t.id !== ticketId) return t;
+          return {
+            ...t,
+            status: 'En cours',
+            hasRun: true,
+            executionMode: modeLabel,
+            errorMsg: undefined,
+            currentStepText: '↳ Reprise de la session sur le worktree',
+            activity: [
+              ...t.activity,
+              {
+                id: `${ticketId}-resume-${Date.now()}`,
+                timestamp: formatTimeNow(),
+                text: 'Reprise de l’exécution demandée',
+                tone: 'info',
+              },
+            ],
+          };
+        })
+      );
+      setSelectedRunId(ticketId);
+      showToast(`Reprise de l'exécution pour ${ticketId}`);
+      scheduleDeterministicRun(ticketId, modeLabel);
+    },
+    [config.executionMode, scheduleDeterministicRun, showToast]
+  );
+
+  const handleIgnore = useCallback(
+    (ticketId: string) => {
+      clearTicketTimers(ticketId);
+      setTickets((prev) =>
+        prev.map((t) =>
+          t.id === ticketId
+            ? {
+                ...t,
+                status: 'Ignoré',
+                activity: [
+                  ...t.activity,
+                  {
+                    id: `${ticketId}-ignore-${Date.now()}`,
+                    timestamp: formatTimeNow(),
+                    text: 'Ticket ignoré manuellement',
+                  },
+                ],
+              }
+            : t
+        )
+      );
+      showToast(`${ticketId} marqué comme ignoré`);
+    },
+    [clearTicketTimers, showToast]
+  );
+
+  const handleRestore = useCallback(
+    (ticketId: string) => {
+      setTickets((prev) =>
+        prev.map((t) =>
+          t.id === ticketId
+            ? {
+                ...t,
+                status: 'À examiner',
+                activity: [
+                  ...t.activity,
+                  {
+                    id: `${ticketId}-restore-${Date.now()}`,
+                    timestamp: formatTimeNow(),
+                    text: 'Ticket remis dans la file À examiner',
+                  },
+                ],
+              }
+            : t
+        )
+      );
+      showToast(`${ticketId} remis à examiner`);
+    },
+    [showToast]
+  );
+
+  const handleValidateLocally = useCallback(
+    (ticketId: string) => {
+      setTickets((prev) =>
+        prev.map((t) =>
+          t.id === ticketId
+            ? {
+                ...t,
+                status: 'Validé localement',
+                activity: [
+                  ...t.activity,
+                  {
+                    id: `${ticketId}-validate-${Date.now()}`,
+                    timestamp: formatTimeNow(),
+                    text: 'Validé localement par l’utilisateur',
+                    tone: 'success',
+                  },
+                ],
+              }
+            : t
+        )
+      );
+      showToast(`${ticketId} validé localement — branche prête`);
+    },
+    [showToast]
+  );
+
+  const handleRequestFix = useCallback(
+    (ticketId: string, feedback: string) => {
+      const modeLabel: 'Local' | 'Podman' =
+        config.executionMode === 'podman' ? 'Podman' : 'Local';
+
+      setTickets((prev) =>
+        prev.map((t) =>
+          t.id === ticketId
+            ? {
+                ...t,
+                status: 'En cours',
+                hasRun: true,
+                executionMode: modeLabel,
+                currentStepText: '↳ Prise en compte de la correction demandée',
+                activity: [
+                  ...t.activity,
+                  {
+                    id: `${ticketId}-fix-${Date.now()}`,
+                    timestamp: formatTimeNow(),
+                    text: `Correction demandée : « ${feedback} »`,
+                    tone: 'info',
+                  },
+                ],
+              }
+            : t
+        )
+      );
+      setSelectedRunId(ticketId);
+      showToast(`Correction envoyée à l'agent pour ${ticketId}`);
+      scheduleDeterministicRun(ticketId, modeLabel, feedback);
+    },
+    [config.executionMode, scheduleDeterministicRun, showToast]
+  );
+
+  const handleRefresh = useCallback(() => {
+    setIsRefreshing(true);
+    window.setTimeout(() => {
+      setIsRefreshing(false);
+      showToast('Boards et file locale actualisés');
+    }, 550);
+  }, [showToast]);
+
+  const handleChangeMode = useCallback(
+    (mode: ExecutionMode) => {
+      setConfig((prev) => {
+        let nextJson = prev.jsonText;
+        try {
+          const parsed = JSON.parse(prev.jsonText);
+          parsed.executionMode = mode;
+          nextJson = JSON.stringify(parsed, null, 2);
+        } catch {
+          // ignore
+        }
+        return {
+          ...prev,
+          executionMode: mode,
+          jsonText: nextJson,
+        };
+      });
+      showToast(
+        mode === 'podman'
+          ? 'Mode Isolé — Podman activé'
+          : 'Mode Local — worktrees Git activé'
+      );
+    },
+    [showToast]
+  );
+
+  const handleSaveJson = useCallback(
+    (jsonText: string): { ok: boolean; error?: string } => {
+      try {
+        const parsed = JSON.parse(jsonText);
+        const parsedMode: ExecutionMode =
+          parsed.executionMode === 'podman' ? 'podman' : 'local';
+        setConfig((prev) => ({
+          ...prev,
+          executionMode: parsedMode,
+          jsonText,
+        }));
+        showToast('Configuration JSON enregistrée');
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? `Erreur de syntaxe JSON : ${err.message}`
+              : 'Erreur de syntaxe JSON.',
+        };
+      }
+    },
+    [showToast]
+  );
+
+  const handleSaveSecret = useCallback(
+    (name: string, value: string) => {
+      setConfig((prev) => ({
+        ...prev,
+        savedSecrets: {
+          ...prev.savedSecrets,
+          [name]: value ? 'configured' : 'empty',
+        },
+      }));
+      showToast(`Secret enregistré dans keyring:${name}`);
+    },
+    [showToast]
+  );
+
+  const handleVerifySource = useCallback(
+    (sourceName: SourceConnection['name']) => {
+      setVerifyingSource(sourceName);
+      window.setTimeout(() => {
+        setConfig((prev) => {
+          const hasAzdoTeamSecret = Boolean(prev.savedSecrets['azdo-team']);
+          const nextSources = prev.sources.map((src) => {
+            if (src.name !== sourceName) return src;
+            if (src.name === 'azdo-team' && !hasAzdoTeamSecret) {
+              return {
+                ...src,
+                connected: false,
+                errorMessage: "Échec d'authentification : jeton expiré",
+              };
+            }
+            if (src.name === 'azdo-team' && hasAzdoTeamSecret) {
+              return {
+                ...src,
+                connected: true,
+                identity: 'm.dupont@acme.fr',
+                boards: ['Core-Backlog', 'Team-Sprint'],
+                errorMessage: undefined,
+              };
+            }
+            return {
+              ...src,
+              connected: true,
+            };
+          });
+          return {
+            ...prev,
+            sources: nextSources,
+          };
+        });
+        setVerifyingSource(null);
+        showToast(`Vérification terminée pour ${sourceName}`);
+      }, 650);
+    },
+    [showToast]
+  );
+
+  const handleRunDiagnostics = useCallback(() => {
+    setIsRunningDiagnostics(true);
+    window.setTimeout(() => {
+      setConfig((prev) => ({
+        ...prev,
+        diagnostics: prev.diagnostics.map((d) =>
+          d.id === 'podman' && prev.executionMode === 'podman'
+            ? { ...d, label: 'Podman installé', ok: true, detail: 'podman version 5.2.1' }
+            : d
+        ),
+      }));
+      setIsRunningDiagnostics(false);
+      showToast('Diagnostic environnement terminé');
+    }, 650);
+  }, [showToast]);
+
+  const runningCount = useMemo(
+    () =>
+      tickets.filter((t) => t.status === 'En cours' || t.status === 'En file').length,
+    [tickets]
+  );
+
+  return (
+    <div className="min-h-screen flex bg-light-surface text-light-on-surface">
+      <Sidebar
+        activeRoute={activeRoute}
+        onNavigate={setActiveRoute}
+        ticketCount={tickets.length}
+        runningCount={runningCount}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        <DemoBanner
+          sources={config.sources}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onGoToConfiguration={() => setActiveRoute('configuration')}
+        />
+
+        {activeRoute === 'tickets' && (
+          <TicketsView
+            tickets={tickets}
+            selectedTicketId={selectedTicketId}
+            onSelectTicket={setSelectedTicketId}
+            globalExecutionMode={config.executionMode}
+            onRefresh={handleRefresh}
+            isRefreshing={isRefreshing}
+            onAcceptAndLaunch={handleAcceptAndLaunch}
+            onIgnore={handleIgnore}
+            onRestore={handleRestore}
+            onCancelRun={handleCancelRun}
+            onResumeRun={handleResumeRun}
+            onValidateLocally={handleValidateLocally}
+            onRequestFix={handleRequestFix}
+            onOpenExternalPreview={(kind, ticket) =>
+              setExternalPreview({ kind, ticket })
+            }
+            onNotify={showToast}
+          />
+        )}
+
+        {activeRoute === 'executions' && (
+          <ExecutionsView
+            tickets={tickets}
+            selectedTicketId={selectedRunId}
+            onSelectTicket={setSelectedRunId}
+            globalExecutionMode={config.executionMode}
+            onRefresh={handleRefresh}
+            isRefreshing={isRefreshing}
+            onAcceptAndLaunch={handleAcceptAndLaunch}
+            onIgnore={handleIgnore}
+            onRestore={handleRestore}
+            onCancelRun={handleCancelRun}
+            onResumeRun={handleResumeRun}
+            onValidateLocally={handleValidateLocally}
+            onRequestFix={handleRequestFix}
+            onOpenExternalPreview={(kind, ticket) =>
+              setExternalPreview({ kind, ticket })
+            }
+            onNotify={showToast}
+          />
+        )}
+
+        {activeRoute === 'configuration' && (
+          <ConfigurationView
+            config={config}
+            onChangeMode={handleChangeMode}
+            onSaveJson={handleSaveJson}
+            onVerifySource={handleVerifySource}
+            onSaveSecret={handleSaveSecret}
+            onRunDiagnostics={handleRunDiagnostics}
+            isRunningDiagnostics={isRunningDiagnostics}
+            verifyingSource={verifyingSource}
+            onRefresh={handleRefresh}
+            isRefreshing={isRefreshing}
+          />
+        )}
+      </div>
+
+      <ExternalPreviewModal
+        preview={externalPreview}
+        onClose={() => setExternalPreview(null)}
+      />
+
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-50 px-gutter-lg py-gutter-sm rounded bg-light-inverse-surface text-light-inverse-on-surface font-label text-label-md border border-light-outline-variant shadow-sm flex items-center gap-gutter-sm"
+        >
+          <span className="material-symbols-outlined text-[16px] text-light-inverse-primary" aria-hidden="true">
+            check_circle
+          </span>
+          <span>{toastMessage}</span>
+        </div>
+      )}
+    </div>
+  );
 }
