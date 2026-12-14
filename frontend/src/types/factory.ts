@@ -85,7 +85,13 @@ export interface FactoryState {
   execution_mode: string;
   counts: { running: number; retrying: number };
   last_error: PublicError | null;
-  sources: { id: string; user: { id: string; name?: string | null } | null; error: PublicError | null }[];
+  sources: {
+    id: string;
+    user: { id: string; name?: string | null } | null;
+    error: PublicError | null;
+    kind?: string | null;
+    remote?: string | null;
+  }[];
 }
 
 export interface Settings {

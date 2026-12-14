@@ -735,11 +735,32 @@ class Orchestrator:
             "rate_limits": None,
             "last_error": self.last_error,
             "sources": [
-                {"id": key, "user": entry["user"], "error": entry["error"] or entry["workflow"].error}
+                {
+                    "id": key,
+                    "user": entry["user"],
+                    "error": entry["error"] or entry["workflow"].error,
+                    **source_summary(entry["workflow"]),
+                }
                 for key, entry in self.sources.items()
             ]
-            + [{"id": key, "user": None, "error": error} for key, error in self.source_errors.items()],
+            + [
+                {"id": key, "user": None, "error": error, "kind": None, "remote": None}
+                for key, error in self.source_errors.items()
+            ],
         }
+
+
+def source_summary(workflow):
+    """What a source points at, for display: never the token reference."""
+    tracker = workflow.config.tracker
+    provider = tracker.provider
+    if tracker.kind == "github":
+        remote = provider.get("repository")
+    elif tracker.kind == "azure_devops":
+        remote = "/".join(str(provider[k]) for k in ("project", "team") if provider.get(k))
+    else:
+        remote = provider.get("project")
+    return {"kind": tracker.kind, "remote": str(remote) if remote else None}
 
 
 def safe_error(exc):

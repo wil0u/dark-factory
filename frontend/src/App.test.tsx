@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as apiModule from './api';
@@ -339,5 +339,64 @@ describe('add source form', () => {
     await user.click(screen.getByRole('button', { name: 'Ajouter la source' }));
     expect(await screen.findByText('Local repository not found: /nope')).toBeTruthy();
     expect(screen.getByRole('form', { name: 'Ajouter une source' })).toBeTruthy();
+  });
+});
+
+describe('connected sources', () => {
+  const settings = {
+    execution_mode: 'local',
+    sources: [
+      { id: 'source-ci', workflow: '/data/workflows/source-ci.md', repository: '/w/source-ci', base_ref: 'dev', profile: 'claude' },
+      { id: 'other', workflow: '/w/other/WORKFLOW.md', repository: '/w/other' },
+    ],
+    profiles: [],
+  };
+  const state = {
+    demo: false,
+    execution_mode: 'local',
+    counts: { running: 0, retrying: 0 },
+    last_error: null,
+    sources: [
+      { id: 'source-ci', user: { id: '9', name: 'ada' }, error: null, kind: 'github', remote: 'sourceopendata/source-ci' },
+      { id: 'other', user: null, error: { code: 'x', message: 'Workflow introuvable', retryable: false }, kind: null, remote: null },
+    ],
+  };
+  const tickets = [
+    { ...ticket, id: 'a', source_id: 'source-ci', eligible: true },
+    { ...ticket, id: 'b', source_id: 'source-ci', eligible: false },
+    { ...ticket, id: 'c', source_id: 'other', eligible: true },
+  ];
+
+  it('shows what each source points at, its tickets and its status', async () => {
+    vi.spyOn(apiModule, 'api').mockImplementation(async () => settings);
+    render(<ConfigurationView state={state} tickets={tickets} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    const card = await screen.findByRole('listitem', { name: 'source-ci' });
+    expect(card.textContent).toContain('GitHub');
+    expect(card.textContent).toContain('sourceopendata/source-ci');
+    expect(card.textContent).toContain('/w/source-ci');
+    expect(card.textContent).toContain('dev');
+    expect(card.textContent).toContain('claude');
+    expect(card.textContent).toContain('2 suivis, dont 1 lançable');
+    expect(card.textContent).toContain('Connecté en tant que ada');
+    const other = screen.getByRole('listitem', { name: 'other' });
+    expect(other.textContent).toContain('Workflow introuvable');
+    expect(other.textContent).toContain('1 suivi, dont 1 lançable');
+  });
+
+  it('removes a source only after confirmation', async () => {
+    const saved = vi.fn();
+    const api = vi
+      .spyOn(apiModule, 'api')
+      .mockImplementation(async (_path: string, method?: string, body?: unknown) => (method === 'PUT' ? body : settings));
+    const user = userEvent.setup();
+    render(<ConfigurationView state={state} tickets={tickets} onSaved={saved} onRefresh={() => {}} isRefreshing={false} />);
+    const card = await screen.findByRole('listitem', { name: 'other' });
+    await user.click(within(card).getByRole('button', { name: 'Retirer' }));
+    expect(api).not.toHaveBeenCalledWith('/settings', 'PUT', expect.anything());
+    await user.click(within(card).getByRole('button', { name: 'Confirmer le retrait' }));
+    expect(api).toHaveBeenCalledWith('/settings', 'PUT', { ...settings, sources: [settings.sources[0]] });
+    expect(await screen.findByText(/Source other retirée/)).toBeTruthy();
+    expect(screen.queryByRole('listitem', { name: 'other' })).toBeNull();
+    expect(saved).toHaveBeenCalled();
   });
 });

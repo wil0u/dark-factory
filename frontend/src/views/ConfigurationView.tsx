@@ -3,10 +3,11 @@ import { api } from '../api';
 import { AddSourceForm } from '../components/AddSourceForm';
 import { Icon } from '../components/Icon';
 import { PageHeader } from '../components/common';
-import type { ExecutionMode, FactoryState, Settings } from '../types/factory';
+import type { ExecutionMode, FactoryState, Settings, Ticket } from '../types/factory';
 
 interface ConfigurationViewProps {
   state: FactoryState | null;
+  tickets?: Ticket[];
   onSaved: () => void;
   onRefresh: () => void;
   isRefreshing: boolean;
@@ -28,6 +29,8 @@ interface DoctorResult {
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+const KIND_LABELS: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab', azure_devops: 'Azure DevOps', demo: 'Démo' };
 
 function FeedbackLine({ feedback }: { feedback: Feedback }) {
   if (!feedback) return null;
@@ -78,7 +81,7 @@ function ModeCard({ mode, current, disabled, title, description, onSelect }: {
   );
 }
 
-export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: ConfigurationViewProps) {
+export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isRefreshing }: ConfigurationViewProps) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [jsonDraft, setJsonDraft] = useState('');
   const [jsonFeedback, setJsonFeedback] = useState<Feedback>(null);
@@ -91,6 +94,8 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
   const [doctorError, setDoctorError] = useState('');
   const [runningDoctor, setRunningDoctor] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [sourcesFeedback, setSourcesFeedback] = useState<Feedback>(null);
   const [addFeedback, setAddFeedback] = useState<Feedback>(null);
 
   const show = (value: Settings) => {
@@ -171,6 +176,27 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
       setSecretFeedback({ type: 'success', message: `Secret enregistré. Référence : keyring:${name}` });
     } catch (e) {
       setSecretFeedback({ type: 'error', message: message(e) });
+    }
+  };
+
+  const removeSource = async (sourceId: string) => {
+    if (!settings) return;
+    setSourcesFeedback(null);
+    try {
+      show(
+        await api<Settings>('/settings', 'PUT', {
+          ...settings,
+          sources: settings.sources.filter((source) => source.id !== sourceId),
+        })
+      );
+      setVerifications({});
+      setDoctor(null);
+      setSourcesFeedback({ type: 'success', message: `Source ${sourceId} retirée. Ses tickets et résultats restent consultables.` });
+      onSaved();
+    } catch (e) {
+      setSourcesFeedback({ type: 'error', message: message(e) });
+    } finally {
+      setRemoving(null);
     }
   };
 
@@ -331,51 +357,113 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
 
         <div className="flex flex-col gap-gutter-sm pt-gutter-md border-t border-light-outline-variant">
           <h3 className="font-title text-title-sm text-light-on-surface">Sources connectées</h3>
+          <FeedbackLine feedback={sourcesFeedback} />
           {!settings?.sources.length ? (
             <p className="font-body text-body-sm text-light-on-surface-variant">
               Aucune source configurée. Utilisez « Ajouter une source ».
             </p>
           ) : (
-            <div className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
+            <ul aria-label="Sources connectées" className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
               {settings.sources.map((source) => {
                 const check = verifications[source.id];
                 const reported = sourceErrors[source.id];
+                const own = tickets.filter((ticket) => ticket.source_id === source.id);
+                const launchable = own.filter((ticket) => ticket.eligible).length;
+                const kind = reported?.kind ? KIND_LABELS[reported.kind] || reported.kind : null;
                 return (
-                  <div key={source.id} className="p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
-                    <div className="flex flex-col gap-gutter-xs min-w-0">
-                      <span className="font-mono text-mono-sm text-light-on-surface font-medium">{source.id}</span>
-                      <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{source.repository}</span>
-                      {check?.status === 'ok' ? (
-                        <span className="font-body text-body-sm text-status-success-fg">
-                          Connecté en tant que <span className="font-mono text-mono-xs">{check.identity}</span>
-                          {check.boards.length > 0 && (
-                            <>
-                              {' '}· Boards : <span className="font-mono text-mono-xs">{check.boards.join(', ')}</span>
-                            </>
+                  <li key={source.id} aria-label={source.id} className="p-gutter-md flex flex-col gap-gutter-sm">
+                    <div className="flex flex-wrap items-start justify-between gap-gutter-md">
+                      <div className="flex flex-col gap-gutter-xs min-w-0">
+                        <div className="flex flex-wrap items-center gap-gutter-sm">
+                          <span className="font-mono text-mono-sm text-light-on-surface font-medium">{source.id}</span>
+                          {kind && (
+                            <span className="px-gutter-sm rounded bg-light-secondary-container/40 font-label text-label-sm text-light-on-surface">
+                              {kind}
+                            </span>
                           )}
-                        </span>
-                      ) : check?.status === 'error' ? (
-                        <span className="font-body text-body-sm text-status-error-fg break-words">{check.message}</span>
-                      ) : reported?.error ? (
-                        <span className="font-body text-body-sm text-status-error-fg break-words">{reported.error.message}</span>
-                      ) : reported?.user ? (
-                        <span className="font-body text-body-sm text-light-on-surface-variant">
-                          Connecté en tant que <span className="font-mono text-mono-xs">{reported.user.name || reported.user.id}</span>
-                        </span>
-                      ) : null}
+                          {reported?.remote && (
+                            <span className="font-mono text-mono-xs text-light-on-surface break-all">{reported.remote}</span>
+                          )}
+                        </div>
+                        <dl className="grid grid-cols-[auto_1fr] gap-x-gutter-md gap-y-0.5 font-body text-body-sm text-light-on-surface-variant">
+                          <dt>Dossier local</dt>
+                          <dd className="font-mono text-mono-xs break-all">{source.repository}</dd>
+                          <dt>Branche de base</dt>
+                          <dd className="font-mono text-mono-xs">{source.base_ref || 'HEAD'}</dd>
+                          <dt>Agent</dt>
+                          <dd className="font-mono text-mono-xs">{source.profile || 'dcode'}</dd>
+                          <dt>Tickets</dt>
+                          <dd>
+                            {own.length} suivi{own.length > 1 ? 's' : ''}, dont {launchable} lançable{launchable > 1 ? 's' : ''}
+                          </dd>
+                          <dt>Workflow</dt>
+                          <dd className="font-mono text-mono-xs break-all">{source.workflow}</dd>
+                        </dl>
+                        {check?.status === 'ok' ? (
+                          <span className="font-body text-body-sm text-status-success-fg">
+                            Connecté en tant que <span className="font-mono text-mono-xs">{check.identity}</span>
+                            {check.boards.length > 0 && (
+                              <>
+                                {' '}· Boards : <span className="font-mono text-mono-xs">{check.boards.join(', ')}</span>
+                              </>
+                            )}
+                          </span>
+                        ) : check?.status === 'error' ? (
+                          <span className="font-body text-body-sm text-status-error-fg break-words">{check.message}</span>
+                        ) : reported?.error ? (
+                          <span className="font-body text-body-sm text-status-error-fg break-words">{reported.error.message}</span>
+                        ) : reported?.user ? (
+                          <span className="font-body text-body-sm text-status-success-fg">
+                            Connecté en tant que <span className="font-mono text-mono-xs">{reported.user.name || reported.user.id}</span>
+                          </span>
+                        ) : (
+                          <span className="font-body text-body-sm text-light-on-surface-variant">Connexion pas encore établie.</span>
+                        )}
+                      </div>
+                      <div className="shrink-0 flex flex-wrap items-center gap-gutter-sm">
+                        <button
+                          type="button"
+                          disabled={check?.status === 'checking'}
+                          onClick={() => verify(source.id)}
+                          className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
+                        >
+                          {check?.status === 'checking' ? 'Vérification...' : 'Vérifier la connexion'}
+                        </button>
+                        {removing === source.id ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={dirty}
+                              onClick={() => removeSource(source.id)}
+                              className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-status-error-bg text-status-error-fg border border-status-error-fg font-label text-label-md whitespace-nowrap disabled:opacity-60"
+                            >
+                              Confirmer le retrait
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRemoving(null)}
+                              className="font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface"
+                            >
+                              Annuler
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={dirty}
+                            title={dirty ? "Enregistrez ou annulez d'abord les modifications du JSON." : undefined}
+                            onClick={() => setRemoving(source.id)}
+                            className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded text-status-error-fg font-label text-label-md whitespace-nowrap hover:bg-status-error-bg transition-colors duration-100 disabled:opacity-60"
+                          >
+                            Retirer
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={check?.status === 'checking'}
-                      onClick={() => verify(source.id)}
-                      className="shrink-0 inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
-                    >
-                      {check?.status === 'checking' ? 'Vérification...' : 'Vérifier la connexion et les boards'}
-                    </button>
-                  </div>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           )}
         </div>
       </section>
