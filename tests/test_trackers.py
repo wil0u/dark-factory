@@ -191,3 +191,138 @@ async def test_azure_board_scope_and_batch():
     assert (await adapter.fetch_issues_by_ids([values[0].id])) == values
     assert all(request.headers.get("authorization", "").startswith("Basic ") for request in calls)
     await adapter.close()
+
+
+def github(handler, **provider):
+    from dark_factory.trackers import GitHubAdapter
+
+    return GitHubAdapter(
+        TrackerConfig(
+            kind="github",
+            provider={"repository": "octo/app", "token_ref": "keyring:test", **provider},
+            active_states=["open"],
+            terminal_states=["closed"],
+        ),
+        TestSecrets(),
+        httpx.MockTransport(handler),
+    )
+
+
+def gh_issue(**changes):
+    return {
+        "id": 501,
+        "number": 4,
+        "title": "Implement task",
+        "body": "Details",
+        "state": "open",
+        "assignees": [{"id": 9, "login": "ada"}],
+        "labels": [{"name": "Ready"}],
+        "html_url": "https://github.com/octo/app/issues/4",
+        **changes,
+    }
+
+
+def gh_handler(request):
+    path = request.url.path
+    assert request.url.host == "api.github.com"
+    assert request.headers["authorization"] == "Bearer test-token-not-for-production"
+    assert request.headers["x-github-api-version"] == "2022-11-28"
+    if path == "/user":
+        return response(request, {"id": 9, "login": "ada", "name": None})
+    if path == "/repos/octo/app":
+        return response(
+            request, {"id": 77, "full_name": "octo/app", "html_url": "https://github.com/octo/app"}
+        )
+    if path == "/repos/octo/app/issues":
+        assert request.url.params["state"] == "open"
+        pr = gh_issue(number=5, pull_request={"url": "x"})
+        return response(request, [gh_issue(), pr])
+    if path == "/repos/octo/app/issues/4":
+        return response(request, gh_issue())
+    if path == "/repos/octo/app/issues/6":
+        return response(request, {"message": "Not Found"}, 404)
+    raise AssertionError(str(request.url))
+
+
+async def test_github_issues_identity_and_id_refresh():
+    adapter = github(gh_handler)
+    values = await adapter.fetch_issues_by_states(["open"])
+    assert [v.identifier for v in values] == [f"GH-{adapter.instance}-77-4"]  # pull request skipped
+    issue = values[0]
+    assert issue.dispatchable and issue.assignee_id == "9" and issue.labels == ["ready"]
+    assert issue.board_url == "https://github.com/octo/app/issues"
+    assert issue.native_ref == {"repository": "octo/app", "repository_id": "77", "number": "4"}
+    assert await adapter.fetch_issues_by_ids([issue.id]) == values
+    assert await adapter.fetch_issues_by_ids([f"gh:{adapter.instance}:77:6"]) == []  # deleted
+    assert await adapter.fetch_issues_by_ids([f"gh:{adapter.instance}:12:4"]) == []  # other repository
+    with pytest.raises(FactoryError) as error:
+        await adapter.fetch_issues_by_ids(["gh:other:77:4"])
+    assert error.value.code == "invalid_issue_id"
+    assert await adapter.current_user() == {"id": "9", "name": "ada"}
+    assert await adapter.boards() == [{"id": "77", "name": "octo/app (issues)"}]
+    await adapter.close()
+
+
+async def test_github_unassigned_or_unlabelled_issue_is_not_dispatchable():
+    def handler(request):
+        if request.url.path == "/repos/octo/app/issues":
+            return response(
+                request,
+                [gh_issue(), gh_issue(number=7, assignees=[{"id": 10}]), gh_issue(number=8, labels=[])],
+            )
+        return gh_handler(request)
+
+    adapter = github(handler, active_labels=["ready"])
+    values = {v.native_ref["number"]: v.dispatchable for v in await adapter.fetch_issues_by_states(["open"])}
+    assert values == {"4": True, "7": False, "8": False}
+    await adapter.close()
+
+
+async def test_github_pagination_follows_link_header_on_same_host_only():
+    def handler(request):
+        if request.url.path == "/repos/octo/app/issues":
+            nxt = '<https://api.github.com/repositories/77/issues?state=open&page=2>; rel="next"'
+            return response(request, [gh_issue()], headers={"link": nxt})
+        if request.url.path == "/repositories/77/issues":
+            assert request.url.params["page"] == "2"
+            return response(request, [gh_issue(number=9)])
+        return gh_handler(request)
+
+    adapter = github(handler)
+    assert [v.native_ref["number"] for v in await adapter.fetch_issues_by_states(["open"])] == ["4", "9"]
+    await adapter.close()
+
+    def evil(request):
+        if request.url.path == "/repos/octo/app/issues":
+            return response(request, [gh_issue()], headers={"link": '<https://evil.example/x>; rel="next"'})
+        return gh_handler(request)
+
+    adapter = github(evil)
+    with pytest.raises(FactoryError) as error:
+        await adapter.fetch_issues_by_states(["open"])
+    assert error.value.code == "tracker_pagination_error"
+    await adapter.close()
+
+
+async def test_github_rate_limit_403_and_config_errors():
+    headers = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "0"}
+    adapter = github(lambda r: response(r, {}, 403, headers))
+    with pytest.raises(FactoryError) as error:
+        await adapter.current_user()
+    assert error.value.code == "tracker_rate_limited" and error.value.retry_after == 1
+    await adapter.close()
+
+    adapter = github(lambda r: response(r, {}, 403))
+    with pytest.raises(FactoryError) as error:
+        await adapter.current_user()
+    assert error.value.code == "tracker_auth_error"
+    await adapter.close()
+
+    adapter = github(gh_handler)
+    with pytest.raises(FactoryError) as error:
+        await adapter.fetch_issues_by_states(["opened"])
+    assert error.value.code == "tracker_config_error"
+    await adapter.close()
+
+    with pytest.raises(FactoryError):
+        github(gh_handler, repository="octo")
