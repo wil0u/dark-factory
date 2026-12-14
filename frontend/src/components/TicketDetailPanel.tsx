@@ -110,10 +110,20 @@ function ExportLinks({ run, compact = false }: { run: Run; compact?: boolean }) 
   const className = `inline-flex items-center justify-center px-gutter-md ${size} rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100`;
   return (
     <div className="flex items-center gap-gutter-sm">
-      <a className={className} href={`/api/v1/runs/${run.id}/artifacts/changes.patch`} download>
+      <a
+        className={className}
+        href={`/api/v1/runs/${run.id}/artifacts/changes.patch`}
+        download
+        title="Toutes les modifications de la tâche, commitées ou non, à appliquer avec git apply"
+      >
         Exporter le patch
       </a>
-      <a className={className} href={`/api/v1/runs/${run.id}/artifacts/changes.bundle`} download>
+      <a
+        className={className}
+        href={`/api/v1/runs/${run.id}/artifacts/changes.bundle`}
+        download
+        title="Les commits de la branche de tâche, à récupérer avec git fetch"
+      >
         Exporter les commits
       </a>
     </div>
@@ -623,7 +633,16 @@ export function TicketDetailPanel({
         {ticket.status === 'reviewed' && (
           <div className="flex flex-wrap items-center justify-between gap-gutter-md">
             <div className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-lg text-status-success-fg">Résultat validé — branche prête à être poussée</span>
+              <span className="font-label text-label-lg text-status-success-fg">
+                {run?.pull_request ? (
+                  <>
+                    Résultat validé — PR #{run.pull_request.number} ouverte vers{' '}
+                    <span className="font-mono text-mono-xs">{run.pull_request.base}</span>
+                  </>
+                ) : (
+                  'Résultat validé — branche locale, pas encore publiée'
+                )}
+              </span>
               {branch && <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{branch}</span>}
             </div>
             {run?.artifacts && <ExportLinks run={run} />}

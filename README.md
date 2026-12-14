@@ -112,7 +112,7 @@ Pour une source GitHub, une exécution terminée en mode local propose **Créer 
 2. pousse la branche de la tâche (`dark-factory/…`) sur le dépôt GitHub avec le token de la source ; vos identifiants Git enregistrés ne sont pas utilisés ;
 3. ouvre une pull request vers la branche de base, avec le compte rendu de l’agent et `Closes #<numéro>`, ou reprend celle déjà ouverte pour cette branche.
 
-Après une correction, **Mettre à jour la PR** pousse les nouveaux commits sur la même branche. Le ticket passe en « validé ». Un worktree déjà nettoyé ne peut plus être publié.
+Après une correction, **Mettre à jour la PR** pousse les nouveaux commits sur la même branche. Le ticket passe en « validé » et son statut affiche le numéro de la PR. Un worktree déjà nettoyé ne peut plus être publié. Une tâche qui modifie `.github/workflows/` est refusée sans le droit Workflows : la publier à la main (voir [Après l’exécution](#après-lexécution--relire-corriger-publier)).
 
 Permissions du token *fine-grained*, limité au seul dépôt :
 
@@ -163,7 +163,7 @@ Les données réelles sont dans le répertoire utilisateur `DarkFactory` retourn
 
 ## Parcours et résultats
 
-**Détecté → accepté → en file → en cours → à revoir → validé localement.**
+**Détecté → accepté → en file → en cours → à revoir → validé (puis, pour GitHub, publié en PR).**
 
 - Double acceptation : une seule tentative en file/en cours pour le ticket.
 - Changement du ticket ou de sa configuration avant lancement : accord devenu caduc.
@@ -180,6 +180,33 @@ git apply /path/to/changes.patch
 ```
 
 La revue locale ne ferme pas le ticket. L’agent ne reçoit jamais les credentials du board et ne publie rien ; seule l’action **Créer la PR** de l’opérateur publie une branche, pour les sources GitHub en mode local (voir [Publier une pull request](#publier-une-pull-request)). GitLab et Azure DevOps : exports uniquement.
+
+### Après l’exécution : relire, corriger, publier
+
+Le détail du ticket (onglets Résultat et Diff) regroupe les actions de fin d’exécution :
+
+| Élément | Rôle |
+|---|---|
+| **Statut « Résultat validé — … »** | Indique si le résultat validé est encore local (« branche locale, pas encore publiée ») ou publié (« PR #n ouverte vers `dev` »). |
+| **Nom de branche** `dark-factory/…` | Branche de la tâche dans le dépôt local ; c’est elle que la PR publie. |
+| **Exporter le patch** (`changes.patch`) | Toutes les modifications depuis le commit de départ, commitées ou non. À relire ou appliquer ailleurs avec `git apply`. |
+| **Exporter les commits** (`changes.bundle`) | Les commits de la branche avec leur historique, récupérables dans un autre clone avec `git fetch changes.bundle <branche>`, sans passer par GitHub. |
+| **Créer la PR** | GitHub uniquement : commit des changements restants, push de la branche, ouverture de la PR vers la branche de base. Voir [Publier une pull request](#publier-une-pull-request). |
+| **Mettre à jour la PR** | Après une correction : pousse les nouveaux commits sur la même branche, donc la même PR. |
+| **Demander une correction** | L’agent reprend le même worktree et la même branche avec votre consigne, sans repartir de zéro. Relire ensuite le nouveau diff, puis mettre à jour la PR. |
+| **Valider localement** | Enregistre la relecture sans rien publier (sources GitLab et Azure DevOps, ou publication manuelle). Publier une PR valide aussi le ticket. |
+
+Les exports sont régénérés à la fin de chaque exécution, corrections comprises. Ils restent disponibles après le nettoyage du worktree.
+
+**Publication manuelle.** Si **Créer la PR** est refusé parce que la tâche modifie `.github/workflows/` et que le token n’a pas le droit Workflows (ce qui est recommandé), publier depuis le chemin du worktree affiché dans l’onglet Résultat, avec votre propre compte, après avoir relu le workflow :
+
+```bash
+cd "<chemin du worktree>"
+git push -u origin HEAD
+gh pr create --base dev --title "<titre>" --body "Closes #<numéro>"
+```
+
+L’application ne connaît pas une PR publiée ainsi : **Mettre à jour la PR** n’apparaît pas, poussez les corrections de la même façon.
 
 Le worktree reste disponible pendant la revue, les reprises et les corrections. Quand le ticket passe dans un état terminal du workflow, les exports sont actualisés puis le worktree est retiré ; sa branche et les exports sont conservés. Un échec d’export diffère le nettoyage. Voir [git worktree](https://git-scm.com/docs/git-worktree).
 

@@ -510,3 +510,20 @@ describe('pull request publication', () => {
     expect(screen.queryByRole('button', { name: 'Créer la PR' })).toBeNull();
   });
 });
+
+describe('validated status', () => {
+  it('says whether the validated result is published', async () => {
+    const reviewed: Ticket = { ...ticket, id: 'gh:x:77:4', status: 'reviewed', run_id: 'run1' };
+    const pr = { url: 'https://github.com/o/a/pull/8', number: 8, branch: 'b', base: 'dev', head_sha: 'a', published_at: 'x' };
+    let served: Run = { ...run, pull_request: pr };
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) =>
+      path.endsWith('/diff') ? { text: '', truncated: false } : { ...served, events: [] }
+    );
+    const { unmount } = renderPanel({ ticket: reviewed, runSummary: served });
+    expect(await screen.findByText(/Résultat validé — PR #8 ouverte vers/)).toBeTruthy();
+    unmount();
+    served = { ...run };
+    renderPanel({ ticket: reviewed, runSummary: served });
+    expect(await screen.findByText('Résultat validé — branche locale, pas encore publiée')).toBeTruthy();
+  });
+});
