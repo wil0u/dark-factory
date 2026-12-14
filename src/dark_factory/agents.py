@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import subprocess
 import time
+import warnings
 
-from acp import Client, connect_to_agent
+from acp import Client, RequestError, connect_to_agent
 from acp.schema import (
     AllowedOutcome,
     ClientCapabilities,
@@ -23,6 +25,30 @@ from acp.schema import (
 )
 
 from .domain import FactoryError
+
+
+class IgnoreUnknownNotifications(logging.Filter):
+    """Drop the SDK's traceback when an agent sends a notification this client does not handle.
+
+    claude-agent-acp sends notifications outside stable ACP (auth/status_update,
+    quota/status_update). A notification expects no answer, so rejecting it changes nothing for
+    the run; the SDK still logs a full traceback for each one. Other ACP errors are kept.
+    """
+
+    def filter(self, record):
+        exc = record.exc_info[1] if record.exc_info else None
+        return not (
+            str(record.msg).startswith("Unhandled error while handling notification")
+            and isinstance(exc, RequestError)
+            and exc.code == -32601  # Method not found
+        )
+
+
+logging.getLogger("acp.connection").addFilter(IgnoreUnknownNotifications())
+# The SDK also warns once per unstable method before rejecting it; this client stays on stable ACP.
+warnings.filterwarnings(
+    "ignore", message=r"The method \S+ is part of the unstable protocol", category=UserWarning
+)
 
 
 class ACPClient(Client):
