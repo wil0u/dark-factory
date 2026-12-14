@@ -61,7 +61,7 @@ Authentification, au choix :
 - **Connexion Claude Code existante** : en mode local, l’agent reçoit votre répertoire utilisateur ; si `claude` est déjà connecté sur le poste, aucun secret n’est à déclarer (`secret_env` vide).
 - **Clé API** : enregistrer la clé dans Configuration sous le nom `anthropic`, puis ajouter `"secret_env": {"ANTHROPIC_API_KEY": "keyring:anthropic"}` au profil. Une référence déclarée mais non renseignée bloque le lancement.
 
-**5. Créer un token pour le board.** Pour GitHub : token *fine-grained* limité au dépôt, seule permission **Issues : lecture** ([créer](https://github.com/settings/personal-access-tokens/new)). Pour GitLab : `read_api` et `read_user`. Pour Azure DevOps : lecture des work items (`vso.work`).
+**5. Créer un token pour la source.** Un token par source, limité à son dépôt ou projet. Pour GitHub : token *fine-grained* limité à ce seul dépôt, seule permission **Issues : lecture** ([créer](https://github.com/settings/personal-access-tokens/new)). Pour GitLab : `read_api` et `read_user`. Pour Azure DevOps : lecture des work items (`vso.work`).
 
 **6. Lancer l’application et ajouter la source.**
 
@@ -73,7 +73,9 @@ Dans **Configuration**, cliquer sur **Ajouter une source** et remplir le formula
 - type (GitHub, GitLab, Azure DevOps) et dépôt ou board distant ; pour GitHub, `propriétaire/nom` ou l’URL du dépôt ;
 - dossier local du clone Git et branche de base de chaque tâche (par exemple `main` ou `dev`) ;
 - agent : **Claude** ;
-- nom du secret et token. Le token est enregistré dans le coffre système (Trousseau macOS, Gestionnaire d’identification Windows, Secret Service Linux) ; laisser le champ vide s’il est déjà enregistré sous ce nom.
+- nom du secret, proposé d’après la source (par exemple `github-source-ci`), et token. Le token est enregistré dans le coffre système (Trousseau macOS, Gestionnaire d’identification Windows, Secret Service Linux) et n’est jamais réaffiché ; le formulaire indique si ce nom est déjà enregistré, auquel cas le champ Token peut rester vide.
+
+La configuration est conservée entre deux lancements : les tokens dans le coffre système, le reste dans le fichier SQLite du dossier de données (`~/Library/Application Support/DarkFactory` sous macOS). La section **Coffre de secrets** liste les noms enregistrés et les sources qui les utilisent, jamais leurs valeurs.
 
 **Vérifier la connexion** affiche le compte reconnu et le nombre de tickets actifs, dont ceux qui vous sont assignés. **Ajouter la source** écrit le `WORKFLOW.md` dans le dossier de données de l’application, ajoute le profil Claude si besoin et enregistre la source. Lancer ensuite le diagnostic : Git, `claude-agent-acp` et la source doivent être prêts. Un profil qu’aucune source n’utilise est signalé sans bloquer.
 

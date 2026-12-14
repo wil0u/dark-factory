@@ -216,4 +216,5 @@ async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Se
     except Exception:
         path.unlink(missing_ok=True)
         raise
+    orchestrator.store.add_secret_name(draft.token_name)
     return orchestrator.settings

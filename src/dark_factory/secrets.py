@@ -23,6 +23,10 @@ class Secrets:
             raise FactoryError("invalid_secret", "Secret name or value is invalid")
         keyring.set_password("dark-factory", name, value)
 
+    def exists(self, name: str) -> bool:
+        """Whether a vault entry holds a value; the value itself is never returned."""
+        return bool((keyring.get_password("dark-factory", name) or "").strip())
+
     def redact(self, text: str, values: list[str]) -> str:
         for value in values:
             if value:

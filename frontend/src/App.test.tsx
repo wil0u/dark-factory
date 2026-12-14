@@ -284,6 +284,8 @@ describe('add source form', () => {
       if (path === '/sources/check')
         return { user: { id: '9', name: 'ada' }, boards: [{ id: '77', name: 'octo/app (issues)' }], issues: 3, dispatchable: 1 };
       if (path === '/sources') return created;
+      if (path === '/secrets/github-source-ci') return { name: 'github-source-ci', exists: false };
+      if (path === '/secrets') return [];
       return undefined;
     });
     const saved = vi.fn();
@@ -309,7 +311,7 @@ describe('add source form', () => {
       repository: '/w/source-ci',
       base_ref: 'dev',
       agent: 'claude',
-      token_name: 'github-personal',
+      token_name: 'github-source-ci',
       token: 'secret-value',
       provider: { repository: 'sourceopendata/source-ci' },
       active_states: [],
@@ -336,6 +338,7 @@ describe('add source form', () => {
     await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
     await user.type(screen.getByLabelText('Dépôt GitHub'), 'octo/app');
     await user.type(screen.getByLabelText('Dossier local du dépôt'), '/nope');
+    await user.type(screen.getByLabelText('Token'), 'secret-value');
     await user.click(screen.getByRole('button', { name: 'Ajouter la source' }));
     expect(await screen.findByText('Local repository not found: /nope')).toBeTruthy();
     expect(screen.getByRole('form', { name: 'Ajouter une source' })).toBeTruthy();
@@ -357,7 +360,7 @@ describe('connected sources', () => {
     counts: { running: 0, retrying: 0 },
     last_error: null,
     sources: [
-      { id: 'source-ci', user: { id: '9', name: 'ada' }, error: null, kind: 'github', remote: 'sourceopendata/source-ci' },
+      { id: 'source-ci', user: { id: '9', name: 'ada' }, error: null, kind: 'github', remote: 'sourceopendata/source-ci', secret: 'keyring:github-source-ci' },
       { id: 'other', user: null, error: { code: 'x', message: 'Workflow introuvable', retryable: false }, kind: null, remote: null },
     ],
   };
@@ -378,6 +381,8 @@ describe('connected sources', () => {
     expect(card.textContent).toContain('claude');
     expect(card.textContent).toContain('2 suivis, dont 1 lançable');
     expect(card.textContent).toContain('Connecté en tant que ada');
+    expect(card.textContent).toContain('github-source-ci');
+    expect(card.textContent).not.toContain('keyring:');
     const other = screen.getByRole('listitem', { name: 'other' });
     expect(other.textContent).toContain('Workflow introuvable');
     expect(other.textContent).toContain('1 suivi, dont 1 lançable');
@@ -398,5 +403,35 @@ describe('connected sources', () => {
     expect(await screen.findByText(/Source other retirée/)).toBeTruthy();
     expect(screen.queryByRole('listitem', { name: 'other' })).toBeNull();
     expect(saved).toHaveBeenCalled();
+  });
+});
+
+describe('secrets per source', () => {
+  it('names the secret after the source and reuses a saved one without retyping it', async () => {
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => {
+      if (path === '/settings') return { execution_mode: 'local', sources: [], profiles: [] };
+      if (path === '/secrets') return [{ name: 'github-app', exists: true, sources: [] }];
+      if (path.startsWith('/secrets/')) return { name: path.slice(9), exists: path === '/secrets/github-app' };
+      return undefined;
+    });
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    const list = await screen.findByRole('list', { name: 'Secrets enregistrés' });
+    expect(list.textContent).toContain('github-app');
+    expect(list.textContent).toContain('Utilisé par aucune source');
+
+    await user.click(screen.getByRole('button', { name: /Ajouter une source/ }));
+    await user.type(screen.getByLabelText('Dépôt GitHub'), 'octo/other');
+    await user.type(screen.getByLabelText('Dossier local du dépôt'), '/w/other');
+    expect((screen.getByLabelText('Nom du secret') as HTMLInputElement).value).toBe('github-other');
+    expect(await screen.findByText(/Nouveau secret/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Ajouter la source' }) as HTMLButtonElement).disabled).toBe(true);
+
+    const name = screen.getByLabelText('Nom du secret');
+    await user.clear(name);
+    await user.type(name, 'github-app');
+    expect(await screen.findByText(/Déjà enregistré dans le coffre/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Ajouter la source' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(api).not.toHaveBeenCalledWith('/sources', 'POST', expect.anything());
   });
 });

@@ -47,6 +47,16 @@ class Store:
         )
         self.db.commit()
 
+    def secret_names(self) -> list[str]:
+        """Names of the secrets saved through the app: the vault cannot list them itself."""
+        row = self.db.execute("SELECT value FROM metadata WHERE key='secret_names'").fetchone()
+        return json.loads(row[0]) if row else []
+
+    def add_secret_name(self, name: str):
+        names = sorted({*self.secret_names(), name})
+        self.db.execute("INSERT OR REPLACE INTO metadata VALUES ('secret_names',?)", (json.dumps(names),))
+        self.db.commit()
+
     def put(self, table: str, key: str, value: dict):
         assert table in {"issues", "runs"}
         self.db.execute(f"INSERT OR REPLACE INTO {table} VALUES (?,?)", (key, json.dumps(value)))

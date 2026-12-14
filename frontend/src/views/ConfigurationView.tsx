@@ -3,7 +3,7 @@ import { api } from '../api';
 import { AddSourceForm } from '../components/AddSourceForm';
 import { Icon } from '../components/Icon';
 import { PageHeader } from '../components/common';
-import type { ExecutionMode, FactoryState, Settings, Ticket } from '../types/factory';
+import type { ExecutionMode, FactoryState, SavedSecret, Settings, Ticket } from '../types/factory';
 
 interface ConfigurationViewProps {
   state: FactoryState | null;
@@ -94,6 +94,7 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
   const [doctorError, setDoctorError] = useState('');
   const [runningDoctor, setRunningDoctor] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [savedSecrets, setSavedSecrets] = useState<SavedSecret[]>([]);
   const [removing, setRemoving] = useState<string | null>(null);
   const [sourcesFeedback, setSourcesFeedback] = useState<Feedback>(null);
   const [addFeedback, setAddFeedback] = useState<Feedback>(null);
@@ -102,6 +103,14 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
     setSettings(value);
     setJsonDraft(JSON.stringify(value, null, 2));
   };
+
+  const loadSecrets = () => {
+    api<SavedSecret[]>('/secrets')
+      .then((value) => setSavedSecrets(Array.isArray(value) ? value : []))
+      .catch(() => setSavedSecrets([]));
+  };
+
+  useEffect(loadSecrets, [state?.sources.length]);
 
   useEffect(() => {
     api<Settings>('/settings')
@@ -174,6 +183,7 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
       await api('/secrets', 'POST', { name, value: secretValue });
       setSecretValue('');
       setSecretFeedback({ type: 'success', message: `Secret enregistré. Référence : keyring:${name}` });
+      loadSecrets();
     } catch (e) {
       setSecretFeedback({ type: 'error', message: message(e) });
     }
@@ -283,6 +293,7 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
               setVerifications({});
               const added = value.sources[value.sources.length - 1];
               setAddFeedback({ type: 'success', message: `Source ${added?.id ?? ''} ajoutée.` });
+              loadSecrets();
               onSaved();
             }}
           />
@@ -395,6 +406,21 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
                           <dt>Tickets</dt>
                           <dd>
                             {own.length} suivi{own.length > 1 ? 's' : ''}, dont {launchable} lançable{launchable > 1 ? 's' : ''}
+                          </dd>
+                          <dt>Token</dt>
+                          <dd>
+                            {(() => {
+                              const ref = reported?.secret;
+                              if (!ref) return '—';
+                              const name = ref.startsWith('keyring:') ? ref.slice('keyring:'.length) : null;
+                              const saved = name ? savedSecrets.find((item) => item.name === name) : undefined;
+                              return (
+                                <>
+                                  <span className="font-mono text-mono-xs">{name ?? ref}</span>
+                                  {saved && (saved.exists ? ' ✓ dans le coffre' : ' ✕ absent du coffre')}
+                                </>
+                              );
+                            })()}
                           </dd>
                           <dt>Workflow</dt>
                           <dd className="font-mono text-mono-xs break-all">{source.workflow}</dd>
@@ -522,6 +548,29 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
         </div>
 
         <FeedbackLine feedback={secretFeedback} />
+
+        <div className="flex flex-col gap-gutter-sm">
+          <h3 className="font-title text-title-sm text-light-on-surface">Secrets enregistrés</h3>
+          {savedSecrets.length === 0 ? (
+            <p className="font-body text-body-sm text-light-on-surface-variant">
+              Aucun secret connu. Ceux enregistrés ici ou par « Ajouter une source » apparaissent dans cette liste.
+            </p>
+          ) : (
+            <ul aria-label="Secrets enregistrés" className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
+              {savedSecrets.map((item) => (
+                <li key={item.name} className="px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-md">
+                  <span className={`font-mono text-mono-sm ${item.exists ? 'text-light-on-surface' : 'text-status-error-fg'}`}>
+                    {item.exists ? '✓' : '✕'} {item.name}
+                    {!item.exists && ' (absent du coffre)'}
+                  </span>
+                  <span className="font-body text-body-sm text-light-on-surface-variant">
+                    {item.sources.length ? `Utilisé par : ${item.sources.join(', ')}` : 'Utilisé par aucune source'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </section>
 
       {/* Section 3 : Environnement d'exécution */}

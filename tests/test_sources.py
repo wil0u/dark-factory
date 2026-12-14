@@ -28,6 +28,9 @@ class Vault:
     def save(self, name, value):
         self.values[name] = value
 
+    def exists(self, name):
+        return bool(self.values.get(name))
+
     def redact(self, text, values):
         return text
 
@@ -105,8 +108,13 @@ def test_create_writes_workflow_saves_token_and_adds_claude_profile(client, repo
     assert workflow.config.agent.handoff == "local_review"
 
     state = client.get("/api/v1/state").json()["sources"]
-    assert [(x["id"], x["kind"], x["remote"]) for x in state] == [("app", "github", "octo/app")]
-    assert "keyring" not in str(state)
+    assert [(x["id"], x["kind"], x["remote"], x["secret"]) for x in state] == [
+        ("app", "github", "octo/app", "keyring:github-personal")
+    ]
+    assert "test-token" not in str(state)
+    secrets = client.get("/api/v1/secrets").json()
+    assert secrets == [{"name": "github-personal", "exists": True, "sources": ["app"]}]
+    assert "test-token" not in str(secrets)
 
     again = client.post("/api/v1/sources", json=draft(repo))
     assert again.status_code == 400 and again.json()["error"]["code"] == "source_exists"
@@ -153,3 +161,12 @@ def test_check_reports_provider_errors(client, repo, monkeypatch):
     monkeypatch.setattr(sources, "build_tracker", denied)
     result = client.post("/api/v1/sources/check", json=draft(repo))
     assert result.json()["error"]["code"] == "tracker_auth_error"
+
+
+def test_secret_names_are_listed_without_values(client):
+    assert client.get("/api/v1/secrets").json() == []
+    assert client.post("/api/v1/secrets", json={"name": "github-app", "value": "v"}).status_code == 204
+    assert client.get("/api/v1/secrets").json() == [{"name": "github-app", "exists": True, "sources": []}]
+    assert client.get("/api/v1/secrets/github-app").json() == {"name": "github-app", "exists": True}
+    assert client.get("/api/v1/secrets/other").json() == {"name": "other", "exists": False}
+    assert client.get("/api/v1/secrets/bad name").json()["error"]["code"] == "invalid_secret"

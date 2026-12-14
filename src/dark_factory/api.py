@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,6 +18,8 @@ from .instance import InstanceLock
 from .orchestrator import Orchestrator
 from .sources import SourceDraft, check_source, create_source
 from .store import Store
+
+SECRET_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
 
 
 class Decision(BaseModel):
@@ -193,6 +196,31 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.post("/api/v1/secrets", status_code=204)
     async def save_secret(value: SecretInput):
         app.state.orchestrator.secrets.save(value.name, value.value)
+        store.add_secret_name(value.name)
+
+    @app.get("/api/v1/secrets")
+    async def list_secrets():
+        """Names only, with whether the vault still holds them; values never leave the vault."""
+        orchestrator = app.state.orchestrator
+        used = {}
+        for key, entry in orchestrator.sources.items():
+            ref = entry["workflow"].config.tracker.provider.get("token_ref", "")
+            if ref.startswith("keyring:"):
+                used.setdefault(ref.removeprefix("keyring:"), []).append(key)
+        names = sorted({*store.secret_names(), *used})
+        secrets_found = await asyncio.gather(
+            *(asyncio.to_thread(orchestrator.secrets.exists, n) for n in names)
+        )
+        return [
+            {"name": name, "exists": found, "sources": used.get(name, [])}
+            for name, found in zip(names, secrets_found, strict=True)
+        ]
+
+    @app.get("/api/v1/secrets/{name}")
+    async def secret_status(name: str):
+        if not SECRET_NAME.fullmatch(name):
+            raise FactoryError("invalid_secret", "Secret name is invalid")
+        return {"name": name, "exists": await asyncio.to_thread(app.state.orchestrator.secrets.exists, name)}
 
     @app.post("/api/v1/sources/check")
     async def check_new_source(draft: SourceDraft):

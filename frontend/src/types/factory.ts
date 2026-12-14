@@ -91,6 +91,7 @@ export interface FactoryState {
     error: PublicError | null;
     kind?: string | null;
     remote?: string | null;
+    secret?: string | null;
   }[];
 }
 
@@ -117,4 +118,10 @@ export interface ActivityEntry {
   at: string;
   text: string;
   tone: 'default' | 'info' | 'success' | 'error';
+}
+
+export interface SavedSecret {
+  name: string;
+  exists: boolean;
+  sources: string[];
 }

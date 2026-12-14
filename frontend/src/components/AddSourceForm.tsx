@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import type { Settings } from '../types/factory';
 import { Icon } from './Icon';
@@ -23,22 +23,22 @@ const KINDS: Record<Kind, { label: string; filter: string; filterHint: string; t
     label: 'GitHub (issues)',
     filter: 'Labels lançables',
     filterHint: 'Optionnel. Vide : toute issue ouverte qui vous est assignée.',
-    token: 'github-personal',
-    tokenHint: 'Token fine-grained limité au dépôt, permission Issues : lecture.',
+    token: 'github',
+    tokenHint: 'Un token par source : fine-grained, limité à ce seul dépôt, permission Issues : lecture.',
   },
   gitlab: {
     label: 'GitLab (board)',
     filter: 'Colonnes actives',
     filterHint: 'Optionnel. Labels des colonnes du board ; vide : toutes.',
-    token: 'gitlab-personal',
-    tokenHint: 'Token personnel avec read_api et read_user.',
+    token: 'gitlab',
+    tokenHint: 'Un token par source : token de projet ou personnel, read_api et read_user.',
   },
   azure_devops: {
     label: 'Azure DevOps (board)',
     filter: 'Colonnes actives',
     filterHint: 'Optionnel. Noms des colonnes du board ; vide : toutes.',
-    token: 'azure-personal',
-    tokenHint: 'Token personnel avec lecture des work items (vso.work).',
+    token: 'azure',
+    tokenHint: 'Un token par source : lecture des work items (vso.work), limité à l’organisation.',
   },
 };
 
@@ -92,15 +92,33 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
   const [id, setId] = useState('');
   const [idEdited, setIdEdited] = useState(false);
   const [agent, setAgent] = useState<'claude' | 'dcode'>('claude');
-  const [tokenName, setTokenName] = useState(KINDS.github.token);
+  const [customTokenName, setCustomTokenName] = useState<string | null>(null);
+  const [tokenSaved, setTokenSaved] = useState<boolean | null>(null);
   const [token, setToken] = useState('');
   const [status, setStatus] = useState<Status>({ type: 'idle' });
 
   const spec = KINDS[kind];
+  // One secret per source by default, named after it, unless the user picks another name.
+  const tokenName = customTokenName ?? (id.trim() ? `${spec.token}-${id.trim()}` : '');
+  const validTokenName = /^[A-Za-z0-9_.-]{1,100}$/.test(tokenName);
+
+  useEffect(() => {
+    setTokenSaved(null);
+    if (!validTokenName) return;
+    let current = true;
+    const timer = window.setTimeout(() => {
+      api<{ exists: boolean }>(`/secrets/${encodeURIComponent(tokenName)}`)
+        .then((result) => current && setTokenSaved(result.exists))
+        .catch(() => current && setTokenSaved(null));
+    }, 250);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [tokenName, validTokenName]);
   const changed = () => status.type !== 'busy' && setStatus({ type: 'idle' });
 
   const chooseKind = (value: Kind) => {
-    if (tokenName === KINDS[kind].token) setTokenName(KINDS[value].token);
     if (value === 'gitlab' && !url) setUrl('https://gitlab.com');
     setKind(value);
   };
@@ -159,7 +177,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
       : Boolean(url.trim() && project.trim() && board.trim() && (kind === 'gitlab' || (team.trim() && backlog.trim())));
   const ready =
     remoteReady &&
-    Boolean(id.trim() && repository.trim() && tokenName.trim()) &&
+    Boolean(id.trim() && repository.trim() && validTokenName && (token || tokenSaved)) &&
     (kind !== 'azure_devops' || (list(activeStates).length > 0 && list(terminalStates).length > 0));
 
   return (
@@ -289,9 +307,24 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
         </Field>
 
         <Field id="source-token-name" label="Nom du secret" hint={spec.tokenHint}>
-          <input id="source-token-name" value={tokenName} onChange={(e) => setTokenName(e.target.value)} className={inputClass} />
+          <input
+            id="source-token-name"
+            value={tokenName}
+            onChange={(e) => setCustomTokenName(e.target.value)}
+            className={inputClass}
+          />
+          {validTokenName && tokenSaved !== null && (
+            <span
+              role="note"
+              className={`font-body text-body-sm ${tokenSaved ? 'text-status-success-fg' : 'text-light-on-surface-variant'}`}
+            >
+              {tokenSaved
+                ? '✓ Déjà enregistré dans le coffre : laissez Token vide pour le garder, ou collez-en un nouveau pour le remplacer.'
+                : 'Nouveau secret : collez le token ci-contre.'}
+            </span>
+          )}
         </Field>
-        <Field id="source-token" label="Token" hint="Laisser vide s'il est déjà enregistré sous ce nom.">
+        <Field id="source-token" label="Token" hint="Enregistré dans le coffre système, jamais réaffiché.">
           <input id="source-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} className={inputClass} />
         </Field>
       </div>
@@ -317,7 +350,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
       <div className="flex flex-wrap items-center justify-end gap-gutter-sm">
         <button
           type="button"
-          disabled={!remoteReady || !tokenName.trim() || busy}
+          disabled={!remoteReady || !validTokenName || busy}
           onClick={check}
           className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
         >

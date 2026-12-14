@@ -744,14 +744,14 @@ class Orchestrator:
                 for key, entry in self.sources.items()
             ]
             + [
-                {"id": key, "user": None, "error": error, "kind": None, "remote": None}
+                {"id": key, "user": None, "error": error, "kind": None, "remote": None, "secret": None}
                 for key, error in self.source_errors.items()
             ],
         }
 
 
 def source_summary(workflow):
-    """What a source points at, for display: never the token reference."""
+    """What a source points at, for display."""
     tracker = workflow.config.tracker
     provider = tracker.provider
     if tracker.kind == "github":
@@ -760,7 +760,9 @@ def source_summary(workflow):
         remote = "/".join(str(provider[k]) for k in ("project", "team") if provider.get(k))
     else:
         remote = provider.get("project")
-    return {"kind": tracker.kind, "remote": str(remote) if remote else None}
+    ref = str(provider.get("token_ref", ""))
+    # The reference names a vault entry or an environment variable, never the token itself.
+    return {"kind": tracker.kind, "remote": str(remote) if remote else None, "secret": ref or None}
 
 
 def safe_error(exc):
