@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from .domain import FactoryError, Settings
 from .instance import InstanceLock
 from .orchestrator import Orchestrator
+from .publish import publish_pull_request
 from .sources import SourceDraft, check_source, create_source
 from .store import Store
 
@@ -164,6 +165,10 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
         if not path.is_file():
             raise FactoryError("artifact_not_found", "Artifact is not available")
         return FileResponse(path, filename=filename, media_type="application/octet-stream")
+
+    @app.post("/api/v1/runs/{run_id}/pull-request")
+    async def pull_request(run_id: str):
+        return await publish_pull_request(app.state.orchestrator, run_id)
 
     @app.get("/api/v1/runs/{run_id}/diff")
     async def diff(run_id: str):

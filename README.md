@@ -61,7 +61,7 @@ Authentification, au choix :
 - **Connexion Claude Code existante** : en mode local, l’agent reçoit votre répertoire utilisateur ; si `claude` est déjà connecté sur le poste, aucun secret n’est à déclarer (`secret_env` vide).
 - **Clé API** : enregistrer la clé dans Configuration sous le nom `anthropic`, puis ajouter `"secret_env": {"ANTHROPIC_API_KEY": "keyring:anthropic"}` au profil. Une référence déclarée mais non renseignée bloque le lancement.
 
-**5. Créer un token pour la source.** Un token par source, limité à son dépôt ou projet. Pour GitHub : token *fine-grained* limité à ce seul dépôt, seule permission **Issues : lecture** ([créer](https://github.com/settings/personal-access-tokens/new)). Pour GitLab : `read_api` et `read_user`. Pour Azure DevOps : lecture des work items (`vso.work`).
+**5. Créer un token pour la source.** Un token par source, limité à son dépôt ou projet. Pour GitHub, token *fine-grained* ([créer](https://github.com/settings/personal-access-tokens/new)), **Repository access : Only select repositories** avec ce seul dépôt, et les permissions du tableau [Publier une pull request](#publier-une-pull-request) ; **Issues : Read-only** suffit si vous ne publiez pas de PR depuis l’application. Pour GitLab : `read_api` et `read_user`. Pour Azure DevOps : lecture des work items (`vso.work`).
 
 **6. Lancer l’application et ajouter la source.**
 
@@ -82,7 +82,7 @@ La configuration est conservée entre deux lancements : les tokens dans le coffr
 
 Pour aller plus loin (hooks, commandes de validation, prompt), modifier le `WORKFLOW.md` généré, dont le chemin figure dans le JSON de Configuration, ou partir d’un exemple : [GitHub](examples/github-WORKFLOW.md), [GitLab](examples/gitlab-WORKFLOW.md), [Azure](examples/azure-WORKFLOW.md). Les clés sont décrites dans [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-**7. Traiter un premier ticket.** Assigner-vous un ticket dans une colonne active du board (pour GitHub : une issue ouverte du dépôt, portant un des labels lançables), attendre le rafraîchissement (30 s par défaut) ou cliquer sur **Actualiser**, l’examiner puis l’accepter. À la fin, relire le diff et récupérer `changes.patch` (voir [Parcours et résultats](#parcours-et-résultats)). Aucun ticket n’est modifié et aucune branche n’est publiée.
+**7. Traiter un premier ticket.** Assigner-vous un ticket dans une colonne active du board (pour GitHub : une issue ouverte du dépôt, portant un des labels lançables), attendre le rafraîchissement (30 s par défaut) ou cliquer sur **Actualiser**, l’examiner puis l’accepter. À la fin, relire le diff, puis demander une correction, valider localement ou, pour GitHub, **Créer la PR** (voir [Publier une pull request](#publier-une-pull-request)). L’agent ne publie jamais rien lui-même et ne modifie aucun ticket.
 
 ### Choisir les tickets confiés à l’agent
 
@@ -103,6 +103,28 @@ Chaque tâche part du dernier commit de la branche de base **locale** au moment 
 - choisir la branche cible des pull requests du dépôt (voir son `CONTRIBUTING.md`), souvent sa branche par défaut ; éviter une branche de production ;
 - écrire le nom exactement, casse comprise (`dev`, pas `Dev`) : macOS et Windows ignorent la casse des fichiers, Git non, et une référence mal écrite peut cesser d’être trouvée après un `git gc`. Le formulaire refuse un nom dont seule la casse diffère d’une branche existante et indique le bon ; le diagnostic signale une source déjà configurée ainsi ;
 - tenir cette branche à jour (`git -C <dépôt> fetch origin dev:dev`), ou indiquer `origin/dev` pour partir de la dernière version récupérée par `git fetch`.
+
+### Publier une pull request
+
+Pour une source GitHub, une exécution terminée en mode local propose **Créer la PR** dans le détail du ticket, avec confirmation. L’application, pas l’agent :
+
+1. commite les changements non commités du worktree avec votre identité Git (`user.name`, `user.email`) et le message `<titre> (#<numéro>)` ;
+2. pousse la branche de la tâche (`dark-factory/…`) sur le dépôt GitHub avec le token de la source ; vos identifiants Git enregistrés ne sont pas utilisés ;
+3. ouvre une pull request vers la branche de base, avec le compte rendu de l’agent et `Closes #<numéro>`, ou reprend celle déjà ouverte pour cette branche.
+
+Après une correction, **Mettre à jour la PR** pousse les nouveaux commits sur la même branche. Le ticket passe en « validé ». Un worktree déjà nettoyé ne peut plus être publié.
+
+Permissions du token *fine-grained*, limité au seul dépôt :
+
+| Permission | Niveau | Usage |
+|---|---|---|
+| Issues | Read-only | lire les issues |
+| Contents | Read and write | pousser la branche de la tâche |
+| Pull requests | Read and write | créer ou retrouver la PR |
+| Metadata | Read-only | ajoutée automatiquement |
+| Workflows | Read and write, à éviter | nécessaire seulement si une tâche modifie `.github/workflows/` ; sans elle, GitHub refuse ce push et l’erreur l’indique |
+
+Pour séparer lecture et publication, `provider.publish_token_ref` désigne un second secret utilisé uniquement pour publier ; par défaut, `token_ref` sert aux deux.
 
 ### Tokens et persistance
 
@@ -157,7 +179,7 @@ git apply --check /path/to/changes.patch
 git apply /path/to/changes.patch
 ```
 
-La revue locale ne ferme pas le ticket et ne crée pas de PR/MR. La V1 ne publie pas de branche et ne fournit pas de credentials de board à l’agent.
+La revue locale ne ferme pas le ticket. L’agent ne reçoit jamais les credentials du board et ne publie rien ; seule l’action **Créer la PR** de l’opérateur publie une branche, pour les sources GitHub en mode local (voir [Publier une pull request](#publier-une-pull-request)). GitLab et Azure DevOps : exports uniquement.
 
 Le worktree reste disponible pendant la revue, les reprises et les corrections. Quand le ticket passe dans un état terminal du workflow, les exports sont actualisés puis le worktree est retiré ; sa branche et les exports sont conservés. Un échec d’export diffère le nettoyage. Voir [git worktree](https://git-scm.com/docs/git-worktree).
 

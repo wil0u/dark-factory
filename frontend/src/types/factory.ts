@@ -77,7 +77,17 @@ export interface Run {
   artifacts: { branch?: string | null; [key: string]: unknown } | null;
   workspace: { key: string; path: string; branch?: string | null } | null;
   workspace_removed?: boolean;
+  pull_request?: PullRequest | null;
   events?: RunEvent[];
+}
+
+export interface PullRequest {
+  url: string;
+  number: number;
+  branch: string;
+  base: string;
+  head_sha: string;
+  published_at: string;
 }
 
 export interface FactoryState {

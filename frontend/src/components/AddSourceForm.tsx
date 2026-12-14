@@ -24,7 +24,8 @@ const KINDS: Record<Kind, { label: string; filter: string; filterHint: string; t
     filter: 'Labels lançables',
     filterHint: 'Optionnel. Vide : toute issue ouverte qui vous est assignée.',
     token: 'github',
-    tokenHint: 'Un token par source : fine-grained, limité à ce seul dépôt, permission Issues : lecture.',
+    tokenHint:
+      'Un token par source, fine-grained, limité à ce seul dépôt : Issues en lecture ; pour créer les PR, Contents et Pull requests en lecture et écriture.',
   },
   gitlab: {
     label: 'GitLab (board)',

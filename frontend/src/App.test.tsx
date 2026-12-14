@@ -452,3 +452,61 @@ describe('technical inputs', () => {
     }
   });
 });
+
+describe('pull request publication', () => {
+  const ghTicket: Ticket = { ...ticket, id: 'gh:x:77:4', status: 'awaiting_review', run_id: 'run1' };
+  const localRun: Run = {
+    ...run,
+    issue_id: 'gh:x:77:4',
+    workspace: { key: 'k', path: '/w/tree', branch: 'dark-factory/ns/k' },
+  };
+
+  it('publishes only after confirmation, then offers to update the pull request', async () => {
+    const pr = {
+      url: 'https://github.com/octo/app/pull/12',
+      number: 12,
+      branch: 'dark-factory/ns/k',
+      base: 'dev',
+      head_sha: 'abc',
+      published_at: '2026-12-15T10:00:00Z',
+    };
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string) => {
+      if (path === '/runs/run1/pull-request' && method === 'POST') return { ...localRun, pull_request: pr };
+      if (path.endsWith('/diff')) return { text: '', truncated: false };
+      return { ...localRun, events: [] };
+    });
+    const user = userEvent.setup();
+    renderPanel({ ticket: ghTicket, runSummary: localRun });
+    await user.click(await screen.findByRole('button', { name: 'Créer la PR' }));
+    expect(api).not.toHaveBeenCalledWith('/runs/run1/pull-request', 'POST');
+    await user.click(screen.getByRole('button', { name: 'Confirmer la publication' }));
+    expect(api).toHaveBeenCalledWith('/runs/run1/pull-request', 'POST');
+    const link = await screen.findByRole('link', { name: /PR #12/ });
+    expect(link.getAttribute('href')).toBe(pr.url);
+    expect(screen.getByRole('button', { name: 'Mettre à jour la PR' })).toBeTruthy();
+  });
+
+  it('shows the refusal reason and is absent for other sources or cleaned worktrees', async () => {
+    let served: Run = localRun;
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string) => {
+      if (method === 'POST') throw new Error('Push refused: the token needs Contents read and write on this repository');
+      if (path.endsWith('/diff')) return { text: '', truncated: false };
+      return { ...served, events: [] };
+    });
+    const user = userEvent.setup();
+    const { unmount } = renderPanel({ ticket: ghTicket, runSummary: localRun });
+    await user.click(await screen.findByRole('button', { name: 'Créer la PR' }));
+    await user.click(screen.getByRole('button', { name: 'Confirmer la publication' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Contents read and write');
+    unmount();
+
+    renderPanel({ ticket: { ...ghTicket, id: 'gl:x:7:4' }, runSummary: localRun });
+    await screen.findByText('DEMO-1');
+    expect(screen.queryByRole('button', { name: 'Créer la PR' })).toBeNull();
+    cleanup();
+    served = { ...localRun, workspace_removed: true };
+    renderPanel({ ticket: ghTicket, runSummary: served });
+    await screen.findByText('DEMO-1');
+    expect(screen.queryByRole('button', { name: 'Créer la PR' })).toBeNull();
+  });
+});
