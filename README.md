@@ -71,7 +71,8 @@ uv run dark-factory desktop        # ou : uv run dark-factory serve --open
 
 Dans **Configuration**, cliquer sur **Ajouter une source** et remplir le formulaire :
 - type (GitHub, GitLab, Azure DevOps) et dépôt ou board distant ; pour GitHub, `propriétaire/nom` ou l’URL du dépôt ;
-- dossier local du clone Git et branche de base de chaque tâche (par exemple `main` ou `dev`) ;
+- dossier local du clone Git et branche de base de chaque tâche : en général la branche vers laquelle les pull requests sont ouvertes (souvent la branche par défaut, par exemple `main` ou `dev`), voir [Branche de base](#branche-de-base) ;
+- labels lançables : par exemple `dark-factory`, voir [Choisir les tickets confiés à l’agent](#choisir-les-tickets-confiés-à-lagent) ;
 - agent : **Claude** ;
 - nom du secret, proposé d’après la source (par exemple `github-source-ci`), et token. Le token est enregistré dans le coffre système (Trousseau macOS, Gestionnaire d’identification Windows, Secret Service Linux) et n’est jamais réaffiché ; le formulaire indique si ce nom est déjà enregistré, auquel cas le champ Token peut rester vide.
 
@@ -81,7 +82,41 @@ La configuration est conservée entre deux lancements : les tokens dans le coffr
 
 Pour aller plus loin (hooks, commandes de validation, prompt), modifier le `WORKFLOW.md` généré, dont le chemin figure dans le JSON de Configuration, ou partir d’un exemple : [GitHub](examples/github-WORKFLOW.md), [GitLab](examples/gitlab-WORKFLOW.md), [Azure](examples/azure-WORKFLOW.md). Les clés sont décrites dans [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-**7. Traiter un premier ticket.** Assigner-vous un ticket dans une colonne active du board (pour GitHub : une issue ouverte du dépôt, avec un des `active_labels` s’ils sont définis), attendre le rafraîchissement (30 s par défaut) ou cliquer sur **Actualiser**, l’examiner puis l’accepter. À la fin, relire le diff et récupérer `changes.patch` (voir [Parcours et résultats](#parcours-et-résultats)). Aucun ticket n’est modifié et aucune branche n’est publiée.
+**7. Traiter un premier ticket.** Assigner-vous un ticket dans une colonne active du board (pour GitHub : une issue ouverte du dépôt, portant un des labels lançables), attendre le rafraîchissement (30 s par défaut) ou cliquer sur **Actualiser**, l’examiner puis l’accepter. À la fin, relire le diff et récupérer `changes.patch` (voir [Parcours et résultats](#parcours-et-résultats)). Aucun ticket n’est modifié et aucune branche n’est publiée.
+
+### Choisir les tickets confiés à l’agent
+
+Sans filtre, tout ticket actif qui vous est assigné devient lançable, y compris une décision d’architecture ou une tâche trop large. Trois garde-fous se cumulent :
+
+1. **Assignation** : seuls les tickets assignés à l’utilisateur du token sont lançables.
+2. **Label explicite (recommandé)** : réservez un label, par exemple `dark-factory`, et déclarez-le comme seul label lançable. Pour GitHub, `active_labels: [dark-factory]` ; pour GitLab et Azure DevOps, `active_columns` porte sur les colonnes du board. Les autres tickets restent visibles mais ne peuvent pas être lancés. N’apposez ce label que sur des tâches bien délimitées, vérifiables par des tests, sans décision de conception à prendre.
+3. **Acceptation humaine** : rien ne démarre sans clic sur **Accepter**, après relecture du ticket.
+
+Les labels lançables se choisissent dans le formulaire **Ajouter une source**. Pour une source existante, modifier `active_labels` dans son `WORKFLOW.md`, dont le chemin figure dans **Sources connectées** : le changement est pris en compte au cycle suivant, sans redémarrage. Les types d’issue GitHub (`Task`, `Bug`, `Feature`) ne sont pas filtrés : un type décrit la nature d’un ticket, pas son aptitude à être confié à un agent.
+
+`tracker.required_labels` reste disponible pour exiger plusieurs labels à la fois.
+
+### Branche de base
+
+Chaque tâche part du dernier commit de la branche de base **locale** au moment de l’acceptation :
+
+- choisir la branche cible des pull requests du dépôt (voir son `CONTRIBUTING.md`), souvent sa branche par défaut ; éviter une branche de production ;
+- écrire le nom exactement, casse comprise (`dev`, pas `Dev`) : macOS et Windows ignorent la casse des fichiers, Git non, et une référence mal écrite peut cesser d’être trouvée après un `git gc` ;
+- tenir cette branche à jour (`git -C <dépôt> fetch origin dev:dev`), ou indiquer `origin/dev` pour partir de la dernière version récupérée par `git fetch`.
+
+### Tokens et persistance
+
+Un token par source, limité à son dépôt ou projet et en lecture seule : révoquer l’accès d’une source n’affecte pas les autres. Le formulaire propose un nom de secret d’après la source (`github-<source>`) et indique s’il est déjà enregistré.
+
+Rien n’est perdu au redémarrage :
+
+| Donnée | Emplacement |
+|---|---|
+| Tokens | Coffre système : Trousseau macOS, Gestionnaire d’identification Windows, Secret Service Linux ; service `dark-factory` |
+| Sources, profils, tickets, résultats, noms des secrets | `factory.sqlite` dans le dossier de données (`~/Library/Application Support/DarkFactory` sous macOS) |
+| Workflows générés | `workflows/<source>.md` dans ce même dossier |
+
+Les valeurs des tokens ne sont jamais réaffichées ; **Coffre de secrets** liste leurs noms et les sources qui les utilisent. Un secret enregistré par une version antérieure n’apparaît qu’une fois utilisé par une source, le coffre ne permettant pas de lister ses entrées. Pour supprimer un token de la machine (macOS) : `security delete-generic-password -s dark-factory -a <nom>`, et le révoquer aussi côté GitHub, GitLab ou Azure DevOps.
 
 ## Utilisation réelle
 
