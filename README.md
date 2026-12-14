@@ -1,6 +1,6 @@
 # Dark Factory
 
-Application desktop Windows et backend Python pour implémenter des tickets avec un agent **ACP**, après accord humain. Sources initiales : **Azure DevOps Boards** et **GitLab Boards**. Les décisions et résultats sont conservés localement dans SQLite.
+Application desktop Windows et backend Python pour implémenter des tickets avec un agent **ACP**, après accord humain. Sources prises en charge : **Azure DevOps Boards**, **GitLab Boards** et **issues GitHub**. Les décisions et résultats sont conservés localement dans SQLite.
 
 ## Démarrage rapide
 
@@ -25,11 +25,78 @@ uv run dark-factory serve --demo --open
 
 Le lien affiché par le serveur contient un jeton de connexion local dans son fragment. Le front le retire immédiatement et utilise ensuite un cookie HttpOnly/SameSite Strict. Ne publiez pas ce lien. Le backend écoute uniquement sur `127.0.0.1`.
 
+## Du clonage au premier ticket, pas à pas
+
+Ce parcours utilise le mode local (worktrees Git) avec Claude comme agent. Les commandes sont données pour macOS/Linux ; sous Windows, remplacer `npm` par `npm.cmd`.
+
+**1. Prérequis.** Installer Git, [uv](https://docs.astral.sh/uv/) et Node 22.12+. Vérifier :
+
+```bash
+git --version && uv --version && node --version
+```
+
+**2. Cloner et construire.**
+
+```bash
+git clone <url-du-dépôt> dark-factory && cd dark-factory
+uv sync --frozen --extra desktop
+npm --prefix frontend ci
+npm --prefix frontend run build
+```
+
+**3. Vérifier avec la démo** (aucun board ni modèle appelé) :
+
+```bash
+uv run dark-factory serve --demo --open
+```
+
+**4. Installer l’adaptateur ACP de Claude.** Claude Code seul (`claude`) ne suffit pas : Dark Factory dialogue en ACP, et c’est l’[adaptateur](https://github.com/agentclientprotocol/claude-agent-acp) `claude-agent-acp` qui traduit ACP vers Claude.
+
+```bash
+npm install -g @agentclientprotocol/claude-agent-acp
+which claude-agent-acp
+```
+
+Authentification, au choix :
+- **Connexion Claude Code existante** : en mode local, l’agent reçoit votre répertoire utilisateur ; si `claude` est déjà connecté sur le poste, aucun secret n’est à déclarer (`secret_env` vide).
+- **Clé API** : enregistrer la clé dans Configuration sous le nom `anthropic`, puis ajouter `"secret_env": {"ANTHROPIC_API_KEY": "keyring:anthropic"}` au profil. Une référence déclarée mais non renseignée bloque le lancement.
+
+**5. Préparer le workflow du dépôt cible.** Copier [examples/github-WORKFLOW.md](examples/github-WORKFLOW.md), [examples/gitlab-WORKFLOW.md](examples/gitlab-WORKFLOW.md) ou [examples/azure-WORKFLOW.md](examples/azure-WORKFLOW.md) dans le dépôt à traiter, par exemple `/Users/moi/projets/app/WORKFLOW.md`, et remplacer les valeurs `YOUR_…` (dépôt, projet, board, colonnes). Pour GitHub, créer un token *fine-grained* limité au dépôt avec la seule permission **Issues : lecture**. Les clés attendues sont décrites dans [docs/CONFIGURATION.md](docs/CONFIGURATION.md). Le token du board y est référencé (`token_ref: keyring:gitlab-personal`), jamais écrit en clair.
+
+**6. Lancer l’application et configurer.**
+
+```bash
+uv run dark-factory desktop        # ou : uv run dark-factory serve --open
+```
+
+Dans **Configuration** :
+1. Avec **Enregistrer le secret**, stocker le token du board sous le nom utilisé par `token_ref` (ici `gitlab-personal`). Il est stocké dans le coffre système (Trousseau macOS, Gestionnaire d’identification Windows, Secret Service Linux).
+2. Remplacer le JSON par une configuration de ce type, avec des chemins absolus :
+
+```json
+{
+  "execution_mode": "local",
+  "sources": [
+    {"id": "gitlab", "workflow": "/Users/moi/projets/app/WORKFLOW.md", "repository": "/Users/moi/projets/app", "profile": "claude"}
+  ],
+  "profiles": [
+    {"id": "claude", "command": ["claude-agent-acp"], "secret_env": {}}
+  ],
+  "max_concurrent_agents": 2
+}
+```
+
+3. **Enregistrer la configuration**, puis lancer le diagnostic : Git, l’agent `claude-agent-acp` et le dépôt doivent être prêts. En ligne de commande : `uv run dark-factory doctor`.
+
+Le raccourci `serve WORKFLOW.md --repository …` crée une source liée au profil `dcode` par défaut : avec Claude, passer par la Configuration comme ci-dessus.
+
+**7. Traiter un premier ticket.** Assigner-vous un ticket dans une colonne active du board (pour GitHub : une issue ouverte du dépôt, avec un des `active_labels` s’ils sont définis), attendre le rafraîchissement (30 s par défaut) ou cliquer sur **Actualiser**, l’examiner puis l’accepter. À la fin, relire le diff et récupérer `changes.patch` (voir [Parcours et résultats](#parcours-et-résultats)). Aucun ticket n’est modifié et aucune branche n’est publiée.
+
 ## Utilisation réelle
 
 1. Installer Git et un agent ACP sur le poste : la commande du profil (`dcode --acp`, `claude-agent-acp`, etc.) doit être disponible localement, ou utiliser un chemin absolu vers l’exécutable.
 2. Garder le mode **Local — worktrees Git**, sélectionné par défaut. WSL et Podman ne sont pas nécessaires. Les hooks Bash nécessitent Git Bash sous Windows, ou Bash sous Linux.
-3. Ouvrir Configuration, enregistrer les tokens dans le coffre système, puis configurer un workflow et un dépôt par source. Voir [examples/settings.json](examples/settings.json), [workflow Azure](examples/azure-WORKFLOW.md) et [workflow GitLab](examples/gitlab-WORKFLOW.md).
+3. Ouvrir Configuration, enregistrer les tokens dans le coffre système, puis configurer un workflow et un dépôt par source. Voir [examples/settings.json](examples/settings.json), [workflow Azure](examples/azure-WORKFLOW.md), [workflow GitLab](examples/gitlab-WORKFLOW.md) et [workflow GitHub](examples/github-WORKFLOW.md).
 4. Choisir le modèle et les références de clés dans le profil d’agent. `dcode` est configurable avec `--model provider:model`. Les noms de modèles de l’exemple sont à adapter à ceux accessibles dans votre compte.
 5. Enregistrer la configuration, vérifier le diagnostic, puis examiner et accepter un ticket. En mode local, cette acceptation autorise les demandes ACP ponctuelles de l’agent sur votre machine.
 

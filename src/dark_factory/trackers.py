@@ -56,16 +56,27 @@ class HTTPTracker:
             if not self.provider.get(name):
                 raise FactoryError("tracker_config_error", f"Missing provider configuration: {name}")
 
-    async def request(self, method, path, **kwargs):
+    async def request(self, method, path, *, missing=(), **kwargs):
         try:
             response = await self.client.request(method, self.url + path, **kwargs)
         except httpx.HTTPError as exc:
             raise FactoryError(
                 "tracker_transport_error", "Provider connection failed", retryable=True
             ) from exc
-        if response.status_code == 429:
+        if response.status_code in missing:
+            return None, response.headers
+        # GitHub signals an exhausted quota with 403 and x-ratelimit-remaining: 0.
+        if response.status_code == 429 or (
+            response.status_code == 403 and response.headers.get("x-ratelimit-remaining") == "0"
+        ):
             try:
-                delay = min(max(float(response.headers.get("Retry-After", 30)), 1), 3600)
+                if "Retry-After" in response.headers:
+                    delay = float(response.headers["Retry-After"])
+                elif "x-ratelimit-reset" in response.headers:
+                    delay = float(response.headers["x-ratelimit-reset"]) - datetime.now().timestamp()
+                else:
+                    delay = 30
+                delay = min(max(delay, 1), 3600)
             except ValueError:
                 delay = 30
             raise FactoryError(
@@ -244,6 +255,122 @@ class GitLabAdapter(HTTPTracker):
             )
         result = self.normalize_records(records, strict=True)
         return [issue for issue in result if issue.id in set(ids)]
+
+
+class GitHubAdapter(HTTPTracker):
+    """Issues of one GitHub repository. Read-only: never edits issues or pushes branches."""
+
+    API_VERSION = "2022-11-28"
+
+    def __init__(self, config, secrets, transport=None):
+        provider = {"url": "https://api.github.com", **config.provider}
+        super().__init__(config.model_copy(update={"provider": provider}), secrets, transport)
+        self.require("repository")
+        owner, _, name = str(self.provider["repository"]).strip().partition("/")
+        if not owner or not name or "/" in name:
+            raise FactoryError("tracker_config_error", "GitHub repository must be owner/name")
+        self.root = f"/repos/{quote(owner, safe='')}/{quote(name, safe='')}"
+
+    def configure_auth(self, token):
+        self.client.headers.update(
+            {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": self.API_VERSION,
+            }
+        )
+
+    async def current_user(self):
+        if self._user is None:
+            self._user, _ = await self.request("GET", "/user")
+        return {"id": str(self._user["id"]), "name": self._user.get("name") or self._user.get("login")}
+
+    async def pages(self, path, params=None):
+        result, url = [], path
+        params = {**(params or {}), "per_page": 100}
+        for _ in range(1000):
+            data, headers = await self.request("GET", url, params=params)
+            if not isinstance(data, list):
+                raise FactoryError("tracker_payload_error", "Expected a paginated list")
+            result.extend(data)
+            following = httpx.Response(200, headers=headers).links.get("next", {}).get("url")
+            if not following:
+                return result
+            # Follow only links on the configured host, never toward another origin.
+            if not following.startswith(self.url + "/"):
+                raise FactoryError("tracker_pagination_error", "Invalid provider pagination")
+            url, params = following.removeprefix(self.url), None
+        raise FactoryError("tracker_pagination_error", "Repository exceeds safety pagination limit")
+
+    async def scope(self):
+        if self._scope is None:
+            self._scope, _ = await self.request("GET", self.root)
+        await self.current_user()
+        return self._scope
+
+    async def boards(self):
+        repository = await self.scope()
+        return [{"id": str(repository["id"]), "name": repository["full_name"] + " (issues)"}]
+
+    def to_issue(self, item):
+        if "pull_request" in item:  # The issues API also lists pull requests.
+            return None
+        own = any(str(x.get("id")) == str(self._user["id"]) for x in item.get("assignees") or [])
+        labels = [x["name"] if isinstance(x, dict) else x for x in item.get("labels") or []]
+        wanted = normalize(self.provider.get("active_labels", []))
+        repository = str(self._scope["id"])
+        number = str(item["number"])
+        return Issue(
+            id=f"gh:{self.instance}:{repository}:{number}",
+            identifier=f"GH-{self.instance}-{repository}-{number}",
+            title=item["title"],
+            state=item["state"],
+            description=item.get("body"),
+            priority=None,
+            dispatchable=own and (not wanted or bool(wanted & normalize(labels))),
+            assignee_id=str(self._user["id"]) if own else None,
+            url=item.get("html_url"),
+            board_url=self._scope.get("html_url", "") + "/issues",
+            labels=labels,
+            created_at=optional_time(item.get("created_at")),
+            updated_at=optional_time(item.get("updated_at")),
+            native_ref={
+                "repository": self._scope["full_name"],
+                "repository_id": repository,
+                "number": number,
+            },
+        )
+
+    async def fetch_issues_by_states(self, states):
+        if not states:
+            return []
+        await self.scope()
+        result = []
+        for state in sorted(normalize(states)):
+            if state not in {"open", "closed"}:
+                raise FactoryError("tracker_config_error", "GitHub states must be open or closed")
+            result.extend(await self.pages(f"{self.root}/issues", {"state": state}))
+        return self.normalize_records(result)
+
+    async def fetch_issues_by_ids(self, ids):
+        if not ids:
+            return []
+        await self.scope()
+        numbers = []
+        for identifier in set(ids):
+            parts = identifier.split(":")
+            if len(parts) != 4 or parts[:2] != ["gh", self.instance] or not parts[3].isdigit():
+                raise FactoryError("invalid_issue_id", "Issue belongs to another provider instance")
+            # An issue of a previously configured repository is no longer visible here.
+            if parts[2] == str(self._scope["id"]):
+                numbers.append(parts[3])
+        records = []
+        for number in sorted(numbers, key=int):
+            # Deleted (404/410) or transferred (301) issues are reported as missing.
+            record, _ = await self.request("GET", f"{self.root}/issues/{number}", missing=(301, 404, 410))
+            if record is not None:
+                records.append(record)
+        return self.normalize_records(records, strict=True)
 
 
 def wiql_string(value):
@@ -465,7 +592,7 @@ def build_tracker(config: TrackerConfig, secrets: Secrets, *, demo=False, transp
     return TRACKERS[config.kind](config, secrets, transport)
 
 
-TRACKERS = {"azure_devops": AzureAdapter, "gitlab": GitLabAdapter}
+TRACKERS = {"azure_devops": AzureAdapter, "github": GitHubAdapter, "gitlab": GitLabAdapter}
 
 
 def register_tracker(kind, factory):

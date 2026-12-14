@@ -71,6 +71,20 @@ Pagination REST de 100 par page, échec atomique si une page échoue. `id=gl:<ha
 - [Issues API](https://docs.gitlab.com/api/issues/)
 - [Scopes des tokens](https://docs.gitlab.com/security/tokens/access_token_scopes/)
 
+## GitHub
+
+`kind: github`. Clés requises de `provider` : `repository` (`propriétaire/nom`), `token_ref`. Options : `url` (défaut `https://api.github.com` ; pour GitHub Enterprise Server, `https://<hôte>/api/v3`), `active_labels` (labels rendant un ticket lançable ; liste vide = tous).
+
+Source : les issues d’un dépôt, sans board GitHub Projects en V1. Les pull requests renvoyées par l’API issues sont ignorées. États acceptés : `open`, `closed`.
+
+Token *fine-grained* limité au dépôt, permission **Issues : lecture** (les métadonnées sont incluses). Un token *classic* doit avoir `repo` pour un dépôt privé ; aucune permission d’écriture n’est utilisée. L’identité provient de `/user`.
+
+Pagination de 100 par page via l’en-tête `Link`, limitée à l’hôte configuré ; échec atomique si une page échoue. `id=gh:<hash-instance>:<repository-id>:<numéro>` ; `native_ref` conserve dépôt, identifiant du dépôt et numéro. Le lancement exige que l’utilisateur authentifié fasse partie des assignés. La relecture par ID interroge chaque issue : une issue supprimée ou transférée (404, 410, 301) est traitée comme disparue. Un `403` avec `x-ratelimit-remaining: 0` est un dépassement de quota, réessayé après `x-ratelimit-reset`.
+
+- [Issues API](https://docs.github.com/en/rest/issues/issues)
+- [Pagination](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api)
+- [Limites de débit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
+
 ## Erreurs et secrets
 
 Les adaptateurs exposent des erreurs `FactoryError` avec `code`, `message`, `retryable` et éventuellement `retry_after`. Catégories : configuration, authentification, HTTP, transport, payload, pagination, rate limit. `429` respecte `Retry-After`, plafonné à une heure. Un échec de réconciliation conserve les workers actifs ; un fetch candidat en échec ne lance rien.
