@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -403,6 +404,29 @@ async def test_modes_diagnostics_and_legacy_approvals(tmp_path, monkeypatch):
     monkeypatch.setattr(PodmanBackend, "rpc", fail)
     result = await backend.doctor()
     assert result["execution_mode"] == "local" and not result["ready"]
+    # Once sources exist, only the profiles they use decide readiness.
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    subprocess.run(["git", "init", "-q", str(repository)], check=True)
+    workflow = tmp_path / "WORKFLOW.md"
+    workflow.write_text(
+        "---\ntracker:\n  kind: demo\n  active_states: [Ready]\n  terminal_states: [Done]\n---\n"
+    )
+    git_profile = AgentProfile(id="git", command=["git"])
+    used = settings.model_copy(
+        update={
+            "profiles": [*settings.profiles, git_profile],
+            "sources": [Source(id="s", workflow=str(workflow), repository=str(repository), profile="git")],
+        }
+    )
+    result = await build_backend(used, tmp_path).doctor()
+    assert result["ready"], result
+    assert {
+        "name": "dcode",
+        "command": ["missing-dark-factory-agent"],
+        "ready": False,
+        "optional": True,
+    } in result["checks"]
     store, engine = await native_engine(tmp_path / "legacy")
     try:
         run = await engine.decide("demo:1", "approve")

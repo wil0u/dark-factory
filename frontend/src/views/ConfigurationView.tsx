@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
+import { AddSourceForm } from '../components/AddSourceForm';
 import { Icon } from '../components/Icon';
 import { PageHeader } from '../components/common';
 import type { ExecutionMode, FactoryState, Settings } from '../types/factory';
@@ -21,7 +22,7 @@ type Verification =
 interface DoctorResult {
   ready: boolean;
   execution_mode?: string;
-  checks?: { name: string; ready: boolean; command?: string[] }[];
+  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean }[];
   error?: { message: string };
   [key: string]: unknown;
 }
@@ -89,6 +90,8 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
   const [doctor, setDoctor] = useState<DoctorResult | null>(null);
   const [doctorError, setDoctorError] = useState('');
   const [runningDoctor, setRunningDoctor] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [addFeedback, setAddFeedback] = useState<Feedback>(null);
 
   const show = (value: Settings) => {
     setSettings(value);
@@ -205,7 +208,8 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
             Sources et profils d&apos;agents
           </h2>
           <p className="font-body text-body-sm text-light-on-surface-variant">
-            Associez chaque fichier WORKFLOW.md à un dépôt local. Les secrets utilisent uniquement des références.
+            Ajoutez une source avec le formulaire : l&apos;application écrit son WORKFLOW.md. Le JSON reste disponible pour
+            les réglages avancés ; les secrets n&apos;y figurent que par référence.
           </p>
         </div>
 
@@ -242,6 +246,44 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
             </div>
           )}
         </div>
+
+        {adding ? (
+          <AddSourceForm
+            onCancel={() => setAdding(false)}
+            onCreated={(value) => {
+              show(value);
+              setAdding(false);
+              setDoctor(null);
+              setVerifications({});
+              const added = value.sources[value.sources.length - 1];
+              setAddFeedback({ type: 'success', message: `Source ${added?.id ?? ''} ajoutée.` });
+              onSaved();
+            }}
+          />
+        ) : (
+          <div className="flex flex-col gap-gutter-sm">
+            <FeedbackLine feedback={addFeedback} />
+            <div>
+              <button
+                type="button"
+                disabled={!settings || dirty}
+                onClick={() => {
+                  setAddFeedback(null);
+                  setAdding(true);
+                }}
+                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100 disabled:opacity-45"
+              >
+                <Icon name="add" size={18} />
+                Ajouter une source
+              </button>
+              {dirty && (
+                <span className="ml-gutter-md font-body text-body-sm text-light-on-surface-variant">
+                  Enregistrez ou annulez d&apos;abord les modifications du JSON.
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-col gap-gutter-sm">
           <div className="flex items-center justify-between gap-gutter-md">
@@ -291,7 +333,7 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
           <h3 className="font-title text-title-sm text-light-on-surface">Sources connectées</h3>
           {!settings?.sources.length ? (
             <p className="font-body text-body-sm text-light-on-surface-variant">
-              Aucune source configurée. Ajoutez-en une dans <span className="font-mono text-mono-xs">sources</span> puis enregistrez.
+              Aucune source configurée. Utilisez « Ajouter une source ».
             </p>
           ) : (
             <div className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
@@ -434,8 +476,13 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
               <ul className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
                 {doctor.checks.map((item) => (
                   <li key={item.name} className="px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-md">
-                    <span className={`font-body text-body-md font-medium ${item.ready ? 'text-status-success-fg' : 'text-status-error-fg'}`}>
-                      {item.ready ? '✓' : '✕'} {item.name}
+                    <span
+                      className={`font-body text-body-md font-medium ${
+                        item.ready ? 'text-status-success-fg' : item.optional ? 'text-light-on-surface-variant' : 'text-status-error-fg'
+                      }`}
+                    >
+                      {item.ready ? '✓' : item.optional ? '–' : '✕'} {item.name}
+                      {item.optional && !item.ready && ' (profil non utilisé par une source)'}
                     </span>
                     {item.command && (
                       <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{item.command.join(' ')}</span>

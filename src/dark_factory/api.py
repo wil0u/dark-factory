@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from .domain import FactoryError, Settings
 from .instance import InstanceLock
 from .orchestrator import Orchestrator
+from .sources import SourceDraft, check_source, create_source
 from .store import Store
 
 
@@ -192,6 +193,14 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.post("/api/v1/secrets", status_code=204)
     async def save_secret(value: SecretInput):
         app.state.orchestrator.secrets.save(value.name, value.value)
+
+    @app.post("/api/v1/sources/check")
+    async def check_new_source(draft: SourceDraft):
+        return await check_source(draft, app.state.orchestrator.secrets)
+
+    @app.post("/api/v1/sources")
+    async def add_source(draft: SourceDraft):
+        return await create_source(draft, app.state.orchestrator, directory)
 
     @app.post("/api/v1/doctor")
     async def doctor():

@@ -1,0 +1,219 @@
+"""Guided source creation: the form in Configuration writes the workflow for the user."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field, field_validator
+
+from .config import TrackerConfig, Workflow
+from .domain import AgentProfile, FactoryError, Settings, Source
+from .local import local_environment
+from .trackers import build_tracker
+
+KINDS = {
+    "github": {
+        "required": ["repository"],
+        "optional": ["url"],
+        "states": (["open"], ["closed"]),
+        "filter": "active_labels",
+    },
+    "gitlab": {
+        "required": ["url", "project", "board_id"],
+        "optional": [],
+        "states": (["opened"], ["closed"]),
+        "filter": "active_columns",
+    },
+    "azure_devops": {
+        "required": ["url", "project", "team", "board_id", "backlog_id"],
+        "optional": [],
+        "states": None,  # Work item states depend on the process: the user gives them.
+        "filter": "active_columns",
+    },
+}
+
+AGENTS = {
+    "claude": AgentProfile(
+        id="claude", image="localhost/dark-factory-claude:0.1.0", command=["claude-agent-acp"]
+    ),
+    "dcode": AgentProfile(),
+}
+
+PROMPT = """Implement {{ issue.identifier }}: {{ issue.title }}
+
+{{ issue.description }}
+
+Follow the repository's instructions (README, CLAUDE.md, AGENTS.md...) and validate the
+changes. Work locally in this workspace: do not publish branches, modify tickets or create
+external resources. Summarize what you changed, what you checked and what remains to verify.
+"""
+
+
+def github_repository(value: str) -> str:
+    """Accepts owner/name or a pasted https/ssh URL of the repository."""
+    text = value.strip().removesuffix("/").removesuffix(".git")
+    match = re.fullmatch(r"(?:https?://[^/]+/|git@[^:]+:)?([^/\s]+/[^/\s]+)", text)
+    return match.group(1) if match else text
+
+
+def clean_list(values: list[str]) -> list[str]:
+    return [value.strip() for value in values if value.strip()]
+
+
+class SourceDraft(BaseModel):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    kind: Literal["github", "gitlab", "azure_devops"]
+    repository: str = Field(min_length=1, description="Local Git repository the agent works in")
+    base_ref: str = Field(default="HEAD", min_length=1, max_length=200)
+    agent: Literal["claude", "dcode"] = "claude"
+    token_name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,100}$")
+    token: str | None = Field(default=None, max_length=16000)
+    provider: dict[str, str | int] = Field(default_factory=dict)
+    active_states: list[str] = Field(default_factory=list)
+    terminal_states: list[str] = Field(default_factory=list)
+    active_filter: list[str] = Field(default_factory=list)
+
+    @field_validator("active_states", "terminal_states", "active_filter")
+    @classmethod
+    def strip_values(cls, value: list[str]) -> list[str]:
+        return clean_list(value)
+
+    @field_validator("token")
+    @classmethod
+    def empty_token_is_none(cls, value: str | None) -> str | None:
+        return value.strip() or None if value else None
+
+    def tracker(self) -> TrackerConfig:
+        spec = KINDS[self.kind]
+        provider = {}
+        for key in spec["required"] + spec["optional"]:
+            value = self.provider.get(key)
+            if isinstance(value, str):
+                value = value.strip()
+            if self.kind == "github" and key == "repository" and isinstance(value, str):
+                value = github_repository(value)
+            if value not in (None, ""):
+                provider[key] = value
+        missing = [key for key in spec["required"] if key not in provider]
+        if missing:
+            raise FactoryError(
+                "tracker_config_error", "Missing provider configuration: " + ", ".join(missing)
+            )
+        provider["token_ref"] = f"keyring:{self.token_name}"
+        provider[spec["filter"]] = self.active_filter
+        active, terminal = self.active_states, self.terminal_states
+        if spec["states"] and not active:
+            active = spec["states"][0]
+        if spec["states"] and not terminal:
+            terminal = spec["states"][1]
+        if not active or not terminal:
+            raise FactoryError("tracker_config_error", "Active and terminal states are required")
+        return TrackerConfig(
+            kind=self.kind, provider=provider, active_states=active, terminal_states=terminal
+        )
+
+    def workflow_text(self) -> str:
+        front = {
+            "tracker": self.tracker().model_dump(exclude={"required_labels"}),
+            "polling": {"interval_ms": 30000},
+            "agent": {"handoff": "local_review", "max_turns": 20},
+            "validation": [],
+        }
+        return "---\n" + yaml.safe_dump(front, sort_keys=False, allow_unicode=True) + "---\n" + PROMPT
+
+
+class DraftSecrets:
+    """Resolves the token typed in the form before it is saved, else the system vault."""
+
+    def __init__(self, draft: SourceDraft, vault):
+        self.draft, self.vault = draft, vault
+
+    def resolve(self, reference: str) -> str:
+        if self.draft.token and reference == f"keyring:{self.draft.token_name}":
+            return self.draft.token
+        return self.vault.resolve(reference)
+
+
+async def check_source(draft: SourceDraft, vault) -> dict:
+    config = draft.tracker()
+    adapter = build_tracker(config, DraftSecrets(draft, vault))
+    try:
+        user = await adapter.current_user()
+        boards = await adapter.boards()
+        issues = await adapter.fetch_issues_by_states(config.active_states)
+    finally:
+        await adapter.close()
+    return {
+        "user": user,
+        "boards": boards,
+        "issues": len(issues),
+        "dispatchable": sum(1 for issue in issues if issue.dispatchable),
+    }
+
+
+def verify_repository(path: Path, base_ref: str):
+    git = shutil.which("git")
+    if not git:
+        raise FactoryError("git_missing", "Git is not installed")
+    if not path.is_dir():
+        raise FactoryError("repository_not_found", f"Local repository not found: {path}")
+    result = subprocess.run(
+        [git, "-C", str(path), "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
+        capture_output=True,
+        env=local_environment(),
+        timeout=30,
+    )
+    if result.returncode != 0:
+        raise FactoryError(
+            "invalid_repository", f"Not a Git repository or unknown base branch: {path} ({base_ref})"
+        )
+
+
+async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Settings:
+    if orchestrator.demo:
+        raise FactoryError("demo_disabled", "Sources cannot be added in demonstration mode")
+    settings: Settings = orchestrator.settings
+    if any(source.id == draft.id for source in settings.sources):
+        raise FactoryError("source_exists", f"A source named {draft.id} already exists")
+    if orchestrator.running:
+        raise FactoryError("runs_active", "Stop active runs before changing connections")
+    repository = Path(draft.repository).expanduser().resolve()
+    await asyncio.to_thread(verify_repository, repository, draft.base_ref)
+    text = draft.workflow_text()
+    if not draft.token:
+        orchestrator.secrets.resolve(f"keyring:{draft.token_name}")  # Fails clearly if absent.
+
+    path = directory / "workflows" / f"{draft.id}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    try:
+        Workflow(path)  # The generated file must load like a hand-written one.
+    except FactoryError:
+        path.unlink(missing_ok=True)
+        raise
+    if draft.token:
+        orchestrator.secrets.save(draft.token_name, draft.token)
+
+    profiles = list(settings.profiles)
+    if not any(profile.id == draft.agent for profile in profiles):
+        profiles.append(AGENTS[draft.agent])
+    source = Source(
+        id=draft.id,
+        workflow=str(path),
+        repository=str(repository),
+        base_ref=draft.base_ref,
+        profile=draft.agent,
+    )
+    updated = settings.model_copy(update={"sources": [*settings.sources, source], "profiles": profiles})
+    try:
+        await orchestrator.save_settings(Settings.model_validate(updated.model_dump()))
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return orchestrator.settings

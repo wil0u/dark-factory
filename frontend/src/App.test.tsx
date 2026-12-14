@@ -7,6 +7,7 @@ import { safeUrl } from './api';
 import { TicketDetailPanel } from './components/TicketDetailPanel';
 import type { DetailTab, Run, Ticket } from './types/factory';
 import { activityEntries, parseUnifiedDiff } from './utils/formatters';
+import { githubRepository, sourceId } from './components/AddSourceForm';
 import { ConfigurationView } from './views/ConfigurationView';
 
 afterEach(() => {
@@ -259,5 +260,84 @@ describe('formatting run data', () => {
       ['new.txt', 1, 0],
     ]);
     expect(files[0].lines.map((l) => l.type)).toEqual(['hunk', 'context', 'del', 'add']);
+  });
+});
+
+describe('add source form', () => {
+  const empty = { execution_mode: 'local', sources: [], profiles: [] };
+
+  it('normalizes GitHub repositories and source names', () => {
+    expect(githubRepository('https://github.com/sourceopendata/source-ci.git')).toBe('sourceopendata/source-ci');
+    expect(githubRepository('git@github.com:octo/app.git')).toBe('octo/app');
+    expect(githubRepository(' octo/app/ ')).toBe('octo/app');
+    expect(sourceId('octo/Mon App!')).toBe('Mon-App');
+  });
+
+  it('checks the connection, then adds the source without exposing the token', async () => {
+    const created = {
+      ...empty,
+      sources: [{ id: 'source-ci', workflow: '/data/workflows/source-ci.md', repository: '/w/source-ci', profile: 'claude' }],
+      profiles: [{ id: 'claude', command: ['claude-agent-acp'] }],
+    };
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => {
+      if (path === '/settings') return empty;
+      if (path === '/sources/check')
+        return { user: { id: '9', name: 'ada' }, boards: [{ id: '77', name: 'octo/app (issues)' }], issues: 3, dispatchable: 1 };
+      if (path === '/sources') return created;
+      return undefined;
+    });
+    const saved = vi.fn();
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={saved} onRefresh={() => {}} isRefreshing={false} />);
+    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
+    const add = screen.getByRole('button', { name: 'Ajouter la source' });
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+
+    await user.type(screen.getByLabelText('Dépôt GitHub'), 'https://github.com/sourceopendata/source-ci');
+    expect(screen.getByLabelText('Nom de la source')).toHaveProperty('value', 'source-ci');
+    await user.type(screen.getByLabelText('Dossier local du dépôt'), '/w/source-ci');
+    const base = screen.getByLabelText('Branche de base');
+    await user.clear(base);
+    await user.type(base, 'dev');
+    await user.type(screen.getByLabelText('Token'), 'secret-value');
+
+    await user.click(screen.getByRole('button', { name: 'Vérifier la connexion' }));
+    expect(await screen.findByText(/3 tickets actifs, dont 1 lançable/)).toBeTruthy();
+    const body = {
+      id: 'source-ci',
+      kind: 'github',
+      repository: '/w/source-ci',
+      base_ref: 'dev',
+      agent: 'claude',
+      token_name: 'github-personal',
+      token: 'secret-value',
+      provider: { repository: 'sourceopendata/source-ci' },
+      active_states: [],
+      terminal_states: [],
+      active_filter: [],
+    };
+    expect(api).toHaveBeenCalledWith('/sources/check', 'POST', body);
+
+    await user.click(add);
+    await waitFor(() => expect(saved).toHaveBeenCalled());
+    expect(api).toHaveBeenCalledWith('/sources', 'POST', body);
+    expect(await screen.findByText('Source source-ci ajoutée.')).toBeTruthy();
+    expect(screen.getByText('/w/source-ci')).toBeTruthy();
+    expect(screen.queryByLabelText('Token')).toBeNull();
+  });
+
+  it('shows backend errors and keeps the form open', async () => {
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => {
+      if (path === '/settings') return empty;
+      throw new Error('Local repository not found: /nope');
+    });
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
+    await user.type(screen.getByLabelText('Dépôt GitHub'), 'octo/app');
+    await user.type(screen.getByLabelText('Dossier local du dépôt'), '/nope');
+    await user.click(screen.getByRole('button', { name: 'Ajouter la source' }));
+    expect(await screen.findByText('Local repository not found: /nope')).toBeTruthy();
+    expect(screen.getByRole('form', { name: 'Ajouter une source' })).toBeTruthy();
   });
 });
