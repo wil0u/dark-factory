@@ -44,6 +44,8 @@ const KINDS: Record<Kind, { label: string; filter: string; filterHint: string; t
 
 const inputClass =
   'rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface focus:border-light-primary focus:outline-none';
+/** Technical values: no automatic capitalization or correction (macOS turns "dev" into "Dev"). */
+export const technicalInput = { autoCapitalize: 'off', autoCorrect: 'off', autoComplete: 'off', spellCheck: false } as const;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const list = (value: string) =>
   value
@@ -214,7 +216,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
 
         {kind === 'github' ? (
           <Field id="source-remote" label="Dépôt GitHub" hint="propriétaire/nom, ou l'URL du dépôt.">
-            <input
+            <input {...technicalInput}
               id="source-remote"
               value={remote}
               placeholder="sourceopendata/source-ci"
@@ -224,7 +226,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
           </Field>
         ) : (
           <Field id="source-url" label={kind === 'gitlab' ? 'URL GitLab' : "URL de l'organisation"}>
-            <input
+            <input {...technicalInput}
               id="source-url"
               value={url}
               placeholder={kind === 'gitlab' ? 'https://gitlab.com' : 'https://dev.azure.com/mon-organisation'}
@@ -237,7 +239,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
         {kind !== 'github' && (
           <>
             <Field id="source-project" label={kind === 'gitlab' ? 'Projet (groupe/projet)' : 'Projet'}>
-              <input
+              <input {...technicalInput}
                 id="source-project"
                 value={project}
                 onChange={(e) => {
@@ -249,22 +251,22 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
             </Field>
             {kind === 'azure_devops' && (
               <Field id="source-team" label="Équipe">
-                <input id="source-team" value={team} onChange={(e) => setTeam(e.target.value)} className={inputClass} />
+                <input {...technicalInput} id="source-team" value={team} onChange={(e) => setTeam(e.target.value)} className={inputClass} />
               </Field>
             )}
             <Field id="source-board" label={kind === 'gitlab' ? 'Identifiant du board' : 'Board'}>
-              <input id="source-board" value={board} onChange={(e) => setBoard(e.target.value)} className={inputClass} />
+              <input {...technicalInput} id="source-board" value={board} onChange={(e) => setBoard(e.target.value)} className={inputClass} />
             </Field>
             {kind === 'azure_devops' && (
               <>
                 <Field id="source-backlog" label="Backlog">
-                  <input id="source-backlog" value={backlog} onChange={(e) => setBacklog(e.target.value)} className={inputClass} />
+                  <input {...technicalInput} id="source-backlog" value={backlog} onChange={(e) => setBacklog(e.target.value)} className={inputClass} />
                 </Field>
                 <Field id="source-active-states" label="États actifs" hint="Séparés par des virgules, ex. : New, Active.">
-                  <input id="source-active-states" value={activeStates} onChange={(e) => setActiveStates(e.target.value)} className={inputClass} />
+                  <input {...technicalInput} id="source-active-states" value={activeStates} onChange={(e) => setActiveStates(e.target.value)} className={inputClass} />
                 </Field>
                 <Field id="source-terminal-states" label="États terminaux" hint="Ex. : Closed, Removed.">
-                  <input id="source-terminal-states" value={terminalStates} onChange={(e) => setTerminalStates(e.target.value)} className={inputClass} />
+                  <input {...technicalInput} id="source-terminal-states" value={terminalStates} onChange={(e) => setTerminalStates(e.target.value)} className={inputClass} />
                 </Field>
               </>
             )}
@@ -272,11 +274,11 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
         )}
 
         <Field id="source-filter" label={spec.filter} hint={spec.filterHint}>
-          <input id="source-filter" value={filter} placeholder="ready, dark-factory" onChange={(e) => setFilter(e.target.value)} className={inputClass} />
+          <input {...technicalInput} id="source-filter" value={filter} placeholder="ready, dark-factory" onChange={(e) => setFilter(e.target.value)} className={inputClass} />
         </Field>
 
         <Field id="source-repository" label="Dossier local du dépôt" hint="Chemin absolu du clone Git où l'agent travaillera.">
-          <input
+          <input {...technicalInput}
             id="source-repository"
             value={repository}
             placeholder="/Users/moi/projets/mon-app"
@@ -285,7 +287,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
           />
         </Field>
         <Field id="source-base-ref" label="Branche de base" hint="Point de départ de chaque tâche, ex. : main, dev.">
-          <input id="source-base-ref" value={baseRef} onChange={(e) => setBaseRef(e.target.value)} className={inputClass} />
+          <input {...technicalInput} id="source-base-ref" value={baseRef} onChange={(e) => setBaseRef(e.target.value)} className={inputClass} />
         </Field>
 
         <Field id="source-agent" label="Agent">
@@ -295,7 +297,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
           </select>
         </Field>
         <Field id="source-id" label="Nom de la source" hint="Lettres, chiffres, - et _.">
-          <input
+          <input {...technicalInput}
             id="source-id"
             value={id}
             onChange={(e) => {
@@ -307,7 +309,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
         </Field>
 
         <Field id="source-token-name" label="Nom du secret" hint={spec.tokenHint}>
-          <input
+          <input {...technicalInput}
             id="source-token-name"
             value={tokenName}
             onChange={(e) => setCustomTokenName(e.target.value)}
@@ -325,7 +327,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
           )}
         </Field>
         <Field id="source-token" label="Token" hint="Enregistré dans le coffre système, jamais réaffiché.">
-          <input id="source-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} className={inputClass} />
+          <input {...technicalInput} id="source-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} className={inputClass} />
         </Field>
       </div>
 

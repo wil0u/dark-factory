@@ -435,3 +435,20 @@ describe('secrets per source', () => {
     expect(api).not.toHaveBeenCalledWith('/sources', 'POST', expect.anything());
   });
 });
+
+describe('technical inputs', () => {
+  it('are never capitalized or corrected by the system', async () => {
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) =>
+      path === '/settings' ? { execution_mode: 'local', sources: [], profiles: [] } : []
+    );
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
+    for (const label of ['Branche de base', 'Nom du secret', 'Dépôt GitHub', 'Dossier local du dépôt', 'Nom']) {
+      const input = screen.getByLabelText(label);
+      expect(input.getAttribute('autocapitalize')).toBe('off');
+      expect(input.getAttribute('autocorrect')).toBe('off');
+      expect(input.getAttribute('spellcheck')).toBe('false');
+    }
+  });
+});

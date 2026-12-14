@@ -173,6 +173,33 @@ def verify_repository(path: Path, base_ref: str):
         raise FactoryError(
             "invalid_repository", f"Not a Git repository or unknown base branch: {path} ({base_ref})"
         )
+    verify_ref_case(git, path, base_ref)
+
+
+def verify_ref_case(git: str, path: Path, base_ref: str):
+    """Reject "Dev" for "dev": case-insensitive file systems resolve it today, packed refs will not."""
+    if base_ref == "HEAD" or re.fullmatch(r"[0-9a-fA-F]{7,64}", base_ref):
+        return
+    listed = subprocess.run(
+        [git, "-C", str(path), "for-each-ref", "--format=%(refname)"],
+        capture_output=True,
+        text=True,
+        env=local_environment(),
+        timeout=30,
+    ).stdout.split()
+    names = set()
+    for ref in listed:
+        names.add(ref)
+        for prefix in ("refs/heads/", "refs/remotes/", "refs/tags/"):
+            if ref.startswith(prefix):
+                names.add(ref.removeprefix(prefix))
+    if base_ref in names:
+        return
+    similar = sorted(name for name in names if name.lower() == base_ref.lower())
+    if similar:
+        raise FactoryError(
+            "invalid_base_ref", f"Base branch {base_ref!r} does not exist; did you mean {similar[0]!r}?"
+        )
 
 
 async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Settings:

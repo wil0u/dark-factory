@@ -33,6 +33,8 @@ def local_environment(extra=None):
         "PATHEXT",
         "LANG",
         "HOME",
+        # macOS: claude-agent-acp reads its claude.ai login from the Keychain entry of $USER.
+        "USER",
         "USERPROFILE",
         "APPDATA",
         "LOCALAPPDATA",
@@ -189,6 +191,9 @@ class LocalBackend:
         for source in self.settings.sources:
             try:
                 await self.git(source.repository, "rev-parse", "--git-common-dir")
+                from .sources import verify_ref_case
+
+                await asyncio.to_thread(verify_ref_case, git, Path(source.repository), source.base_ref)
                 from .config import Workflow
 
                 hooks = Workflow(Path(source.workflow)).config.hooks

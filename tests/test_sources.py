@@ -125,6 +125,11 @@ def test_create_rejects_bad_repository_branch_or_missing_token(client, repo, tmp
     assert missing.json()["error"]["code"] == "repository_not_found"
     branch = client.post("/api/v1/sources", json=draft(repo, base_ref="main"))
     assert branch.json()["error"]["code"] == "invalid_repository"
+    case = client.post("/api/v1/sources", json=draft(repo, base_ref="Dev"))
+    # Resolved or not by the file system, the wrong case is refused with the right name.
+    assert case.json()["error"]["code"] in {"invalid_base_ref", "invalid_repository"}
+    if case.json()["error"]["code"] == "invalid_base_ref":
+        assert "'dev'" in case.json()["error"]["message"]
     token = client.post("/api/v1/sources", json=draft(repo, token=""))
     assert token.json()["error"]["code"] == "missing_secret"
     assert client.get("/api/v1/settings").json()["sources"] == []
@@ -170,3 +175,15 @@ def test_secret_names_are_listed_without_values(client):
     assert client.get("/api/v1/secrets/github-app").json() == {"name": "github-app", "exists": True}
     assert client.get("/api/v1/secrets/other").json() == {"name": "other", "exists": False}
     assert client.get("/api/v1/secrets/bad name").json()["error"]["code"] == "invalid_secret"
+
+
+def test_base_ref_case_is_checked_against_existing_refs(repo):
+    import shutil
+
+    git = shutil.which("git")
+    sources.verify_ref_case(git, repo, "dev")
+    sources.verify_ref_case(git, repo, "HEAD")
+    sources.verify_ref_case(git, repo, "refs/heads/dev")
+    with pytest.raises(FactoryError) as error:
+        sources.verify_ref_case(git, repo, "Dev")
+    assert error.value.code == "invalid_base_ref" and "'dev'" in error.value.message

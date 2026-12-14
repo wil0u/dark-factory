@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
-import { AddSourceForm } from '../components/AddSourceForm';
+import { AddSourceForm, technicalInput } from '../components/AddSourceForm';
 import { Icon } from '../components/Icon';
 import { PageHeader } from '../components/common';
 import type { ExecutionMode, FactoryState, SavedSecret, Settings, Ticket } from '../types/factory';
@@ -340,6 +340,7 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
             </div>
             <textarea
               id="json-config-editor"
+              {...technicalInput}
               value={jsonDraft}
               onChange={(e) => {
                 setJsonDraft(e.target.value);
@@ -516,6 +517,7 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
             <input
               id="secret-name"
               type="text"
+              {...technicalInput}
               value={secretName}
               placeholder="gitlab-personal"
               onChange={(e) => setSecretName(e.target.value)}

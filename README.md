@@ -101,7 +101,7 @@ Les labels lançables se choisissent dans le formulaire **Ajouter une source**. 
 Chaque tâche part du dernier commit de la branche de base **locale** au moment de l’acceptation :
 
 - choisir la branche cible des pull requests du dépôt (voir son `CONTRIBUTING.md`), souvent sa branche par défaut ; éviter une branche de production ;
-- écrire le nom exactement, casse comprise (`dev`, pas `Dev`) : macOS et Windows ignorent la casse des fichiers, Git non, et une référence mal écrite peut cesser d’être trouvée après un `git gc` ;
+- écrire le nom exactement, casse comprise (`dev`, pas `Dev`) : macOS et Windows ignorent la casse des fichiers, Git non, et une référence mal écrite peut cesser d’être trouvée après un `git gc`. Le formulaire refuse un nom dont seule la casse diffère d’une branche existante et indique le bon ; le diagnostic signale une source déjà configurée ainsi ;
 - tenir cette branche à jour (`git -C <dépôt> fetch origin dev:dev`), ou indiquer `origin/dev` pour partir de la dernière version récupérée par `git fetch`.
 
 ### Tokens et persistance

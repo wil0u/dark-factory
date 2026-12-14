@@ -421,6 +421,29 @@ async def test_modes_diagnostics_and_legacy_approvals(tmp_path, monkeypatch):
     )
     result = await build_backend(used, tmp_path).doctor()
     assert result["ready"], result
+    wrong_case = used.model_copy(
+        update={"sources": [used.sources[0].model_copy(update={"base_ref": "MissingBranch"})]}
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repository),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ],
+        check=True,
+    )
+    subprocess.run(["git", "-C", str(repository), "branch", "missingbranch"], check=True)
+    result = await build_backend(wrong_case, tmp_path).doctor()
+    assert {"name": "s", "ready": False} in result["checks"]
     assert {
         "name": "dcode",
         "command": ["missing-dark-factory-agent"],
@@ -448,5 +471,10 @@ async def test_modes_diagnostics_and_legacy_approvals(tmp_path, monkeypatch):
 def test_environment_is_filtered(monkeypatch):
     monkeypatch.setenv("TRACKER_TEST_SECRET", "secret")
     assert "TRACKER_TEST_SECRET" not in local_environment()
+    # claude-agent-acp finds its macOS Keychain login through $USER; LOGNAME stays out.
+    monkeypatch.setenv("USER", "someone")
+    monkeypatch.setenv("LOGNAME", "someone")
+    environment = local_environment()
+    assert environment["USER"] == "someone" and "LOGNAME" not in environment
     with pytest.raises(FactoryError, match="Invalid local"):
         local_environment({"BAD=NAME": "value"})
