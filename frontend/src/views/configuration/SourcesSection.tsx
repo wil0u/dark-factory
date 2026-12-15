@@ -1,0 +1,308 @@
+import { useEffect, useState } from 'react';
+import { api } from '../../api';
+import { AddSourceForm, BUILTIN_AGENTS, type BuiltInAgentId } from '../../components/AddSourceForm';
+import { Icon } from '../../components/Icon';
+import type { FactoryState, SavedSecret, Settings, Ticket } from '../../types/factory';
+import { DIRTY_HINT, FeedbackLine, KIND_LABELS, Section, message, type Feedback } from './shared';
+
+type Verification =
+  | { status: 'checking' }
+  | { status: 'ok'; identity: string; boards: string[] }
+  | { status: 'error'; message: string };
+
+interface SourcesSectionProps {
+  settings: Settings | null;
+  /** Unsaved edits exist: changes made here would silently drop them. */
+  dirty: boolean;
+  state: FactoryState | null;
+  tickets: Ticket[];
+  savedSecrets: SavedSecret[];
+  /** Shows settings the backend just saved. */
+  onSettings: (value: Settings) => void;
+  onSaved: () => void;
+  onSecretsChanged: () => void;
+}
+
+export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, onSettings, onSaved, onSecretsChanged }: SourcesSectionProps) {
+  const [verifications, setVerifications] = useState<Record<string, Verification>>({});
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [updatingAgent, setUpdatingAgent] = useState<string | null>(null);
+  const [sourcesFeedback, setSourcesFeedback] = useState<Feedback>(null);
+  const [addFeedback, setAddFeedback] = useState<Feedback>(null);
+  const show = onSettings;
+
+  // A saved change makes earlier connection checks meaningless.
+  useEffect(() => setVerifications({}), [settings]);
+
+  const verify = async (sourceId: string) => {
+    setVerifications((prev) => ({ ...prev, [sourceId]: { status: 'checking' } }));
+    try {
+      const result = await api<{ user: { id: string; name?: string | null }; boards: { id: string; name: string }[] }>(
+        `/connections/${encodeURIComponent(sourceId)}/boards`
+      );
+      setVerifications((prev) => ({
+        ...prev,
+        [sourceId]: {
+          status: 'ok',
+          identity: result.user.name || result.user.id,
+          boards: result.boards.map((board) => board.name || board.id),
+        },
+      }));
+    } catch (e) {
+      setVerifications((prev) => ({ ...prev, [sourceId]: { status: 'error', message: message(e) } }));
+    }
+  };
+
+  const changeSourceAgent = async (sourceId: string, nextProfile: string) => {
+    if (!settings) return;
+    setSourcesFeedback(null);
+    setUpdatingAgent(sourceId);
+    try {
+      const profiles = [...settings.profiles];
+      if (!profiles.some((profile) => profile.id === nextProfile) && nextProfile in BUILTIN_AGENTS) {
+        profiles.push(BUILTIN_AGENTS[nextProfile as BuiltInAgentId].profile);
+      }
+      const sources = settings.sources.map((source) =>
+        source.id === sourceId ? { ...source, profile: nextProfile } : source
+      );
+      show(await api<Settings>('/settings', 'PUT', { ...settings, sources, profiles }));
+      setSourcesFeedback({ type: 'success', message: `Agent de ${sourceId} changé pour ${nextProfile}.` });
+      onSaved();
+    } catch (e) {
+      setSourcesFeedback({ type: 'error', message: message(e) });
+    } finally {
+      setUpdatingAgent(null);
+    }
+  };
+
+  const agentOptions = (current: string) => {
+    const items: { id: string; label: string }[] = (Object.keys(BUILTIN_AGENTS) as BuiltInAgentId[]).map((id) => ({
+      id,
+      label: BUILTIN_AGENTS[id].label,
+    }));
+    const seen = new Set(items.map((item) => item.id));
+    for (const profile of settings?.profiles ?? []) {
+      if (!seen.has(profile.id)) {
+        items.push({ id: profile.id, label: profile.id });
+        seen.add(profile.id);
+      }
+    }
+    if (current && !seen.has(current)) {
+      items.push({ id: current, label: current });
+    }
+    return items;
+  };
+
+  const removeSource = async (sourceId: string) => {
+    if (!settings) return;
+    setSourcesFeedback(null);
+    try {
+      show(
+        await api<Settings>('/settings', 'PUT', {
+          ...settings,
+          sources: settings.sources.filter((source) => source.id !== sourceId),
+        })
+      );
+      setVerifications({});
+      setSourcesFeedback({ type: 'success', message: `Source ${sourceId} retirée. Ses tickets et résultats restent consultables.` });
+      onSaved();
+    } catch (e) {
+      setSourcesFeedback({ type: 'error', message: message(e) });
+    } finally {
+      setRemoving(null);
+    }
+  };
+
+  const sourceErrors = Object.fromEntries((state?.sources ?? []).map((source) => [source.id, source]));
+
+  return (
+    <Section
+      id="sec-sources"
+      title="Sources"
+      description="Ajoutez une source avec le formulaire : l'application écrit son WORKFLOW.md et range le token dans le coffre de secrets."
+    >
+      {adding ? (
+        <AddSourceForm
+          onCancel={() => setAdding(false)}
+          onCreated={(value) => {
+            show(value);
+            setAdding(false);
+            const added = value.sources[value.sources.length - 1];
+            setAddFeedback({ type: 'success', message: `Source ${added?.id ?? ''} ajoutée.` });
+            onSecretsChanged();
+            onSaved();
+          }}
+        />
+      ) : (
+        <div className="flex flex-col gap-gutter-sm">
+          <FeedbackLine feedback={addFeedback} />
+          <div>
+            <button
+              type="button"
+              disabled={!settings || dirty}
+              onClick={() => {
+                setAddFeedback(null);
+                setAdding(true);
+              }}
+              className="inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100 disabled:opacity-45"
+            >
+              <Icon name="add" size={18} />
+              Ajouter une source
+            </button>
+            {dirty && (
+              <span className="ml-gutter-md font-body text-body-sm text-light-on-surface-variant">
+                {DIRTY_HINT}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-gutter-sm pt-gutter-md border-t border-light-outline-variant">
+        <h3 className="font-title text-title-sm text-light-on-surface">Sources connectées</h3>
+        <FeedbackLine feedback={sourcesFeedback} />
+        {!settings?.sources.length ? (
+          <p className="font-body text-body-sm text-light-on-surface-variant">
+            Aucune source configurée. Utilisez « Ajouter une source ».
+          </p>
+        ) : (
+          <ul aria-label="Sources connectées" className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
+            {settings.sources.map((source) => {
+              const check = verifications[source.id];
+              const reported = sourceErrors[source.id];
+              const own = tickets.filter((ticket) => ticket.source_id === source.id);
+              const launchable = own.filter((ticket) => ticket.eligible).length;
+              const kind = reported?.kind ? KIND_LABELS[reported.kind] || reported.kind : null;
+              return (
+                <li key={source.id} aria-label={source.id} className="p-gutter-md flex flex-col gap-gutter-sm">
+                  <div className="flex flex-wrap items-start justify-between gap-gutter-md">
+                    <div className="flex flex-col gap-gutter-xs min-w-0">
+                      <div className="flex flex-wrap items-center gap-gutter-sm">
+                        <span className="font-mono text-mono-sm text-light-on-surface font-medium">{source.id}</span>
+                        {kind && (
+                          <span className="px-gutter-sm rounded bg-light-secondary-container/40 font-label text-label-sm text-light-on-surface">
+                            {kind}
+                          </span>
+                        )}
+                        {reported?.remote && (
+                          <span className="font-mono text-mono-xs text-light-on-surface break-all">{reported.remote}</span>
+                        )}
+                      </div>
+                      <dl className="grid grid-cols-[auto_1fr] gap-x-gutter-md gap-y-0.5 font-body text-body-sm text-light-on-surface-variant">
+                        <dt>Dossier local</dt>
+                        <dd className="font-mono text-mono-xs break-all">{source.repository}</dd>
+                        <dt>Branche de base</dt>
+                        <dd className="font-mono text-mono-xs">{source.base_ref || 'HEAD'}</dd>
+                        <dt>
+                          <label htmlFor={`source-agent-${source.id}`}>Agent</label>
+                        </dt>
+                        <dd>
+                          <select
+                            id={`source-agent-${source.id}`}
+                            aria-label={`Agent pour ${source.id}`}
+                            value={source.profile || 'dcode'}
+                            disabled={dirty || updatingAgent === source.id}
+                            title={dirty ? DIRTY_HINT : undefined}
+                            onChange={(e) => changeSourceAgent(source.id, e.target.value)}
+                            className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-sm py-0.5 font-mono text-mono-xs text-light-on-surface focus:border-light-primary focus:outline-none disabled:opacity-60"
+                          >
+                            {agentOptions(source.profile || 'dcode').map((option) => (
+                              <option key={option.id} value={option.id}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                        </dd>
+                        <dt>Tickets</dt>
+                        <dd>
+                          {own.length} suivi{own.length > 1 ? 's' : ''}, dont {launchable} lançable{launchable > 1 ? 's' : ''}
+                        </dd>
+                        <dt>Token</dt>
+                        <dd>
+                          {(() => {
+                            const ref = reported?.secret;
+                            if (!ref) return '—';
+                            const name = ref.startsWith('keyring:') ? ref.slice('keyring:'.length) : null;
+                            const saved = name ? savedSecrets.find((item) => item.name === name) : undefined;
+                            return (
+                              <>
+                                <span className="font-mono text-mono-xs">{name ?? ref}</span>
+                                {saved && (saved.exists ? ' ✓ dans le coffre' : ' ✕ absent du coffre')}
+                              </>
+                            );
+                          })()}
+                        </dd>
+                        <dt>Workflow</dt>
+                        <dd className="font-mono text-mono-xs break-all">{source.workflow}</dd>
+                      </dl>
+                      {check?.status === 'ok' ? (
+                        <span className="font-body text-body-sm text-status-success-fg">
+                          Connecté en tant que <span className="font-mono text-mono-xs">{check.identity}</span>
+                          {check.boards.length > 0 && (
+                            <>
+                              {' '}· Boards : <span className="font-mono text-mono-xs">{check.boards.join(', ')}</span>
+                            </>
+                          )}
+                        </span>
+                      ) : check?.status === 'error' ? (
+                        <span className="font-body text-body-sm text-status-error-fg break-words">{check.message}</span>
+                      ) : reported?.error ? (
+                        <span className="font-body text-body-sm text-status-error-fg break-words">{reported.error.message}</span>
+                      ) : reported?.user ? (
+                        <span className="font-body text-body-sm text-status-success-fg">
+                          Connecté en tant que <span className="font-mono text-mono-xs">{reported.user.name || reported.user.id}</span>
+                        </span>
+                      ) : (
+                        <span className="font-body text-body-sm text-light-on-surface-variant">Connexion pas encore établie.</span>
+                      )}
+                    </div>
+                    <div className="shrink-0 flex flex-wrap items-center gap-gutter-sm">
+                      <button
+                        type="button"
+                        disabled={check?.status === 'checking'}
+                        onClick={() => verify(source.id)}
+                        className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
+                      >
+                        {check?.status === 'checking' ? 'Vérification...' : 'Vérifier la connexion'}
+                      </button>
+                      {removing === source.id ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={dirty}
+                            onClick={() => removeSource(source.id)}
+                            className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-status-error-bg text-status-error-fg border border-status-error-fg font-label text-label-md whitespace-nowrap disabled:opacity-60"
+                          >
+                            Confirmer le retrait
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRemoving(null)}
+                            className="font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface"
+                          >
+                            Annuler
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={dirty}
+                          title={dirty ? DIRTY_HINT : undefined}
+                          onClick={() => setRemoving(source.id)}
+                          className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded text-status-error-fg font-label text-label-md whitespace-nowrap hover:bg-status-error-bg transition-colors duration-100 disabled:opacity-60"
+                        >
+                          Retirer
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </Section>
+  );
+}

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type FeedEvent } from './api';
 import { Icon } from './components/Icon';
-import { Sidebar } from './components/Sidebar';
+import { MobileNav, Sidebar } from './components/Sidebar';
 import { StatusBanner } from './components/StatusBanner';
 import type { Decision } from './components/TicketDetailPanel';
+import { navigate, useRoute } from './router';
 import type { AppRoute, FactoryState, Run, Ticket } from './types/factory';
 import { ACTIVE_STATUSES } from './utils/formatters';
-import { ConfigurationView } from './views/ConfigurationView';
+import { ConfigurationView } from './views/configuration/ConfigurationView';
 import { ExecutionsView } from './views/ExecutionsView';
 import { TicketsView } from './views/TicketsView';
 
@@ -29,14 +30,14 @@ const DECISION_DONE: Record<Decision, string> = {
 const FEED_FLUSH_MS = 500;
 
 export default function App() {
-  const [activeRoute, setActiveRoute] = useState<AppRoute>('tickets');
+  const route = useRoute();
+  const activeRoute = route.view;
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [runs, setRuns] = useState<Record<string, Run>>({});
   const [state, setState] = useState<FactoryState | null>(null);
   const [runTicks, setRunTicks] = useState<Record<string, number>>({});
-  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  // The last launched ticket is the default selection in Exécutions.
+  const [lastLaunchedId, setLastLaunchedId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -127,7 +128,7 @@ export default function App() {
       try {
         await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', { action, message });
         await load();
-        if (['approve', 'resume', 'correct'].includes(action)) setSelectedRunId(ticket.id);
+        if (['approve', 'resume', 'correct'].includes(action)) setLastLaunchedId(ticket.id);
         showToast(`${ticket.issue.identifier} : ${DECISION_DONE[action]}`);
         return true;
       } catch (e) {
@@ -153,24 +154,21 @@ export default function App() {
     onDecision: handleDecision,
   };
 
+  const goTo = (view: AppRoute) => navigate({ view });
+  const select = (view: AppRoute) => (id: string | null) => navigate({ view, param: id ?? undefined });
+
   return (
     <div className="min-h-screen flex bg-light-surface text-light-on-surface">
       <Sidebar
         activeRoute={activeRoute}
-        onNavigate={setActiveRoute}
+        onNavigate={goTo}
         ticketCount={tickets.length}
         runningCount={runningCount}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
         demo={Boolean(state?.demo)}
       />
 
-      <div className="flex-1 min-w-0 flex flex-col">
-        <StatusBanner
-          state={state}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onGoToConfiguration={() => setActiveRoute('configuration')}
-        />
+      <div className="flex-1 min-w-0 flex flex-col pb-16 md:pb-0">
+        <StatusBanner state={state} onGoToConfiguration={() => goTo('configuration')} />
 
         {error && (
           <div
@@ -187,18 +185,31 @@ export default function App() {
         {activeRoute === 'tickets' && (
           <TicketsView
             {...listProps}
-            selectedTicketId={selectedTicketId}
-            onSelectTicket={setSelectedTicketId}
-            onGoToConfiguration={() => setActiveRoute('configuration')}
+            selectedTicketId={route.param}
+            onSelectTicket={select('tickets')}
+            onGoToConfiguration={() => goTo('configuration')}
           />
         )}
 
         {activeRoute === 'executions' && (
-          <ExecutionsView {...listProps} selectedTicketId={selectedRunId} onSelectTicket={setSelectedRunId} />
+          <ExecutionsView
+            {...listProps}
+            selectedTicketId={route.param}
+            fallbackTicketId={lastLaunchedId}
+            onSelectTicket={select('executions')}
+          />
         )}
 
         {activeRoute === 'configuration' && (
-          <ConfigurationView state={state} tickets={tickets} onSaved={load} onRefresh={handleRefresh} isRefreshing={isRefreshing} />
+          <ConfigurationView
+            section={route.param}
+            onSectionChange={(section) => navigate({ view: 'configuration', param: section }, { replace: true })}
+            state={state}
+            tickets={tickets}
+            onSaved={load}
+            onRefresh={handleRefresh}
+            isRefreshing={isRefreshing}
+          />
         )}
       </div>
 
@@ -206,12 +217,14 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-50 px-gutter-lg py-gutter-sm rounded bg-light-inverse-surface text-light-inverse-on-surface font-label text-label-md border border-light-outline-variant shadow-sm flex items-center gap-gutter-sm"
+          className="fixed bottom-20 md:bottom-4 right-4 left-4 md:left-auto z-50 px-gutter-lg py-gutter-sm rounded bg-light-inverse-surface text-light-inverse-on-surface font-label text-label-md border border-light-outline-variant shadow-sm flex items-center gap-gutter-sm"
         >
           <Icon name="check_circle" size={16} className="text-light-inverse-primary" />
           <span>{toastMessage}</span>
         </div>
       )}
+
+      <MobileNav activeRoute={activeRoute} onNavigate={goTo} runningCount={runningCount} />
     </div>
   );
 }

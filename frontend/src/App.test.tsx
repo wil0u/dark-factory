@@ -8,7 +8,9 @@ import { TicketDetailPanel } from './components/TicketDetailPanel';
 import type { DetailTab, Run, Ticket } from './types/factory';
 import { activityEntries, parseUnifiedDiff } from './utils/formatters';
 import { githubRepository, sourceId } from './components/AddSourceForm';
-import { ConfigurationView } from './views/ConfigurationView';
+import { ConfigurationView } from './views/configuration/ConfigurationView';
+import { TicketsView } from './views/TicketsView';
+import { parseRoute, routeHref } from './router';
 
 afterEach(() => {
   cleanup();
@@ -181,13 +183,21 @@ describe('configuration', () => {
     const api = vi
       .spyOn(apiModule, 'api')
       .mockImplementation(async (_path: string, method?: string, body?: unknown) => (method === 'PUT' ? body : initial));
+    const user = userEvent.setup();
     render(<ConfigurationView state={null} onSaved={saved} onRefresh={() => {}} isRefreshing={false} />);
-    const editor = (await screen.findByRole('textbox', { name: /Configuration de l'application/ })) as HTMLTextAreaElement;
-    await waitFor(() => expect(editor.value).toContain('"execution_mode": "local"'));
-    await userEvent.click(screen.getByRole('radio', { name: /Isolé — Podman/ }));
-    expect(JSON.parse(editor.value).execution_mode).toBe('podman');
+    await user.click(screen.getByRole('tab', { name: 'Avancé' }));
+    const editor = () => screen.getByRole('textbox', { name: /Configuration de l'application/ }) as HTMLTextAreaElement;
+    await waitFor(() => expect(editor().value).toContain('"execution_mode": "local"'));
+    expect(screen.queryByRole('button', { name: 'Enregistrer la configuration' })).toBeNull();
+
+    await user.click(screen.getByRole('tab', { name: 'Agents et exécution' }));
+    await user.click(screen.getByRole('radio', { name: /Isolé — Podman/ }));
     expect((screen.getByRole('button', { name: 'Lancer le diagnostic' }) as HTMLButtonElement).disabled).toBe(true);
-    await userEvent.click(screen.getByRole('button', { name: 'Enregistrer la configuration' }));
+    // The pending change follows the operator across sections until saved.
+    await user.click(screen.getByRole('tab', { name: 'Avancé' }));
+    expect(JSON.parse(editor().value).execution_mode).toBe('podman');
+    expect(screen.getByText('Modifications non enregistrées')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Enregistrer la configuration' }));
     expect(api).toHaveBeenCalledWith('/settings', 'PUT', { ...initial, execution_mode: 'podman' });
     expect(saved).toHaveBeenCalled();
   });
@@ -196,7 +206,7 @@ describe('configuration', () => {
     const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) =>
       path === '/settings' ? { execution_mode: 'local', sources: [], profiles: [] } : undefined
     );
-    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    render(<ConfigurationView section="secrets" state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
     expect(screen.queryByText(/Secret enregistré/)).toBeNull();
     await userEvent.type(screen.getByLabelText('Nom'), 'gitlab');
     await userEvent.type(screen.getByLabelText('Valeur'), 's3cret');
@@ -441,11 +451,12 @@ describe('secrets per source', () => {
       return undefined;
     });
     const user = userEvent.setup();
-    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    render(<ConfigurationView section="secrets" state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
     const list = await screen.findByRole('list', { name: 'Secrets enregistrés' });
     expect(list.textContent).toContain('github-app');
     expect(list.textContent).toContain('Utilisé par aucune source');
 
+    await user.click(screen.getByRole('tab', { name: 'Sources' }));
     await user.click(screen.getByRole('button', { name: /Ajouter une source/ }));
     await user.type(screen.getByLabelText('Dépôt GitHub'), 'octo/other');
     await user.type(screen.getByLabelText('Dossier local du dépôt'), '/w/other');
@@ -469,13 +480,16 @@ describe('technical inputs', () => {
     );
     const user = userEvent.setup();
     render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
-    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
-    for (const label of ['Branche de base', 'Nom du secret', 'Dépôt GitHub', 'Dossier local du dépôt', 'Nom']) {
+    const expectTechnical = (label: string) => {
       const input = screen.getByLabelText(label);
       expect(input.getAttribute('autocapitalize')).toBe('off');
       expect(input.getAttribute('autocorrect')).toBe('off');
       expect(input.getAttribute('spellcheck')).toBe('false');
-    }
+    };
+    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
+    ['Branche de base', 'Nom du secret', 'Dépôt GitHub', 'Dossier local du dépôt'].forEach(expectTechnical);
+    await user.click(screen.getByRole('tab', { name: 'Secrets' }));
+    expectTechnical('Nom');
   });
 });
 
@@ -551,5 +565,65 @@ describe('validated status', () => {
     served = { ...run };
     renderPanel({ ticket: reviewed, runSummary: served });
     expect(await screen.findByText('Résultat validé — branche locale, pas encore publiée')).toBeTruthy();
+  });
+});
+
+describe('routes', () => {
+  it('parses screens and selections, and leaves the bootstrap token link alone', () => {
+    expect(parseRoute('')).toEqual({ view: 'tickets' });
+    expect(parseRoute('#token=abc')).toEqual({ view: 'tickets' });
+    expect(parseRoute('#/nowhere')).toEqual({ view: 'tickets' });
+    expect(parseRoute('#/configuration/secrets')).toEqual({ view: 'configuration', param: 'secrets' });
+    const id = 'gh:octo/app:77:4';
+    expect(routeHref({ view: 'tickets', param: id })).toBe('#/tickets/gh%3Aocto%2Fapp%3A77%3A4');
+    expect(parseRoute(routeHref({ view: 'executions', param: id }))).toEqual({ view: 'executions', param: id });
+    expect(parseRoute('#/tickets/%E0%A4%A')).toEqual({ view: 'tickets', param: undefined });
+  });
+});
+
+describe('ticket list and detail', () => {
+  const second: Ticket = { ...ticket, id: 'demo:2', issue: { ...ticket.issue, identifier: 'DEMO-2', title: 'Une autre demande' } };
+  const props = {
+    tickets: [ticket, second],
+    runs: {},
+    runTicks: {},
+    globalExecutionMode: 'local',
+    onRefresh: () => {},
+    isRefreshing: false,
+    busy: false,
+    onDecision: vi.fn(async () => true),
+    onGoToConfiguration: () => {},
+  };
+
+  it('opens the ticket of the route and goes back to the list', async () => {
+    const onSelect = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(<TicketsView {...props} onSelectTicket={onSelect} />);
+    // Without a selection, large screens still preview the first ticket and nothing offers a way back.
+    expect(screen.getByRole('heading', { name: 'Une demande' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Tous les tickets/ })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /DEMO-2/ }));
+    expect(onSelect).toHaveBeenCalledWith('demo:2');
+    rerender(<TicketsView {...props} selectedTicketId="demo:2" onSelectTicket={onSelect} />);
+    expect(screen.getByRole('heading', { name: 'Une autre demande' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: /Tous les tickets/ }));
+    expect(onSelect).toHaveBeenLastCalledWith(null);
+  });
+});
+
+describe('unsaved configuration', () => {
+  it('can be discarded from any section', async () => {
+    const initial = { execution_mode: 'local', sources: [], profiles: [{ id: 'dcode', command: ['dcode', '--acp'] }] };
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => (path === '/settings' ? initial : []));
+    const user = userEvent.setup();
+    render(<ConfigurationView section="agents" state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    const profiles = await screen.findByRole('list', { name: "Profils d'agents" });
+    expect(profiles.textContent).toContain('dcode --acp');
+    await user.click(screen.getByRole('radio', { name: /Isolé — Podman/ }));
+    await user.click(screen.getByRole('button', { name: 'Annuler les modifications' }));
+    expect(screen.queryByText('Modifications non enregistrées')).toBeNull();
+    expect(screen.getByRole('radio', { name: /Local — worktrees Git/ }).getAttribute('aria-checked')).toBe('true');
+    expect(api).not.toHaveBeenCalledWith('/settings', 'PUT', expect.anything());
   });
 });

@@ -1,0 +1,181 @@
+import { useState } from 'react';
+import type { Run, Ticket } from '../../types/factory';
+import { ExportLinks } from './links';
+import { PullRequestAction } from './PullRequestAction';
+import { primaryButton, secondaryButton } from './buttons';
+
+export type Decision = 'approve' | 'resume' | 'correct' | 'ignore' | 'review' | 'cancel';
+
+interface DecisionActionsProps {
+  ticket: Ticket;
+  run: Run | null;
+  active: boolean;
+  /** A run made in another mode, or whose worktree was cleaned, cannot be resumed: start afresh. */
+  freshRun: boolean;
+  branch?: string | null;
+  busy: boolean;
+  decide: (action: Decision, message?: string) => Promise<boolean>;
+}
+
+const row = 'flex flex-wrap items-center justify-between gap-gutter-md';
+const buttons = 'flex flex-wrap items-center gap-gutter-sm';
+
+/** Each button maps to one API decision. Mounted per ticket, so a draft correction never leaks to another. */
+export function DecisionActions({ ticket, run, active, freshRun, branch, busy, decide }: DecisionActionsProps) {
+  const [correctionText, setCorrectionText] = useState('');
+  const ineligibleText = ticket.routing_conflict
+    ? 'Ce ticket est associé à plusieurs dépôts ou workflows incompatibles.'
+    : 'Ce ticket ne remplit pas les conditions de lancement du workflow.';
+
+  const submitCorrection = async () => {
+    const trimmed = correctionText.trim();
+    if (trimmed && (await decide(freshRun ? 'approve' : 'correct', trimmed))) setCorrectionText('');
+  };
+
+  return (
+    <div
+      id="detail-actions"
+      className="px-gutter-lg sm:px-gutter-xl py-gutter-md border-t border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-md"
+    >
+      {run?.error && !active && (
+        <div role="alert" className="p-gutter-md rounded bg-light-error-container text-light-on-error-container font-body text-body-sm break-words">
+          {run.error.message}
+        </div>
+      )}
+
+      {['detected', 'stale', 'ignored'].includes(ticket.status) && (
+        <div className={row}>
+          <span className="font-body text-body-sm text-light-on-surface-variant">
+            {!ticket.eligible
+              ? ineligibleText
+              : ticket.status === 'ignored'
+                ? 'Ce ticket a été ignoré localement. Vous pouvez encore le lancer.'
+                : ticket.status === 'stale'
+                  ? 'Le ticket a changé depuis votre décision : relisez-le avant de le relancer.'
+                  : "L'agent créera la branche dédiée et attendra votre relecture."}
+          </span>
+          <div className={buttons}>
+            {ticket.status !== 'ignored' && (
+              <button type="button" disabled={busy} onClick={() => decide('ignore')} className={secondaryButton}>
+                Ignorer
+              </button>
+            )}
+            <button type="button" disabled={busy || !ticket.eligible} onClick={() => decide('approve')} className={primaryButton}>
+              Accepter et lancer →
+            </button>
+          </div>
+        </div>
+      )}
+
+      {['failed', 'interrupted'].includes(ticket.status) && (
+        <div className={row}>
+          <span className="font-body text-body-sm text-light-on-surface-variant">
+            {!ticket.eligible
+              ? ineligibleText
+              : freshRun
+                ? 'Cette exécution ne peut pas être reprise : un nouveau lancement repartira de zéro.'
+                : "L'exécution s'est arrêtée avant la fin du workflow."}
+          </span>
+          <div className={buttons}>
+            <button type="button" disabled={busy} onClick={() => decide('ignore')} className={secondaryButton}>
+              Ignorer
+            </button>
+            <button
+              type="button"
+              disabled={busy || !ticket.eligible}
+              onClick={() => decide(freshRun ? 'approve' : 'resume')}
+              className={primaryButton}
+            >
+              {freshRun ? 'Nouveau lancement →' : 'Reprendre →'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {active && (
+        <div className={row}>
+          <span className="font-body text-body-sm text-light-on-surface-variant">
+            {branch ? (
+              <>
+                Exécution active dans <span className="font-mono text-mono-xs text-light-on-surface break-all">{branch}</span>
+              </>
+            ) : (
+              'Exécution active.'
+            )}
+          </span>
+          <button type="button" disabled={busy} onClick={() => decide('cancel')} className={`${secondaryButton} text-light-error`}>
+            Annuler l&apos;exécution
+          </button>
+        </div>
+      )}
+
+      {ticket.status === 'reviewed' && (
+        <div className={row}>
+          <div className="flex flex-col gap-gutter-xs min-w-0">
+            <span className="font-label text-label-lg text-status-success-fg">
+              {run?.pull_request ? (
+                <>
+                  Résultat validé — PR #{run.pull_request.number} ouverte vers{' '}
+                  <span className="font-mono text-mono-xs">{run.pull_request.base}</span>
+                </>
+              ) : (
+                'Résultat validé — branche locale, pas encore publiée'
+              )}
+            </span>
+            {branch && <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{branch}</span>}
+          </div>
+          {run?.artifacts && <ExportLinks run={run} />}
+        </div>
+      )}
+
+      {run &&
+        ticket.id.startsWith('gh:') &&
+        ticket.run_id === run.id &&
+        run.execution_mode === 'local' &&
+        !run.workspace_removed &&
+        run.workspace &&
+        (ticket.status === 'awaiting_review' || ticket.status === 'reviewed') && <PullRequestAction run={run} />}
+
+      {/* Après validation, on ne relance pas de zéro (#12) : seule une correction repart du travail fait. */}
+      {(ticket.status === 'awaiting_review' || (ticket.status === 'reviewed' && !freshRun)) && (
+        <div className="flex flex-col sm:flex-row sm:items-end gap-gutter-md">
+          <div className="flex-1 flex flex-col gap-gutter-xs">
+            <label htmlFor="correction-input" className="font-label text-label-sm text-light-on-surface-variant">
+              Correction souhaitée
+            </label>
+            <textarea
+              id="correction-input"
+              rows={2}
+              maxLength={20000}
+              value={correctionText}
+              onChange={(e) => setCorrectionText(e.target.value)}
+              placeholder="Précisez la correction attendue..."
+              className="w-full rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
+            />
+          </div>
+          <div className={buttons}>
+            <button
+              type="button"
+              disabled={busy || correctionText.trim().length === 0}
+              onClick={submitCorrection}
+              className={secondaryButton}
+            >
+              {freshRun ? 'Nouveau lancement avec correction' : 'Demander une correction'}
+            </button>
+            {ticket.status === 'awaiting_review' && (
+              <button type="button" disabled={busy} onClick={() => decide('review')} className={primaryButton}>
+                Valider localement ✓
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {ticket.status === 'completed' && (
+        <span className="font-body text-body-sm text-light-on-surface-variant">
+          Ticket clos dans le board (par exemple au merge de sa PR) : plus rien à faire. Il redevient à examiner s’il est rouvert.
+        </span>
+      )}
+    </div>
+  );
+}
