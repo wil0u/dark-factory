@@ -11,6 +11,7 @@ import {
   runDurationSec,
 } from '../utils/formatters';
 import { Icon } from './Icon';
+import { ModelPicker } from './ModelPicker';
 import { StatusBadge } from './StatusBadge';
 
 export type Decision = 'approve' | 'resume' | 'correct' | 'ignore' | 'review' | 'cancel';
@@ -26,7 +27,8 @@ interface TicketDetailPanelProps {
   globalExecutionMode: string;
   variant: 'tickets' | 'executions';
   busy: boolean;
-  onDecision: (ticket: Ticket, action: Decision, message?: string) => Promise<boolean>;
+  /** `model` is omitted to let the backend pick the default. */
+  onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string) => Promise<boolean>;
 }
 
 const TABS: { id: DetailTab; label: string }[] = [
@@ -226,6 +228,7 @@ export function TicketDetailPanel({
 }: TicketDetailPanelProps) {
   const [selectedFileIndex, setSelectedFileIndex] = useState(0);
   const [correctionText, setCorrectionText] = useState('');
+  const [model, setModel] = useState('');
   const runId = ticket?.run_id;
   const { run: detail, diff, error: loadError } = useRunDetail(
     runId,
@@ -241,6 +244,7 @@ export function TicketDetailPanel({
   useEffect(() => {
     setSelectedFileIndex(0);
     setCorrectionText('');
+    setModel('');
   }, [ticket?.id]);
 
   if (!ticket) {
@@ -264,7 +268,7 @@ export function TicketDetailPanel({
   const priority = ticket.issue.priority ? ` · Priorité ${ticket.issue.priority}` : '';
   const metaLine =
     variant === 'executions' && run
-      ? `${ticket.source_id} · ${ticket.issue.state}${priority} · Mode ${modeLabel(effectiveMode)} · ${duration}`
+      ? `${ticket.source_id} · ${ticket.issue.state}${priority} · Mode ${modeLabel(effectiveMode)}${run.model ? ` · Modèle ${run.model}` : ''} · ${duration}`
       : `${ticket.source_id} · ${ticket.issue.state}${priority}`;
   const modeBannerText =
     effectiveMode === 'podman'
@@ -276,7 +280,21 @@ export function TicketDetailPanel({
     ? 'Ce ticket est associé à plusieurs dépôts ou workflows incompatibles.'
     : 'Ce ticket ne remplit pas les conditions de lancement du workflow.';
 
-  const decide = (action: Decision, message?: string) => onDecision(ticket, action, message);
+  const decide = (action: Decision, message?: string) =>
+    ['approve', 'resume', 'correct'].includes(action) && model
+      ? onDecision(ticket, action, message, model)
+      : onDecision(ticket, action, message);
+  // A resume or a correction keeps the previous run's model unless another one is chosen.
+  const picker = (id: string, continues: boolean) => (
+    <ModelPicker
+      id={id}
+      sourceId={ticket.source_id}
+      value={model}
+      onChange={setModel}
+      inherited={continues ? run?.model : null}
+      disabled={busy}
+    />
+  );
   const submitCorrection = async () => {
     const trimmed = correctionText.trim();
     if (trimmed && (await decide(freshRun ? 'approve' : 'correct', trimmed))) setCorrectionText('');
@@ -576,6 +594,7 @@ export function TicketDetailPanel({
                   Ignorer
                 </button>
               )}
+              {ticket.eligible && picker('model-launch', false)}
               <button type="button" disabled={busy || !ticket.eligible} onClick={() => decide('approve')} className={primaryButton}>
                 Accepter et lancer →
               </button>
@@ -596,6 +615,7 @@ export function TicketDetailPanel({
               <button type="button" disabled={busy} onClick={() => decide('ignore')} className={secondaryButton}>
                 Ignorer
               </button>
+              {ticket.eligible && picker('model-resume', !freshRun)}
               <button
                 type="button"
                 disabled={busy || !ticket.eligible}
@@ -674,7 +694,8 @@ export function TicketDetailPanel({
                 className="w-full rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
               />
             </div>
-            <div className="flex items-center gap-gutter-sm shrink-0">
+            <div className="flex flex-wrap items-center gap-gutter-sm shrink-0">
+              {picker('model-correction', !freshRun)}
               <button
                 type="button"
                 disabled={busy || correctionText.trim().length === 0}

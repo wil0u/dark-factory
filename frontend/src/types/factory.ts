@@ -73,12 +73,26 @@ export interface Run {
   error: PublicError | null;
   final_message: string;
   correction?: string;
+  /** Model chosen at launch; empty when the agent used its own default. */
+  model?: string | null;
   validations: Validation[];
   artifacts: { branch?: string | null; [key: string]: unknown } | null;
   workspace: { key: string; path: string; branch?: string | null } | null;
   workspace_removed?: boolean;
   pull_request?: PullRequest | null;
   events?: RunEvent[];
+}
+
+/** GET /sources/{id}/models and /profiles/{id}/models. */
+export interface AgentModels {
+  profile_id: string;
+  default_model: string | null;
+  models: { id: string; name: string; declared: boolean; announced: boolean }[];
+  /** argument: passed on the command line; acp: session option; none: cannot change; unknown: not discovered. */
+  selection: 'argument' | 'acp' | 'none' | 'unknown';
+  agent_default: string | null;
+  discovered_at: string | null;
+  error: PublicError | null;
 }
 
 export interface PullRequest {
@@ -108,7 +122,14 @@ export interface FactoryState {
 export interface Settings {
   execution_mode: ExecutionMode;
   sources: { id: string; workflow: string; repository: string; base_ref?: string; profile?: string }[];
-  profiles: { id: string; command: string[]; [key: string]: unknown }[];
+  profiles: {
+    id: string;
+    command: string[];
+    models?: string[];
+    default_model?: string | null;
+    model_arg?: string[];
+    [key: string]: unknown;
+  }[];
   [key: string]: unknown;
 }
 

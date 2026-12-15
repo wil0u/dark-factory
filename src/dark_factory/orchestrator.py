@@ -4,15 +4,18 @@ import asyncio
 import contextlib
 import copy
 import logging
+import shutil
+import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
 
 from acp import RequestError
 
-from .agents import ACPSession
+from .agents import ACPSession, discover_models
 from .config import Workflow
-from .domain import FactoryError, Issue, Settings, Workspace, digest, now, workspace_key
+from .domain import FactoryError, Issue, Settings, Workspace, check_model, digest, now, workspace_key
 from .execution import build_backend, source_sha
 from .secrets import Secrets
 from .store import Store
@@ -84,6 +87,118 @@ class Orchestrator:
         if not profile:
             raise FactoryError("profile_not_found", f"Unknown agent profile: {source.profile}")
         return profile
+
+    def profile_by_id(self, profile_id):
+        profile = next((p for p in self.settings.profiles if p.id == profile_id), None)
+        if not profile:
+            raise FactoryError("profile_not_found", f"Unknown agent profile: {profile_id}")
+        return profile
+
+    def announced_models(self, profile):
+        """What the agent last announced, unless its command changed since."""
+        cached = self.store.agent_models(profile.id)
+        if cached and cached.get("command_hash") == digest(profile.command):
+            return cached
+        return None
+
+    def remember_models(self, profile, announced):
+        value = {
+            "command_hash": digest(profile.command),
+            "acp": announced is not None,
+            "option_id": announced[0] if announced else None,
+            "models": announced[1] if announced else [],
+            "current": announced[2] if announced else None,
+            "discovered_at": now(),
+        }
+        self.store.save_agent_models(profile.id, value)
+        return value
+
+    def models_view(self, profile, cached, error=None):
+        announced = [m for m in (cached or {}).get("models", [])]
+        names = {m["id"]: m["name"] for m in announced}
+        ids = list(dict.fromkeys([*profile.models, *names]))
+        return {
+            "profile_id": profile.id,
+            "default_model": profile.default_model,
+            "models": [
+                {"id": i, "name": names.get(i, i), "declared": i in profile.models, "announced": i in names}
+                for i in ids
+            ],
+            # How a model is passed: argument, acp, none (cannot change), or unknown (not discovered yet).
+            "selection": "argument"
+            if profile.model_arg
+            else "unknown"
+            if cached is None
+            else "acp"
+            if cached["acp"]
+            else "none",
+            "agent_default": (cached or {}).get("current"),
+            "discovered_at": (cached or {}).get("discovered_at"),
+            "error": error,
+        }
+
+    def discovery_command(self, profile, directory):
+        if self.execution_mode == "demo":
+            if getattr(sys, "frozen", False):
+                return [str(Path(sys.executable).with_name("DarkFactoryCLI.exe")), "--demo-agent", directory]
+            return [sys.executable, "-m", "dark_factory.demo_agent", directory]
+        if self.execution_mode == "local":
+            from .local import local_environment
+
+            executable = shutil.which(profile.command[0], path=local_environment().get("PATH"))
+            if not executable:
+                raise FactoryError("agent_not_found", "Local executable is missing; run doctor")
+            return [executable, *profile.command[1:]]
+        # Podman agents only announce their models during a run.
+        return None
+
+    async def discover(self, profile_id, refresh=False):
+        """Declared models plus those the agent announces, discovered once then cached."""
+        profile = self.profile_by_id(profile_id)
+        cached = self.announced_models(profile)
+        if cached is not None and not refresh:
+            return self.models_view(profile, cached)
+        try:
+            from .local import local_environment
+
+            with tempfile.TemporaryDirectory(prefix="df-models-") as directory:
+                command = self.discovery_command(profile, directory)
+                if command is None:
+                    return self.models_view(profile, cached)
+                env = (
+                    {}
+                    if self.execution_mode == "demo"
+                    else {key: self.secrets.resolve(ref) for key, ref in profile.secret_env.items()}
+                )
+                announced = await discover_models(command, local_environment(env), directory, 30)
+            return self.models_view(profile, self.remember_models(profile, announced))
+        except FileNotFoundError:
+            error = {"code": "agent_not_found", "message": "Agent executable is missing", "retryable": False}
+        except Exception as exc:
+            error = safe_error(exc)
+        return self.models_view(profile, cached, error)
+
+    def check_model(self, profile, model):
+        """Refuse before launch a model the agent cannot be given."""
+        try:
+            check_model(model)
+        except ValueError as exc:
+            raise FactoryError("invalid_model", "Model names use letters, digits and . _ : / @ + -") from exc
+        if profile.model_arg:
+            return
+        cached = self.announced_models(profile)
+        if cached is None:
+            # Unknown yet: the session checks the agent's options when it starts.
+            return
+        if not cached["acp"]:
+            raise FactoryError(
+                "model_unsupported",
+                f"The agent {profile.id} cannot change models: declare model_arg in its profile",
+            )
+        if cached["models"] and model not in {m["id"] for m in cached["models"]}:
+            raise FactoryError(
+                "model_unsupported", f"The agent {profile.id} does not offer the model {model}"
+            )
 
     async def configure_sources(self):
         for item in self.sources.values():
@@ -321,7 +436,7 @@ class Orchestrator:
             and run["profile_hash"] == digest(self.profile(entry["source"]).model_dump())
         )
 
-    async def decide(self, issue_id: str, action: str, message=""):
+    async def decide(self, issue_id: str, action: str, message="", model=None):
         async with self.lock:
             item = self.store.get("issues", issue_id)
             if not item:
@@ -375,6 +490,12 @@ class Orchestrator:
                 if previous.get("workspace_removed"):
                     raise FactoryError("workspace_removed", "The workspace was cleaned up; start a new run")
                 sha = previous["base_sha"]
+            model = (model or "").strip() or None
+            if model is None and previous and action in {"resume", "correct"}:
+                model = previous.get("model")
+            model = model or profile.default_model
+            if model:
+                self.check_model(profile, model)
             run_id = uuid.uuid4().hex
             key = (
                 previous["workspace_key"]
@@ -391,6 +512,8 @@ class Orchestrator:
                 "workflow_hash": workflow.hash,
                 "routing_hash": digest(source.model_dump()),
                 "profile_hash": digest(profile.model_dump()),
+                # Part of the approval: another model is another run.
+                "model": model,
                 "base_sha": sha,
                 "workspace_key": key,
                 "approved_at": now(),
@@ -548,8 +671,20 @@ class Orchestrator:
                 await backend.hook(name, workflow.config.hooks.after_create, workflow.config.hooks.timeout_ms)
             if workflow.config.hooks.before_run:
                 await backend.hook(name, workflow.config.hooks.before_run, workflow.config.hooks.timeout_ms)
-            session = self.session_factory(backend, name, profile, workflow.config.agent, event)
-            await session.start()
+            session = self.session_factory(
+                backend,
+                name,
+                profile,
+                workflow.config.agent,
+                event,
+                **({"model": run["model"]} if run.get("model") else {}),
+            )
+            try:
+                await session.start()
+            finally:
+                # Even a refused model teaches which models the agent offers.
+                if getattr(session, "discovered", False):
+                    self.remember_models(profile, session.announced)
             for turn in range(workflow.config.agent.max_turns):
                 run["turn_count"] += 1
                 prompt = (

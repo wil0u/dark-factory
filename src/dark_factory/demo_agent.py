@@ -6,12 +6,36 @@ from pathlib import Path
 from uuid import uuid4
 
 from acp import Agent, InitializeResponse, NewSessionResponse, PromptResponse, run_agent
-from acp.schema import AgentMessageChunk, TextContentBlock, ToolCallProgress, ToolCallStart
+from acp.schema import (
+    AgentMessageChunk,
+    SessionConfigOptionSelect,
+    SessionConfigSelectOption,
+    SetSessionConfigOptionResponse,
+    TextContentBlock,
+    ToolCallProgress,
+    ToolCallStart,
+)
+
+# Simulated models, to show model choice over ACP without any remote model.
+MODELS = {"demo-standard": "Démo standard", "demo-rapide": "Démo rapide"}
+
+
+def model_options(current):
+    return [
+        SessionConfigOptionSelect(
+            id="model",
+            name="Modèle",
+            category="model",
+            current_value=current,
+            options=[SessionConfigSelectOption(value=k, name=v) for k, v in MODELS.items()],
+        )
+    ]
 
 
 class DemoAgent(Agent):
     def __init__(self, path):
         self.path = Path(path).resolve()
+        self.model = "demo-standard"
 
     def on_connect(self, conn):
         self.conn = conn
@@ -20,7 +44,13 @@ class DemoAgent(Agent):
         return InitializeResponse(protocol_version=1)
 
     async def new_session(self, cwd, **kwargs):
-        return NewSessionResponse(session_id=uuid4().hex)
+        return NewSessionResponse(session_id=uuid4().hex, config_options=model_options(self.model))
+
+    async def set_config_option(self, config_id, session_id, value, **kwargs):
+        if config_id != "model" or value not in MODELS:
+            raise ValueError("Unknown option")
+        self.model = value
+        return SetSessionConfigOptionResponse(config_options=model_options(self.model))
 
     async def prompt(self, session_id, prompt, **kwargs):
         await self.conn.session_update(

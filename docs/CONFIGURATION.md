@@ -6,7 +6,7 @@ L’éditeur Configuration utilise le schéma `Settings` :
 
 - `execution_mode` : `local` (défaut, y compris si absent dans une ancienne configuration) ou `podman`. Le sélecteur visuel et l’éditeur JSON modifient le même champ. Enregistrer avant le diagnostic.
 - `sources[]` : `id` unique, `workflow` chemin absolu, `repository` chemin du dépôt, `base_ref` (défaut `HEAD`), `profile` (défaut `dcode`).
-- `profiles[]` : `id` unique, `image`, `command` tableau d’arguments sans shell, `secret_env` mapping variable du modèle → référence de secret, `memory_mb` (4096), `cpus` (2), `pids` (512).
+- `profiles[]` : `id` unique, `image`, `command` tableau d’arguments sans shell, `secret_env` mapping variable du modèle → référence de secret, `memory_mb` (4096), `cpus` (2), `pids` (512), `models` (modèles proposés dans l’interface), `default_model` (modèle utilisé quand aucun n’est choisi au lancement), `model_arg` (arguments qui choisissent le modèle, par exemple `["--model", "{model}"]`). Voir « Choix du modèle ».
 - `max_concurrent_agents` : plafond global, défaut 2.
 - `distribution` : nom de la distribution WSL, défaut `DarkFactory`.
 
@@ -15,6 +15,21 @@ En mode local, `command` désigne un exécutable installé sur le poste ; `image
 Chaque tâche locale utilise une branche `dark-factory/<namespace>/<clé-unique>` et un worktree sous `<data-dir>/worktrees/<identité-dépôt>/<clé-unique>`. Les fichiers sont séparés, l’historique Git est partagé. Les reprises et corrections gardent leur worktree, leur branche et leur baseline. À la clôture du ticket, le worktree est retiré après actualisation des exports ; branche et exports restent disponibles. La validation locale seule ne déclenche pas ce nettoyage.
 
 Chaque exécution conserve son `execution_mode`. Les anciennes exécutions réelles sans ce champ appartiennent à Podman ; elles ne sont pas converties en worktrees. Après changement de mode, utiliser « Nouveau lancement dans le mode actuel » : les résultats historiques restent accessibles. Les accords en file devenus incompatibles sont invalidés avant lancement.
+
+### Choix du modèle
+
+Le modèle se choisit au lancement, à la reprise et à la correction (sélecteur « Modèle » de la fiche ticket). Sans choix, l’exécution utilise `default_model` du profil (réglable dans la carte de la source, « Modèle par défaut »), sinon le modèle par défaut de l’agent. Une reprise ou une correction garde le modèle de l’exécution précédente, sauf choix contraire.
+
+Deux façons de transmettre le modèle à l’agent :
+
+- **Par la ligne de commande** : si le profil déclare `model_arg`, ces arguments, où `{model}` est remplacé, sont ajoutés à la fin de `command`. Exemple dcode : `"command": ["dcode", "--acp"], "model_arg": ["--model", "{model}"], "models": ["anthropic:claude-sonnet-5"]`. Retirer alors `--model` de `command`.
+- **Par ACP** : sinon, Dark Factory lit l’option de session de catégorie `model` que l’agent annonce (`claude-agent-acp` notamment) et la règle avec `session/set_config_option`, sans changer la commande.
+
+La liste proposée réunit `models` et les modèles annoncés par l’agent. Ces derniers sont découverts en ouvrant une session sans prompt (modes local et démo), puis mis en cache jusqu’à ce que la commande du profil change ; chaque exécution met aussi le cache à jour, ce qui est la seule découverte possible en mode Podman. Le bouton ⟳ du sélecteur redemande la liste.
+
+Un modèle impossible à transmettre est refusé avant le lancement avec `model_unsupported` : pas de `model_arg` et un agent qui n’annonce pas d’option `model`, ou un modèle absent de la liste annoncée. Tant que l’agent n’a jamais été découvert, la vérification a lieu au démarrage de la session et l’exécution échoue avec la même erreur. Les noms de modèles n’acceptent que lettres, chiffres et `. _ : / @ + -` (`invalid_model`).
+
+Le modèle fait partie de l’accord : il est enregistré dans l’exécution (`model`) et figure dans son journal (`model_selected`). Changer de modèle demande un nouveau lancement, une reprise ou une correction ; une exécution en file garde le sien.
 
 Les settings sont locaux à SQLite, les politiques et prompts sont versionnés dans `WORKFLOW.md`. Un workflow invalide expose une erreur et bloque le dispatch concerné sans arrêter les autres sources. Le rechargement est vérifié à chaque tick (0,5 s) et avant acceptation. Les changements de connexions via l’interface exigent l’arrêt des runs actifs.
 
@@ -98,7 +113,8 @@ Références : `$ENV_NAME` ou `keyring:nom`. Les valeurs littérales sont refus�
 Toutes les routes `/api/v1` nécessitent le cookie de session ou `Authorization: Bearer <jeton local>`.
 
 - `GET /state`, `/issues`, `/issues/{id}`, `/runs`, `/runs/{id}`, `/settings`.
-- `POST /issues/{id}/decision` : `{action, message?}` ; actions `approve`, `ignore`, `cancel`, `resume`, `correct`, `review`.
+- `POST /issues/{id}/decision` : `{action, message?, model?}` ; actions `approve`, `ignore`, `cancel`, `resume`, `correct`, `review`. `model` vide : modèle par défaut (voir « Choix du modèle »).
+- `GET /profiles/{id}/models` et `GET /sources/{id}/models` (profil de la source), `?refresh=true` pour redemander à l’agent : `models` (`id`, `name`, `declared`, `announced`), `default_model`, `agent_default`, `selection` (`argument`, `acp`, `none` ou `unknown` tant que l’agent n’a pas été découvert), `discovered_at`, `error`.
 - `POST /refresh` : déclencheur asynchrone coalescé ; `GET /events` : SSE avec reprise par `Last-Event-ID`.
 - `GET /runs/{id}/diff`, `/runs/{id}/artifacts/{filename}` : diff et exports limités aux noms connus.
 - `PUT /settings`, `POST /secrets` (écriture seule), `POST /doctor`.
