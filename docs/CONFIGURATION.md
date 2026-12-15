@@ -73,7 +73,7 @@ Pagination REST de 100 par page, échec atomique si une page échoue. `id=gl:<ha
 
 ## GitHub
 
-`kind: github`. Clés requises de `provider` : `repository` (`propriétaire/nom`), `token_ref`. Options : `url` (défaut `https://api.github.com` ; pour GitHub Enterprise Server, `https://<hôte>/api/v3`), `active_labels` (labels rendant un ticket lançable ; liste vide = tous).
+`kind: github`. Clés requises de `provider` : `repository` (`propriétaire/nom`), `token_ref`. Options : `url` (défaut `https://api.github.com` ; pour GitHub Enterprise Server, `https://<hôte>/api/v3`), `active_labels` (labels rendant un ticket lançable ; liste vide = tous). Recommandé : un label dédié, par exemple `dark-factory`, pour ne confier à l’agent que les issues choisies explicitement.
 
 Source : les issues d’un dépôt, sans board GitHub Projects en V1. Les pull requests renvoyées par l’API issues sont ignorées. États acceptés : `open`, `closed`.
 
@@ -102,6 +102,8 @@ Toutes les routes `/api/v1` nécessitent le cookie de session ou `Authorization:
 - `POST /refresh` : déclencheur asynchrone coalescé ; `GET /events` : SSE avec reprise par `Last-Event-ID`.
 - `GET /runs/{id}/diff`, `/runs/{id}/artifacts/{filename}` : diff et exports limités aux noms connus.
 - `PUT /settings`, `POST /secrets` (écriture seule), `POST /doctor`.
+- `GET /secrets` : noms des secrets enregistrés par l’application ou référencés par une source, présence dans le coffre et sources qui les utilisent ; `GET /secrets/{nom}` : présence d’un nom. Aucune valeur n’est renvoyée.
+- `POST /sources/check` et `POST /sources` : ajout guidé d’une source (`id`, `kind`, `repository` local, `base_ref`, `agent`, `token_name`, `token?`, `provider`, `active_states`, `terminal_states`, `active_filter`). La vérification utilise le token saisi sans l’enregistrer. La création vérifie le dépôt local et la branche de base, enregistre le token, écrit `<data-dir>/workflows/<id>.md`, ajoute le profil d’agent s’il manque, puis enregistre la source. Les états sont déduits pour GitHub et GitLab, à fournir pour Azure DevOps.
 - `GET /connections/{source-id}/boards` : identité et découverte des boards.
 - `GET /{issue_identifier}` : alias de lecture recommandé par la spec, après les routes réservées.
 

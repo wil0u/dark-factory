@@ -8,6 +8,8 @@ import time
 import uuid
 from pathlib import Path
 
+from acp import RequestError
+
 from .agents import ACPSession
 from .config import Workflow
 from .domain import FactoryError, Issue, Settings, Workspace, digest, now, workspace_key
@@ -735,16 +737,60 @@ class Orchestrator:
             "rate_limits": None,
             "last_error": self.last_error,
             "sources": [
-                {"id": key, "user": entry["user"], "error": entry["error"] or entry["workflow"].error}
+                {
+                    "id": key,
+                    "user": entry["user"],
+                    "error": entry["error"] or entry["workflow"].error,
+                    **source_summary(entry["workflow"]),
+                }
                 for key, entry in self.sources.items()
             ]
-            + [{"id": key, "user": None, "error": error} for key, error in self.source_errors.items()],
+            + [
+                {"id": key, "user": None, "error": error, "kind": None, "remote": None, "secret": None}
+                for key, error in self.source_errors.items()
+            ],
         }
+
+
+def source_summary(workflow):
+    """What a source points at, for display."""
+    tracker = workflow.config.tracker
+    provider = tracker.provider
+    if tracker.kind == "github":
+        remote = provider.get("repository")
+    elif tracker.kind == "azure_devops":
+        remote = "/".join(str(provider[k]) for k in ("project", "team") if provider.get(k))
+    else:
+        remote = provider.get("project")
+    ref = str(provider.get("token_ref", ""))
+    # The reference names a vault entry or an environment variable, never the token itself.
+    return {"kind": tracker.kind, "remote": str(remote) if remote else None, "secret": ref or None}
+
+
+# JSON-RPC errors an ACP agent may answer with. Only the standard code is reported: the agent's
+# own message and data may carry prompts, paths or credentials.
+ACP_ERRORS = {
+    -32000: (
+        "agent_auth_required",
+        "The agent is not signed in: log in with its own CLI (for example `claude` then /login), "
+        "or attach an API key to the agent profile",
+    ),
+    -32002: ("agent_resource_not_found", "The agent could not find a requested resource"),
+    -32601: ("agent_method_not_found", "The agent does not support a required ACP method"),
+    -32602: ("agent_invalid_params", "The agent rejected the request parameters"),
+    -32603: ("agent_internal_error", "The agent reported an internal error"),
+    -32800: ("agent_request_cancelled", "The agent request was cancelled"),
+}
 
 
 def safe_error(exc):
     if isinstance(exc, FactoryError):
         return exc.public()
+    if isinstance(exc, RequestError):
+        code, message = ACP_ERRORS.get(
+            exc.code, ("agent_request_error", f"The agent returned an error (ACP code {exc.code})")
+        )
+        return {"code": code, "message": message, "retryable": False}
     # Upstream exceptions may contain credentials, prompts, URLs or filesystem contents.
     return {
         "code": "operation_failed",

@@ -4,7 +4,7 @@ tracker:
   provider:
     repository: YOUR_OWNER/YOUR_REPOSITORY
     token_ref: keyring:github-personal
-    active_labels: []
+    active_labels: [dark-factory]  # Recommandé : seules les issues portant ce label sont lançables.
   active_states: [open]
   terminal_states: [closed]
 polling:

@@ -61,42 +61,68 @@ Authentification, au choix :
 - **Connexion Claude Code existante** : en mode local, l’agent reçoit votre répertoire utilisateur ; si `claude` est déjà connecté sur le poste, aucun secret n’est à déclarer (`secret_env` vide).
 - **Clé API** : enregistrer la clé dans Configuration sous le nom `anthropic`, puis ajouter `"secret_env": {"ANTHROPIC_API_KEY": "keyring:anthropic"}` au profil. Une référence déclarée mais non renseignée bloque le lancement.
 
-**5. Préparer le workflow du dépôt cible.** Copier [examples/github-WORKFLOW.md](examples/github-WORKFLOW.md), [examples/gitlab-WORKFLOW.md](examples/gitlab-WORKFLOW.md) ou [examples/azure-WORKFLOW.md](examples/azure-WORKFLOW.md) dans le dépôt à traiter, par exemple `/Users/moi/projets/app/WORKFLOW.md`, et remplacer les valeurs `YOUR_…` (dépôt, projet, board, colonnes). Pour GitHub, créer un token *fine-grained* limité au dépôt avec la seule permission **Issues : lecture**. Les clés attendues sont décrites dans [docs/CONFIGURATION.md](docs/CONFIGURATION.md). Le token du board y est référencé (`token_ref: keyring:gitlab-personal`), jamais écrit en clair.
+**5. Créer un token pour la source.** Un token par source, limité à son dépôt ou projet. Pour GitHub : token *fine-grained* limité à ce seul dépôt, seule permission **Issues : lecture** ([créer](https://github.com/settings/personal-access-tokens/new)). Pour GitLab : `read_api` et `read_user`. Pour Azure DevOps : lecture des work items (`vso.work`).
 
-**6. Lancer l’application et configurer.**
+**6. Lancer l’application et ajouter la source.**
 
 ```bash
 uv run dark-factory desktop        # ou : uv run dark-factory serve --open
 ```
 
-Dans **Configuration** :
-1. Avec **Enregistrer le secret**, stocker le token du board sous le nom utilisé par `token_ref` (ici `gitlab-personal`). Il est stocké dans le coffre système (Trousseau macOS, Gestionnaire d’identification Windows, Secret Service Linux).
-2. Remplacer le JSON par une configuration de ce type, avec des chemins absolus :
+Dans **Configuration**, cliquer sur **Ajouter une source** et remplir le formulaire :
+- type (GitHub, GitLab, Azure DevOps) et dépôt ou board distant ; pour GitHub, `propriétaire/nom` ou l’URL du dépôt ;
+- dossier local du clone Git et branche de base de chaque tâche : en général la branche vers laquelle les pull requests sont ouvertes (souvent la branche par défaut, par exemple `main` ou `dev`), voir [Branche de base](#branche-de-base) ;
+- labels lançables : par exemple `dark-factory`, voir [Choisir les tickets confiés à l’agent](#choisir-les-tickets-confiés-à-lagent) ;
+- agent : **Claude** ;
+- nom du secret, proposé d’après la source (par exemple `github-source-ci`), et token. Le token est enregistré dans le coffre système (Trousseau macOS, Gestionnaire d’identification Windows, Secret Service Linux) et n’est jamais réaffiché ; le formulaire indique si ce nom est déjà enregistré, auquel cas le champ Token peut rester vide.
 
-```json
-{
-  "execution_mode": "local",
-  "sources": [
-    {"id": "gitlab", "workflow": "/Users/moi/projets/app/WORKFLOW.md", "repository": "/Users/moi/projets/app", "profile": "claude"}
-  ],
-  "profiles": [
-    {"id": "claude", "command": ["claude-agent-acp"], "secret_env": {}}
-  ],
-  "max_concurrent_agents": 2
-}
-```
+La configuration est conservée entre deux lancements : les tokens dans le coffre système, le reste dans le fichier SQLite du dossier de données (`~/Library/Application Support/DarkFactory` sous macOS). La section **Coffre de secrets** liste les noms enregistrés et les sources qui les utilisent, jamais leurs valeurs.
 
-3. **Enregistrer la configuration**, puis lancer le diagnostic : Git, l’agent `claude-agent-acp` et le dépôt doivent être prêts. En ligne de commande : `uv run dark-factory doctor`.
+**Vérifier la connexion** affiche le compte reconnu et le nombre de tickets actifs, dont ceux qui vous sont assignés. **Ajouter la source** écrit le `WORKFLOW.md` dans le dossier de données de l’application, ajoute le profil Claude si besoin et enregistre la source. Lancer ensuite le diagnostic : Git, `claude-agent-acp` et la source doivent être prêts. Un profil qu’aucune source n’utilise est signalé sans bloquer.
 
-Le raccourci `serve WORKFLOW.md --repository …` crée une source liée au profil `dcode` par défaut : avec Claude, passer par la Configuration comme ci-dessus.
+Pour aller plus loin (hooks, commandes de validation, prompt), modifier le `WORKFLOW.md` généré, dont le chemin figure dans le JSON de Configuration, ou partir d’un exemple : [GitHub](examples/github-WORKFLOW.md), [GitLab](examples/gitlab-WORKFLOW.md), [Azure](examples/azure-WORKFLOW.md). Les clés sont décrites dans [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-**7. Traiter un premier ticket.** Assigner-vous un ticket dans une colonne active du board (pour GitHub : une issue ouverte du dépôt, avec un des `active_labels` s’ils sont définis), attendre le rafraîchissement (30 s par défaut) ou cliquer sur **Actualiser**, l’examiner puis l’accepter. À la fin, relire le diff et récupérer `changes.patch` (voir [Parcours et résultats](#parcours-et-résultats)). Aucun ticket n’est modifié et aucune branche n’est publiée.
+**7. Traiter un premier ticket.** Assigner-vous un ticket dans une colonne active du board (pour GitHub : une issue ouverte du dépôt, portant un des labels lançables), attendre le rafraîchissement (30 s par défaut) ou cliquer sur **Actualiser**, l’examiner puis l’accepter. À la fin, relire le diff et récupérer `changes.patch` (voir [Parcours et résultats](#parcours-et-résultats)). Aucun ticket n’est modifié et aucune branche n’est publiée.
+
+### Choisir les tickets confiés à l’agent
+
+Sans filtre, tout ticket actif qui vous est assigné devient lançable, y compris une décision d’architecture ou une tâche trop large. Trois garde-fous se cumulent :
+
+1. **Assignation** : seuls les tickets assignés à l’utilisateur du token sont lançables.
+2. **Label explicite (recommandé)** : réservez un label, par exemple `dark-factory`, et déclarez-le comme seul label lançable. Pour GitHub, `active_labels: [dark-factory]` ; pour GitLab et Azure DevOps, `active_columns` porte sur les colonnes du board. Les autres tickets restent visibles mais ne peuvent pas être lancés. N’apposez ce label que sur des tâches bien délimitées, vérifiables par des tests, sans décision de conception à prendre.
+3. **Acceptation humaine** : rien ne démarre sans clic sur **Accepter**, après relecture du ticket.
+
+Les labels lançables se choisissent dans le formulaire **Ajouter une source**. Pour une source existante, modifier `active_labels` dans son `WORKFLOW.md`, dont le chemin figure dans **Sources connectées** : le changement est pris en compte au cycle suivant, sans redémarrage. Les types d’issue GitHub (`Task`, `Bug`, `Feature`) ne sont pas filtrés : un type décrit la nature d’un ticket, pas son aptitude à être confié à un agent.
+
+`tracker.required_labels` reste disponible pour exiger plusieurs labels à la fois.
+
+### Branche de base
+
+Chaque tâche part du dernier commit de la branche de base **locale** au moment de l’acceptation :
+
+- choisir la branche cible des pull requests du dépôt (voir son `CONTRIBUTING.md`), souvent sa branche par défaut ; éviter une branche de production ;
+- écrire le nom exactement, casse comprise (`dev`, pas `Dev`) : macOS et Windows ignorent la casse des fichiers, Git non, et une référence mal écrite peut cesser d’être trouvée après un `git gc`. Le formulaire refuse un nom dont seule la casse diffère d’une branche existante et indique le bon ; le diagnostic signale une source déjà configurée ainsi ;
+- tenir cette branche à jour (`git -C <dépôt> fetch origin dev:dev`), ou indiquer `origin/dev` pour partir de la dernière version récupérée par `git fetch`.
+
+### Tokens et persistance
+
+Un token par source, limité à son dépôt ou projet et en lecture seule : révoquer l’accès d’une source n’affecte pas les autres. Le formulaire propose un nom de secret d’après la source (`github-<source>`) et indique s’il est déjà enregistré.
+
+Rien n’est perdu au redémarrage :
+
+| Donnée | Emplacement |
+|---|---|
+| Tokens | Coffre système : Trousseau macOS, Gestionnaire d’identification Windows, Secret Service Linux ; service `dark-factory` |
+| Sources, profils, tickets, résultats, noms des secrets | `factory.sqlite` dans le dossier de données (`~/Library/Application Support/DarkFactory` sous macOS) |
+| Workflows générés | `workflows/<source>.md` dans ce même dossier |
+
+Les valeurs des tokens ne sont jamais réaffichées ; **Coffre de secrets** liste leurs noms et les sources qui les utilisent. Un secret enregistré par une version antérieure n’apparaît qu’une fois utilisé par une source, le coffre ne permettant pas de lister ses entrées. Pour supprimer un token de la machine (macOS) : `security delete-generic-password -s dark-factory -a <nom>`, et le révoquer aussi côté GitHub, GitLab ou Azure DevOps.
 
 ## Utilisation réelle
 
 1. Installer Git et un agent ACP sur le poste : la commande du profil (`dcode --acp`, `claude-agent-acp`, etc.) doit être disponible localement, ou utiliser un chemin absolu vers l’exécutable.
 2. Garder le mode **Local — worktrees Git**, sélectionné par défaut. WSL et Podman ne sont pas nécessaires. Les hooks Bash nécessitent Git Bash sous Windows, ou Bash sous Linux.
-3. Ouvrir Configuration, enregistrer les tokens dans le coffre système, puis configurer un workflow et un dépôt par source. Voir [examples/settings.json](examples/settings.json), [workflow Azure](examples/azure-WORKFLOW.md), [workflow GitLab](examples/gitlab-WORKFLOW.md) et [workflow GitHub](examples/github-WORKFLOW.md).
+3. Ouvrir Configuration et utiliser **Ajouter une source**, qui enregistre le token et écrit le workflow. Le JSON reste disponible pour les réglages avancés. Voir [examples/settings.json](examples/settings.json), [workflow Azure](examples/azure-WORKFLOW.md), [workflow GitLab](examples/gitlab-WORKFLOW.md) et [workflow GitHub](examples/github-WORKFLOW.md).
 4. Choisir le modèle et les références de clés dans le profil d’agent. `dcode` est configurable avec `--model provider:model`. Les noms de modèles de l’exemple sont à adapter à ceux accessibles dans votre compte.
 5. Enregistrer la configuration, vérifier le diagnostic, puis examiner et accepter un ticket. En mode local, cette acceptation autorise les demandes ACP ponctuelles de l’agent sur votre machine.
 

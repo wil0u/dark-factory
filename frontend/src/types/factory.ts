@@ -85,7 +85,14 @@ export interface FactoryState {
   execution_mode: string;
   counts: { running: number; retrying: number };
   last_error: PublicError | null;
-  sources: { id: string; user: { id: string; name?: string | null } | null; error: PublicError | null }[];
+  sources: {
+    id: string;
+    user: { id: string; name?: string | null } | null;
+    error: PublicError | null;
+    kind?: string | null;
+    remote?: string | null;
+    secret?: string | null;
+  }[];
 }
 
 export interface Settings {
@@ -111,4 +118,10 @@ export interface ActivityEntry {
   at: string;
   text: string;
   tone: 'default' | 'info' | 'success' | 'error';
+}
+
+export interface SavedSecret {
+  name: string;
+  exists: boolean;
+  sources: string[];
 }
