@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
-import { AddSourceForm, technicalInput } from '../components/AddSourceForm';
+import { AddSourceForm, BUILTIN_AGENTS, technicalInput, type BuiltInAgentId } from '../components/AddSourceForm';
 import { Icon } from '../components/Icon';
 import { PageHeader } from '../components/common';
 import type { ExecutionMode, FactoryState, SavedSecret, Settings, Ticket } from '../types/factory';
@@ -96,6 +96,7 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
   const [adding, setAdding] = useState(false);
   const [savedSecrets, setSavedSecrets] = useState<SavedSecret[]>([]);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [updatingAgent, setUpdatingAgent] = useState<string | null>(null);
   const [sourcesFeedback, setSourcesFeedback] = useState<Feedback>(null);
   const [addFeedback, setAddFeedback] = useState<Feedback>(null);
 
@@ -187,6 +188,47 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
     } catch (e) {
       setSecretFeedback({ type: 'error', message: message(e) });
     }
+  };
+
+  const changeSourceAgent = async (sourceId: string, nextProfile: string) => {
+    if (!settings) return;
+    setSourcesFeedback(null);
+    setUpdatingAgent(sourceId);
+    try {
+      const profiles = [...settings.profiles];
+      if (!profiles.some((profile) => profile.id === nextProfile) && nextProfile in BUILTIN_AGENTS) {
+        profiles.push(BUILTIN_AGENTS[nextProfile as BuiltInAgentId].profile);
+      }
+      const sources = settings.sources.map((source) =>
+        source.id === sourceId ? { ...source, profile: nextProfile } : source
+      );
+      show(await api<Settings>('/settings', 'PUT', { ...settings, sources, profiles }));
+      setDoctor(null);
+      setSourcesFeedback({ type: 'success', message: `Agent de ${sourceId} changé pour ${nextProfile}.` });
+      onSaved();
+    } catch (e) {
+      setSourcesFeedback({ type: 'error', message: message(e) });
+    } finally {
+      setUpdatingAgent(null);
+    }
+  };
+
+  const agentOptions = (current: string) => {
+    const items: { id: string; label: string }[] = (Object.keys(BUILTIN_AGENTS) as BuiltInAgentId[]).map((id) => ({
+      id,
+      label: BUILTIN_AGENTS[id].label,
+    }));
+    const seen = new Set(items.map((item) => item.id));
+    for (const profile of settings?.profiles ?? []) {
+      if (!seen.has(profile.id)) {
+        items.push({ id: profile.id, label: profile.id });
+        seen.add(profile.id);
+      }
+    }
+    if (current && !seen.has(current)) {
+      items.push({ id: current, label: current });
+    }
+    return items;
   };
 
   const removeSource = async (sourceId: string) => {
@@ -402,8 +444,26 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
                           <dd className="font-mono text-mono-xs break-all">{source.repository}</dd>
                           <dt>Branche de base</dt>
                           <dd className="font-mono text-mono-xs">{source.base_ref || 'HEAD'}</dd>
-                          <dt>Agent</dt>
-                          <dd className="font-mono text-mono-xs">{source.profile || 'dcode'}</dd>
+                          <dt>
+                            <label htmlFor={`source-agent-${source.id}`}>Agent</label>
+                          </dt>
+                          <dd>
+                            <select
+                              id={`source-agent-${source.id}`}
+                              aria-label={`Agent pour ${source.id}`}
+                              value={source.profile || 'dcode'}
+                              disabled={dirty || updatingAgent === source.id}
+                              title={dirty ? "Enregistrez ou annulez d'abord les modifications du JSON." : undefined}
+                              onChange={(e) => changeSourceAgent(source.id, e.target.value)}
+                              className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-sm py-0.5 font-mono text-mono-xs text-light-on-surface focus:border-light-primary focus:outline-none disabled:opacity-60"
+                            >
+                              {agentOptions(source.profile || 'dcode').map((option) => (
+                                <option key={option.id} value={option.id}>
+                                  {option.label}
+                                </option>
+                              ))}
+                            </select>
+                          </dd>
                           <dt>Tickets</dt>
                           <dd>
                             {own.length} suivi{own.length > 1 ? 's' : ''}, dont {launchable} lançable{launchable > 1 ? 's' : ''}

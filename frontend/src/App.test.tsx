@@ -388,6 +388,32 @@ describe('connected sources', () => {
     expect(other.textContent).toContain('1 suivi, dont 1 lançable');
   });
 
+  it('switches a connected source agent and adds the built-in profile if missing', async () => {
+    const saved = vi.fn();
+    const api = vi
+      .spyOn(apiModule, 'api')
+      .mockImplementation(async (_path: string, method?: string, body?: unknown) => (method === 'PUT' ? body : settings));
+    const user = userEvent.setup();
+    render(<ConfigurationView state={state} tickets={tickets} onSaved={saved} onRefresh={() => {}} isRefreshing={false} />);
+    const card = await screen.findByRole('listitem', { name: 'source-ci' });
+    const select = within(card).getByLabelText('Agent pour source-ci') as HTMLSelectElement;
+    expect(select.value).toBe('claude');
+    await user.selectOptions(select, 'antigravity');
+    expect(api).toHaveBeenCalledWith(
+      '/settings',
+      'PUT',
+      expect.objectContaining({
+        sources: [
+          expect.objectContaining({ id: 'source-ci', profile: 'antigravity' }),
+          settings.sources[1],
+        ],
+        profiles: [expect.objectContaining({ id: 'antigravity', command: ['agy', 'acp'] })],
+      })
+    );
+    expect(await screen.findByText(/Agent de source-ci changé pour antigravity/)).toBeTruthy();
+    expect(saved).toHaveBeenCalled();
+  });
+
   it('removes a source only after confirmation', async () => {
     const saved = vi.fn();
     const api = vi
@@ -450,5 +476,80 @@ describe('technical inputs', () => {
       expect(input.getAttribute('autocorrect')).toBe('off');
       expect(input.getAttribute('spellcheck')).toBe('false');
     }
+  });
+});
+
+describe('pull request publication', () => {
+  const ghTicket: Ticket = { ...ticket, id: 'gh:x:77:4', status: 'awaiting_review', run_id: 'run1' };
+  const localRun: Run = {
+    ...run,
+    issue_id: 'gh:x:77:4',
+    workspace: { key: 'k', path: '/w/tree', branch: 'dark-factory/ns/k' },
+  };
+
+  it('publishes only after confirmation, then offers to update the pull request', async () => {
+    const pr = {
+      url: 'https://github.com/octo/app/pull/12',
+      number: 12,
+      branch: 'dark-factory/ns/k',
+      base: 'dev',
+      head_sha: 'abc',
+      published_at: '2026-12-15T10:00:00Z',
+    };
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string) => {
+      if (path === '/runs/run1/pull-request' && method === 'POST') return { ...localRun, pull_request: pr };
+      if (path.endsWith('/diff')) return { text: '', truncated: false };
+      return { ...localRun, events: [] };
+    });
+    const user = userEvent.setup();
+    renderPanel({ ticket: ghTicket, runSummary: localRun });
+    await user.click(await screen.findByRole('button', { name: 'Créer la PR' }));
+    expect(api).not.toHaveBeenCalledWith('/runs/run1/pull-request', 'POST');
+    await user.click(screen.getByRole('button', { name: 'Confirmer la publication' }));
+    expect(api).toHaveBeenCalledWith('/runs/run1/pull-request', 'POST');
+    const link = await screen.findByRole('link', { name: /PR #12/ });
+    expect(link.getAttribute('href')).toBe(pr.url);
+    expect(screen.getByRole('button', { name: 'Mettre à jour la PR' })).toBeTruthy();
+  });
+
+  it('shows the refusal reason and is absent for other sources or cleaned worktrees', async () => {
+    let served: Run = localRun;
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string) => {
+      if (method === 'POST') throw new Error('Push refused: the token needs Contents read and write on this repository');
+      if (path.endsWith('/diff')) return { text: '', truncated: false };
+      return { ...served, events: [] };
+    });
+    const user = userEvent.setup();
+    const { unmount } = renderPanel({ ticket: ghTicket, runSummary: localRun });
+    await user.click(await screen.findByRole('button', { name: 'Créer la PR' }));
+    await user.click(screen.getByRole('button', { name: 'Confirmer la publication' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Contents read and write');
+    unmount();
+
+    renderPanel({ ticket: { ...ghTicket, id: 'gl:x:7:4' }, runSummary: localRun });
+    await screen.findByText('DEMO-1');
+    expect(screen.queryByRole('button', { name: 'Créer la PR' })).toBeNull();
+    cleanup();
+    served = { ...localRun, workspace_removed: true };
+    renderPanel({ ticket: ghTicket, runSummary: served });
+    await screen.findByText('DEMO-1');
+    expect(screen.queryByRole('button', { name: 'Créer la PR' })).toBeNull();
+  });
+});
+
+describe('validated status', () => {
+  it('says whether the validated result is published', async () => {
+    const reviewed: Ticket = { ...ticket, id: 'gh:x:77:4', status: 'reviewed', run_id: 'run1' };
+    const pr = { url: 'https://github.com/o/a/pull/8', number: 8, branch: 'b', base: 'dev', head_sha: 'a', published_at: 'x' };
+    let served: Run = { ...run, pull_request: pr };
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) =>
+      path.endsWith('/diff') ? { text: '', truncated: false } : { ...served, events: [] }
+    );
+    const { unmount } = renderPanel({ ticket: reviewed, runSummary: served });
+    expect(await screen.findByText(/Résultat validé — PR #8 ouverte vers/)).toBeTruthy();
+    unmount();
+    served = { ...run };
+    renderPanel({ ticket: reviewed, runSummary: served });
+    expect(await screen.findByText('Résultat validé — branche locale, pas encore publiée')).toBeTruthy();
   });
 });
