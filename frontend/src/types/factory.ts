@@ -116,7 +116,17 @@ export interface FactoryState {
     kind?: string | null;
     remote?: string | null;
     secret?: string | null;
+    /** The tracker accepts tickets created from the interface. */
+    can_create?: boolean;
   }[];
+}
+
+/** Answer of POST /sources/{id}/issues. */
+export interface CreatedTicket {
+  ticket: Ticket;
+  run: Run | null;
+  /** Why the new ticket cannot be launched yet, if so. */
+  warning: string | null;
 }
 
 export interface Settings {

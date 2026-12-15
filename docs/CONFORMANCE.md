@@ -9,7 +9,7 @@
 | Orchestration | Autorité asyncio, claims, tri, concurrence, réconciliation, backoff, continuations en mode tracker |
 | Workspaces / hooks | Worktree et branche par tâche en local, clones Podman optionnels, reprises et hooks Bash avec délais bornés |
 | Agent | ACP v1 remplace intégralement Codex app-server ; fichiers/terminaux délégués au backend sélectionné |
-| Trackers | Azure DevOps/GitLab en lecture seule ; aucun CRUD générique imposé au noyau |
+| Trackers | Azure DevOps, GitLab et GitHub en lecture pour le cycle automatique ; écriture limitée à la création d’un ticket (`create_issue`, capacité optionnelle `can_create`) sur action explicite de l’opérateur ; aucun CRUD générique imposé au noyau |
 | Observabilité | Logs JSON avec rotation, journal d’événements borné, REST, SSE, tokens quand rapportés |
 | Reprise | Accords et revue durables ; tentative interrompue à reprendre explicitement, conteneurs orphelins propres à l’instance nettoyés |
 | Desktop | Front React embarqué dans pywebview ; build PyInstaller GUI + CLI ; WebView2 requis |
@@ -24,7 +24,7 @@
 - Pas de reprise durable garantie de la conversation ACP entre processus, ni de métriques de rate limit standardisées entre harnesses. Les limites de contexte ACP ne sont pas présentées comme des tokens facturés.
 - Les connecteurs ne gèrent pas tous les modèles de boards, transitions, bloqueurs ou éditions des fournisseurs. Leurs périmètres exacts sont décrits dans CONFIGURATION.md.
 - L’interface de configuration V1 propose un sélecteur de mode synchronisé avec l’éditeur JSON, un coffre de secrets, la découverte des boards et le diagnostic. Le provisioning WSL et la construction des images optionnelles passent par les scripts fournis ; il n’y a pas d’assistant d’installation graphique automatique.
-- Aucun backend Windmill, outil tracker MCP, push Git ou création PR/MR n’est livré dans cette V1.
+- Aucun backend Windmill ni outil tracker MCP n’est livré dans cette V1. Les seules écritures vers un fournisseur sont des actions de l’opérateur : création d’un ticket depuis l’interface (GitHub, GitLab, Azure DevOps) et publication d’une PR GitHub. L’orchestrateur et les agents n’écrivent jamais sur le tracker ; ni les états, ni les commentaires, ni les labels d’un ticket existant ne sont modifiés.
 
 ## Ce que les tests prouvent
 

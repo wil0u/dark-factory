@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import html
+import json
 import logging
 from datetime import datetime
 from urllib.parse import quote, urlsplit
@@ -25,7 +27,26 @@ def optional_priority(value):
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def issue_labels(labels, active):
+    """Labels of a new ticket: the user's, plus the first active label if none matches."""
+    result = []
+    for label in labels:
+        if label.strip() and label.strip().lower() not in {x.lower() for x in result}:
+            result.append(label.strip())
+    if active and not normalize(active) & normalize(result):
+        result.append(str(active[0]).strip())
+    return result
+
+
+def markdown_html(text):
+    """Azure DevOps stores descriptions as HTML: keep the Markdown readable, never interpreted."""
+    return html.escape(text or "").replace("\n", "<br>")
+
+
 class HTTPTracker:
+    can_create = True
+    WRITE_DENIED = "The token cannot create tickets on this tracker"
+
     def __init__(self, config: TrackerConfig, secrets: Secrets, transport=None):
         self.config, self.provider = config, config.provider
         endpoint = self.provider.get("url", "")
@@ -83,15 +104,32 @@ class HTTPTracker:
                 "tracker_rate_limited", "Provider rate limit reached", retryable=True, retry_after=delay
             )
         if response.status_code >= 400 or response.is_redirect:
-            raise FactoryError(
+            error = FactoryError(
                 "tracker_auth_error" if response.status_code in {401, 403} else "tracker_http_error",
                 f"Provider returned HTTP {response.status_code}",
                 retryable=response.status_code >= 500,
             )
+            error.status = response.status_code
+            raise error
         try:
             return response.json(), response.headers
         except ValueError as exc:
             raise FactoryError("tracker_payload_error", "Provider returned invalid JSON") from exc
+
+    async def write(self, method, path, **kwargs):
+        """A request that changes the tracker: a refusal names the missing token permission."""
+        try:
+            return await self.request(method, path, **kwargs)
+        except FactoryError as exc:
+            status = getattr(exc, "status", None)
+            # Without write access, providers answer 401/403, or 404 to hide a private project.
+            if status in {401, 403, 404}:
+                raise FactoryError("tracker_write_denied", self.WRITE_DENIED) from exc
+            if status and 400 <= status < 500:
+                raise FactoryError(
+                    "issue_create_error", f"The tracker refused the ticket (HTTP {status})"
+                ) from exc
+            raise
 
     async def close(self):
         await self.client.aclose()
@@ -117,6 +155,8 @@ class HTTPTracker:
 
 
 class GitLabAdapter(HTTPTracker):
+    WRITE_DENIED = "The GitLab token cannot create issues: it needs the api scope and at least Planner access"
+
     def __init__(self, config, secrets, transport=None):
         super().__init__(config, secrets, transport)
         self.require("project", "board_id")
@@ -224,6 +264,44 @@ class GitLabAdapter(HTTPTracker):
             native_ref={"project_id": project, "iid": iid, "board_id": self.provider["board_id"]},
         )
 
+    async def create_issue(self, title, description, labels):
+        """Creates an issue on the board, assigned to the token's user so that it is launchable."""
+        board = await self.scope()
+        wanted = [x["name"] if isinstance(x, dict) else x for x in board.get("labels") or []]
+        payload = {
+            "title": title,
+            "description": description or "",
+            "labels": ",".join(issue_labels([*labels, *wanted], self.provider.get("active_columns", []))),
+            "assignee_ids": [self._user["id"]],
+        }
+        milestone = board.get("milestone") or {}
+        if milestone.get("id", 0) > 0:
+            payload["milestone_id"] = milestone["id"]
+        if board.get("weight") is not None and board.get("weight") != -1:
+            payload["weight"] = board["weight"]
+        created, _ = await self.write("POST", f"{self.root}/issues", json=payload)
+        issue = self.normalize_records([created], strict=True)
+        if not issue:
+            raise FactoryError("issue_out_of_scope", "The issue was created but is outside the board scope")
+        return issue[0]
+
+    async def check_write(self):
+        token, _ = await self.request("GET", "/api/v4/personal_access_tokens/self", missing=(404,))
+        if token is not None and "api" not in (token.get("scopes") or []):
+            return {"ready": False, "message": "The token lacks the api scope: tickets cannot be created"}
+        project, _ = await self.request("GET", self.root)
+        permissions = project.get("permissions") or {}
+        level = max(
+            (permissions.get(key) or {}).get("access_level") or 0
+            for key in ("project_access", "group_access")
+        )
+        if level and level < 15:
+            return {
+                "ready": False,
+                "message": "Guest access: GitLab would drop the labels and assignee of new issues",
+            }
+        return {"ready": True, "message": "Issues can be created"}
+
     async def fetch_issues_by_states(self, states):
         if not states:
             return []
@@ -258,9 +336,10 @@ class GitLabAdapter(HTTPTracker):
 
 
 class GitHubAdapter(HTTPTracker):
-    """Issues of one GitHub repository. Read-only: never edits issues or pushes branches."""
+    """Issues of one GitHub repository. Writes only on an explicit operator action."""
 
     API_VERSION = "2022-11-28"
+    WRITE_DENIED = "The GitHub token cannot create issues: grant Issues read and write on this repository"
 
     def __init__(self, config, secrets, transport=None):
         provider = {"url": "https://api.github.com", **config.provider}
@@ -332,6 +411,43 @@ class GitHubAdapter(HTTPTracker):
             )
         return created
 
+    async def create_issue(self, title, description, labels):
+        """Creates an issue assigned to the token's user, with an active label so that it is launchable."""
+        await self.scope()
+        created, _ = await self.write(
+            "POST",
+            f"{self.root}/issues",
+            json={
+                "title": title,
+                "body": description or "",
+                "labels": issue_labels(labels, self.provider.get("active_labels", [])),
+                "assignees": [self._user["login"]],
+            },
+            missing=(410,),
+        )
+        if created is None:
+            raise FactoryError("issue_create_error", "Issues are disabled on this repository")
+        return self.normalize_records([created], strict=True)[0]
+
+    async def check_write(self):
+        repository = await self.scope()
+        if repository.get("has_issues") is False:
+            return {"ready": False, "message": "Issues are disabled on this repository"}
+        # An issue without a title is refused after the permission check: nothing is created.
+        try:
+            await self.write("POST", f"{self.root}/issues", json={}, missing=(422,))
+        except FactoryError as exc:
+            if exc.code != "tracker_write_denied":
+                raise
+            return {"ready": False, "message": self.WRITE_DENIED}
+        permissions = repository.get("permissions") or {}
+        if permissions and not any(permissions.get(k) for k in ("admin", "maintain", "push")):
+            return {
+                "ready": False,
+                "message": "Read access only: GitHub would drop the labels and assignee of new issues",
+            }
+        return {"ready": True, "message": "Issues can be created"}
+
     def to_issue(self, item):
         if "pull_request" in item:  # The issues API also lists pull requests.
             return None
@@ -398,6 +514,10 @@ def wiql_string(value):
 
 
 class AzureAdapter(HTTPTracker):
+    WRITE_DENIED = (
+        "The Azure DevOps token cannot create work items: it needs Work items read and write (vso.work_write)"
+    )
+
     def __init__(self, config, secrets, transport=None):
         super().__init__(config, secrets, transport)
         self.require("project", "team", "board_id", "backlog_id")
@@ -440,12 +560,75 @@ class AzureAdapter(HTTPTracker):
             )
             self._scope = {
                 "areas": areas["values"],
+                "default_area": areas.get("defaultValue"),
                 "types": [x["name"] for x in backlog["workItemTypes"]],
                 "column": (board.get("fields", {}).get("columnField") or {}).get("referenceName"),
                 "board": board,
             }
         await self.current_user()
         return self._scope
+
+    def new_item(self, title, description="", labels=()):
+        """JSON-Patch of a new work item: type, area and iteration come from the source."""
+        scope = self._scope
+        kind = self.provider.get("work_item_type") or (scope["types"] or [""])[0]
+        area = (
+            self.provider.get("area_path")
+            or scope.get("default_area")
+            or (scope["areas"] or [{}])[0].get("value")
+        )
+        if not kind or not area:
+            raise FactoryError(
+                "tracker_config_error", "Set work_item_type and area_path to create work items"
+            )
+        fields = {"System.Title": title, "System.AreaPath": area}
+        if description:
+            fields["System.Description"] = markdown_html(description)
+        if self.provider.get("iteration_path"):
+            fields["System.IterationPath"] = self.provider["iteration_path"]
+        tags = issue_labels(labels, [])
+        if tags:
+            fields["System.Tags"] = "; ".join(tags)
+        return kind, [
+            {"op": "add", "path": f"/fields/{name}", "value": value} for name, value in fields.items()
+        ]
+
+    def identity(self):
+        """The name Azure DevOps accepts in System.AssignedTo: the account's unique name."""
+        account = (self._user.get("properties") or {}).get("Account") or {}
+        return account.get("$value") or self._user.get("providerDisplayName")
+
+    async def post_item(self, kind, operations, **params):
+        return await self.write(
+            "POST",
+            f"{self.root}/_apis/wit/workitems/${quote(kind, safe='')}",
+            params={"api-version": "7.1", **params},
+            content=json.dumps(operations),
+            headers={"Content-Type": "application/json-patch+json"},
+        )
+
+    async def create_issue(self, title, description, labels):
+        await self.scope()
+        kind, operations = self.new_item(title, description, labels)
+        assignee = self.identity()
+        if assignee:
+            operations.append({"op": "add", "path": "/fields/System.AssignedTo", "value": assignee})
+        created, _ = await self.post_item(kind, operations)
+        issue = self.normalize_records([created], strict=True)
+        if not issue:
+            raise FactoryError("issue_out_of_scope", "The work item was created outside the team's board")
+        return issue[0]
+
+    async def check_write(self):
+        await self.scope()
+        kind, operations = self.new_item("Dark Factory write check")
+        try:
+            await self.post_item(kind, operations, validateOnly="true")  # Validated, never saved.
+        except FactoryError as exc:
+            if exc.code != "tracker_write_denied":
+                raise
+            return {"ready": False, "message": self.WRITE_DENIED}
+        return {"ready": True, "message": f"Work items ({kind}) can be created"}
 
     def in_scope(self, fields):
         area = fields.get("System.AreaPath", "")
@@ -553,6 +736,8 @@ class AzureAdapter(HTTPTracker):
 
 
 class DemoAdapter:
+    can_create = True
+
     def __init__(self):
         self.issues = [
             Issue(
@@ -592,6 +777,22 @@ class DemoAdapter:
     async def boards(self):
         return [{"id": "demo", "name": "Board de démonstration"}]
 
+    async def create_issue(self, title, description, labels):
+        number = len(self.issues) + 1
+        issue = Issue(
+            id=f"demo:{number}",
+            identifier=f"DEMO-{number}",
+            title=title,
+            state="Ready",
+            description=description or None,
+            dispatchable=True,
+            assignee_id="demo-user",
+            labels=issue_labels([*labels, "demo"], []),
+            url=f"https://example.com/tickets/{number}",
+        )
+        self.issues.append(issue)
+        return issue
+
     async def fetch_issues_by_states(self, states):
         return [issue for issue in self.issues if issue.state.lower() in normalize(states)]
 
@@ -600,6 +801,22 @@ class DemoAdapter:
 
     async def close(self):
         pass
+
+
+async def write_checks(adapters: dict) -> list[dict]:
+    """Doctor checks: can each source's token create tickets? Never blocks readiness."""
+    checks = []
+    for source_id, adapter in adapters.items():
+        if not getattr(adapter, "check_write", None):
+            continue
+        try:
+            result = await adapter.check_write()
+        except FactoryError as exc:
+            result = {"ready": False, "message": exc.message}
+        except Exception as exc:
+            result = {"ready": False, "message": f"Check failed ({type(exc).__name__})"}
+        checks.append({"name": f"{source_id} · ticket creation", "optional": True, **result})
+    return checks
 
 
 def build_tracker(config: TrackerConfig, secrets: Secrets, *, demo=False, transport=None):

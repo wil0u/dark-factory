@@ -61,7 +61,7 @@ Authentification, au choix :
 - **Connexion Claude Code existante** : en mode local, l’agent reçoit votre répertoire utilisateur ; si `claude` est déjà connecté sur le poste, aucun secret n’est à déclarer (`secret_env` vide).
 - **Clé API** : enregistrer la clé dans Configuration sous le nom `anthropic`, puis ajouter `"secret_env": {"ANTHROPIC_API_KEY": "keyring:anthropic"}` au profil. Une référence déclarée mais non renseignée bloque le lancement.
 
-**5. Créer un token pour la source.** Un token par source, limité à son dépôt ou projet. Pour GitHub, token *fine-grained* ([créer](https://github.com/settings/personal-access-tokens/new)), **Repository access : Only select repositories** avec ce seul dépôt, et les permissions du tableau [Publier une pull request](#publier-une-pull-request) ; **Issues : Read-only** suffit si vous ne publiez pas de PR depuis l’application. Pour GitLab : `read_api` et `read_user`. Pour Azure DevOps : lecture des work items (`vso.work`).
+**5. Créer un token pour la source.** Un token par source, limité à son dépôt ou projet. Pour GitHub, token *fine-grained* ([créer](https://github.com/settings/personal-access-tokens/new)), **Repository access : Only select repositories** avec ce seul dépôt, et les permissions du tableau [Publier une pull request](#publier-une-pull-request) ; **Issues : Read-only** suffit si vous ne publiez pas de PR ni ne créez de tickets depuis l’application (**Issues : Read and write** pour **Nouveau ticket**). Pour GitLab : `read_api` et `read_user`, ou `api` pour créer des tickets. Pour Azure DevOps : lecture des work items (`vso.work`), ou lecture et écriture (`vso.work_write`) pour créer des tickets.
 
 **6. Lancer l’application et ajouter la source.**
 
@@ -96,6 +96,12 @@ Les labels lançables se choisissent dans le formulaire **Ajouter une source**. 
 
 `tracker.required_labels` reste disponible pour exiger plusieurs labels à la fois.
 
+### Créer un ticket depuis l’interface
+
+**Nouveau ticket**, en haut de Mes tickets, crée une issue (GitHub, GitLab) ou un work item (Azure DevOps) sur la source choisie : titre, description en Markdown (la consigne de l’agent) et labels. Le ticket est assigné à vous ; le label lançable de la source est ajouté s’il manque. Il apparaît aussitôt dans la liste, à examiner. **Lancer directement** vaut accord : l’agent démarre dès la création.
+
+Le token doit avoir les droits en écriture (voir l’étape 5). **Lancer le diagnostic**, dans Configuration, vérifie pour chaque source que la création est possible, sans rien créer. Si le fournisseur ignore l’assignation ou les labels (droits insuffisants), le ticket est créé mais l’interface indique pourquoi il n’est pas lançable.
+
 ### Branche de base
 
 Chaque tâche part du dernier commit de la branche de base **locale** au moment de l’acceptation :
@@ -128,7 +134,7 @@ Pour séparer lecture et publication, `provider.publish_token_ref` désigne un s
 
 ### Tokens et persistance
 
-Un token par source, limité à son dépôt ou projet et en lecture seule : révoquer l’accès d’une source n’affecte pas les autres. Le formulaire propose un nom de secret d’après la source (`github-<source>`) et indique s’il est déjà enregistré.
+Un token par source, limité à son dépôt ou projet, en lecture seule sauf pour les actions **Nouveau ticket** et **Créer la PR** : révoquer l’accès d’une source n’affecte pas les autres. Le formulaire propose un nom de secret d’après la source (`github-<source>`) et indique s’il est déjà enregistré.
 
 Rien n’est perdu au redémarrage :
 

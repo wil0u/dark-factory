@@ -9,6 +9,7 @@ import type { DetailTab, Run, Ticket } from './types/factory';
 import { activityEntries, parseUnifiedDiff } from './utils/formatters';
 import { githubRepository, sourceId } from './components/AddSourceForm';
 import { ConfigurationView } from './views/ConfigurationView';
+import { CreateTicketForm, creatableSources } from './components/CreateTicketForm';
 
 afterEach(() => {
   cleanup();
@@ -641,5 +642,47 @@ describe('model choice', () => {
     renderPanel();
     await waitFor(() => expect(api).toHaveBeenCalled());
     expect(screen.queryByLabelText('Modèle')).toBeNull();
+describe('new ticket', () => {
+  const sources = [
+    { id: 'app', user: { id: '9' }, error: null, kind: 'github', remote: 'octo/app', secret: null, can_create: true },
+  ];
+
+  it('creates the ticket only on submit, with the source, Markdown and labels', async () => {
+    const created = { ticket: { ...ticket, id: 'gh:x:77:12' }, run: null, warning: null };
+    const call = vi.spyOn(apiModule, 'api').mockResolvedValue(created);
+    const onCreated = vi.fn();
+    render(<CreateTicketForm sources={sources} onCreated={onCreated} onClose={() => {}} />);
+    const submit = screen.getByRole('button', { name: 'Créer le ticket' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    await userEvent.type(screen.getByLabelText('Titre'), 'Nouvelle tâche');
+    await userEvent.type(screen.getByLabelText('Description'), '# Détail');
+    await userEvent.type(screen.getByLabelText('Labels'), 'bug, ui');
+    expect(call).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByLabelText(/Lancer directement/));
+    await userEvent.click(screen.getByRole('button', { name: 'Créer et lancer' }));
+    expect(call).toHaveBeenCalledWith('/sources/app/issues', 'POST', {
+      title: 'Nouvelle tâche',
+      description: '# Détail',
+      labels: ['bug', 'ui'],
+      launch: true,
+    });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created));
+  });
+
+  it('keeps the form open on a refusal and lists only sources that can create', async () => {
+    vi.spyOn(apiModule, 'api').mockRejectedValue(new Error('The GitHub token cannot create issues'));
+    render(<CreateTicketForm sources={sources} onCreated={vi.fn()} onClose={() => {}} />);
+    await userEvent.type(screen.getByLabelText('Titre'), 'Tâche');
+    await userEvent.click(screen.getByRole('button', { name: 'Créer le ticket' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('cannot create issues');
+    expect(
+      creatableSources({
+        demo: false,
+        execution_mode: 'local',
+        counts: { running: 0, retrying: 0 },
+        last_error: null,
+        sources: [...sources, { ...sources[0], id: 'broken', error: { message: 'x' } }, { ...sources[0], id: 'ro', can_create: false }],
+      }).map((s) => s.id)
+    ).toEqual(['app']);
   });
 });
