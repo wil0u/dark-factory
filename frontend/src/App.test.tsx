@@ -642,6 +642,9 @@ describe('model choice', () => {
     renderPanel();
     await waitFor(() => expect(api).toHaveBeenCalled());
     expect(screen.queryByLabelText('Modèle')).toBeNull();
+  });
+});
+
 describe('new ticket', () => {
   const sources = [
     { id: 'app', user: { id: '9' }, error: null, kind: 'github', remote: 'octo/app', secret: null, can_create: true },
