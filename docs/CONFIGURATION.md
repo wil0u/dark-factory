@@ -27,9 +27,9 @@ Deux façons de transmettre le modèle à l’agent :
 
 La liste proposée réunit `models` et les modèles annoncés par l’agent. Ces derniers sont découverts en ouvrant une session sans prompt (modes local et démo), puis mis en cache jusqu’à ce que la commande du profil change ; chaque exécution met aussi le cache à jour, ce qui est la seule découverte possible en mode Podman. Le bouton ⟳ du sélecteur redemande la liste.
 
-Un modèle impossible à transmettre est refusé avant le lancement avec `model_unsupported` : pas de `model_arg` et un agent qui n’annonce pas d’option `model`, ou un modèle absent de la liste annoncée. Tant que l’agent n’a jamais été découvert, la vérification a lieu au démarrage de la session et l’exécution échoue avec la même erreur. Les noms de modèles n’acceptent que lettres, chiffres et `. _ : / @ + -` (`invalid_model`).
+Un modèle impossible à transmettre est refusé avant le lancement avec `model_unsupported` : pas de `model_arg` et un agent qui n’annonce pas d’option `model`, ou un modèle absent de la liste annoncée. Si l’agent n’a pas encore été découvert, le lancement le découvre d’abord (modes local et démo). En mode Podman, faute de découverte possible, la vérification a lieu au démarrage de la session et l’exécution échoue avec la même erreur. Les noms de modèles n’acceptent que lettres, chiffres et `. _ : / @ + -` (`invalid_model`).
 
-Le modèle fait partie de l’accord : il est enregistré dans l’exécution (`model`) et figure dans son journal (`model_selected`). Changer de modèle demande un nouveau lancement, une reprise ou une correction ; une exécution en file garde le sien.
+Le modèle fait partie de l’accord : il est enregistré dans l’exécution (`model`), entre dans l’empreinte du profil vérifiée avant le lancement, et figure dans le journal (`model_selected`). Changer de modèle demande un nouveau lancement, une reprise ou une correction ; une exécution en file garde le sien.
 
 Les settings sont locaux à SQLite, les politiques et prompts sont versionnés dans `WORKFLOW.md`. Un workflow invalide expose une erreur et bloque le dispatch concerné sans arrêter les autres sources. Le rechargement est vérifié à chaque tick (0,5 s) et avant acceptation. Les changements de connexions via l’interface exigent l’arrêt des runs actifs.
 

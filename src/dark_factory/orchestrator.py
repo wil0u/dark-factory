@@ -178,6 +178,20 @@ class Orchestrator:
             error = safe_error(exc)
         return self.models_view(profile, cached, error)
 
+    async def discover_before_launch(self, issue_id, model):
+        """Learn the agent's models before a launch that sets one, so a refusal comes before it starts.
+
+        Runs outside the orchestration lock: starting the agent can take a few seconds.
+        """
+        item = self.store.get("issues", issue_id)
+        source = next((s for s in self.settings.sources if item and s.id == item.get("source_id")), None)
+        profile = next((p for p in self.settings.profiles if source and p.id == source.profile), None)
+        if not profile or profile.model_arg or self.announced_models(profile) is not None:
+            return
+        previous = self.store.get("runs", item.get("run_id") or "")
+        if model or profile.default_model or (previous or {}).get("model"):
+            await self.discover(profile.id)
+
     def check_model(self, profile, model):
         """Refuse before launch a model the agent cannot be given."""
         try:
@@ -433,10 +447,12 @@ class Orchestrator:
             and run["issue_fingerprint"] == issue.fingerprint()
             and run["workflow_hash"] == entry["workflow"].hash
             and run["routing_hash"] == digest(entry["source"].model_dump())
-            and run["profile_hash"] == digest(self.profile(entry["source"]).model_dump())
+            and run["profile_hash"] == approval_profile_hash(self.profile(entry["source"]), run.get("model"))
         )
 
     async def decide(self, issue_id: str, action: str, message="", model=None):
+        if action in {"approve", "resume", "correct"}:
+            await self.discover_before_launch(issue_id, model)
         async with self.lock:
             item = self.store.get("issues", issue_id)
             if not item:
@@ -511,8 +527,8 @@ class Orchestrator:
                 "issue_fingerprint": issue.fingerprint(),
                 "workflow_hash": workflow.hash,
                 "routing_hash": digest(source.model_dump()),
-                "profile_hash": digest(profile.model_dump()),
-                # Part of the approval: another model is another run.
+                # The model is part of the approval: another model is another run.
+                "profile_hash": approval_profile_hash(profile, model),
                 "model": model,
                 "base_sha": sha,
                 "workspace_key": key,
@@ -889,6 +905,11 @@ class Orchestrator:
                 for key, error in self.source_errors.items()
             ],
         }
+
+
+def approval_profile_hash(profile, model):
+    # Runs without a model keep the hash they were approved with.
+    return digest(profile.model_dump()) if not model else digest([profile.model_dump(), model])
 
 
 def source_summary(workflow):

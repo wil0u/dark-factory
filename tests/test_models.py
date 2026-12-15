@@ -222,3 +222,35 @@ def test_demo_run_uses_the_chosen_model_over_acp(tmp_path):
         assert client.get("/api/v1/profiles/nope/models").status_code == 404
         assert client.get("/api/v1/sources/demo/models").json()["profile_id"] == "dcode"
         assert client.get("/api/v1/sources/nope/models").status_code == 404
+
+
+async def test_launch_discovers_the_agent_first_to_refuse_before_starting(tmp_path):
+    store, engine = await setup(tmp_path)
+    try:
+        assert store.agent_models("dcode") is None
+        with pytest.raises(FactoryError) as error:
+            await engine.decide("demo:1", "approve", model="gpt-x")
+        assert error.value.code == "model_unsupported"
+        assert store.agent_models("dcode")["acp"] is True
+        assert store.find("runs", "issue_id", ["demo:1"]) == []
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def test_model_is_part_of_the_approval(tmp_path):
+    from dark_factory.domain import digest
+    from dark_factory.orchestrator import approval_profile_hash
+
+    store, engine = await setup(tmp_path)
+    try:
+        profile = engine.settings.profiles[0]
+        assert approval_profile_hash(profile, None) == digest(profile.model_dump())
+        assert approval_profile_hash(profile, "a") != approval_profile_hash(profile, "b")
+        run = await engine.decide("demo:1", "approve", model="demo-rapide")
+        issue = engine.sources["demo"]["adapter"].issues[0]
+        assert engine.approval_matches(run, issue)
+        assert not engine.approval_matches({**run, "model": "demo-standard"}, issue)
+    finally:
+        await engine.close()
+        store.close()
