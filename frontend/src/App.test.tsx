@@ -415,6 +415,34 @@ describe('connected sources', () => {
     expect(saved).toHaveBeenCalled();
   });
 
+  it('sets the default model of a source agent', async () => {
+    const saved = vi.fn();
+    const withProfile = { ...settings, profiles: [{ id: 'claude', command: ['claude-agent-acp'] }] };
+    const models = {
+      profile_id: 'claude',
+      default_model: null,
+      models: [{ id: 'opus', name: 'Opus', declared: false, announced: true }],
+      selection: 'acp',
+      agent_default: 'sonnet',
+      discovered_at: null,
+      error: null,
+    };
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string, body?: unknown) =>
+      path.includes('/models') ? models : method === 'PUT' ? body : withProfile
+    );
+    render(<ConfigurationView state={state} tickets={tickets} onSaved={saved} onRefresh={() => {}} isRefreshing={false} />);
+    const card = await screen.findByRole('listitem', { name: 'source-ci' });
+    const select = (await within(card).findByLabelText('Modèle par défaut')) as HTMLSelectElement;
+    expect(select.options[0].textContent).toBe('Celui de l’agent (sonnet)');
+    await userEvent.selectOptions(select, 'opus');
+    expect(api).toHaveBeenCalledWith(
+      '/settings',
+      'PUT',
+      expect.objectContaining({ profiles: [expect.objectContaining({ id: 'claude', default_model: 'opus' })] })
+    );
+    expect(saved).toHaveBeenCalled();
+  });
+
   it('removes a source only after confirmation', async () => {
     const saved = vi.fn();
     const api = vi
@@ -555,6 +583,65 @@ describe('validated status', () => {
   });
 });
 
+describe('model choice', () => {
+  const models = {
+    profile_id: 'dcode',
+    default_model: null,
+    models: [
+      { id: 'demo-standard', name: 'Démo standard', declared: false, announced: true },
+      { id: 'demo-rapide', name: 'Démo rapide', declared: false, announced: true },
+    ],
+    selection: 'acp',
+    agent_default: 'demo-standard',
+    discovered_at: null,
+    error: null,
+  };
+
+  function serveModels(value: unknown = models, extra: (path: string) => unknown = () => ({})) {
+    return vi
+      .spyOn(apiModule, 'api')
+      .mockImplementation(async (path: string) => (path.includes('/models') ? value : extra(path)));
+  }
+
+  it('launches with the chosen model, or lets the backend pick the default', async () => {
+    const api = serveModels();
+    const { onDecision } = renderPanel();
+    const select = (await screen.findByLabelText('Modèle')) as HTMLSelectElement;
+    expect(api).toHaveBeenCalledWith('/sources/demo/models');
+    expect(select.options[0].textContent).toBe('Par défaut de l’agent (demo-standard)');
+    await userEvent.click(screen.getByRole('button', { name: /Accepter et lancer/ }));
+    expect(onDecision).toHaveBeenLastCalledWith(ticket, 'approve', undefined);
+    await userEvent.selectOptions(select, 'demo-rapide');
+    await userEvent.click(screen.getByRole('button', { name: /Accepter et lancer/ }));
+    expect(onDecision).toHaveBeenLastCalledWith(ticket, 'approve', undefined, 'demo-rapide');
+  });
+
+  it('asks the agent again for its models on refresh', async () => {
+    const api = serveModels();
+    renderPanel();
+    await screen.findByLabelText('Modèle');
+    await userEvent.click(screen.getByRole('button', { name: 'Actualiser la liste des modèles' }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/sources/demo/models?refresh=true'));
+  });
+
+  it('offers the previous model by default for a correction', async () => {
+    const previous = { ...run, model: 'demo-rapide' };
+    serveModels(models, (path) => (path.endsWith('/diff') ? { text: '', truncated: false } : { ...previous, events: [] }));
+    const reviewing = { ...ticket, status: 'awaiting_review', run_id: 'run1' };
+    const { onDecision } = renderPanel({ ticket: reviewing, runSummary: previous });
+    const select = (await screen.findByLabelText('Modèle')) as HTMLSelectElement;
+    expect(select.options[0].textContent).toBe('Comme l’exécution précédente (demo-rapide)');
+    await userEvent.type(screen.getByLabelText('Correction souhaitée'), 'Plus court');
+    await userEvent.selectOptions(select, 'demo-standard');
+    await userEvent.click(screen.getByRole('button', { name: /Demander une correction/ }));
+    expect(onDecision).toHaveBeenCalledWith(reviewing, 'correct', 'Plus court', 'demo-standard');
+  });
+
+  it('hides the selector when the agent cannot change models', async () => {
+    const api = serveModels({ ...models, selection: 'none', models: [] });
+    renderPanel();
+    await waitFor(() => expect(api).toHaveBeenCalled());
+    expect(screen.queryByLabelText('Modèle')).toBeNull();
 describe('new ticket', () => {
   const sources = [
     { id: 'app', user: { id: '9' }, error: null, kind: 'github', remote: 'octo/app', secret: null, can_create: true },

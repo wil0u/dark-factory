@@ -123,11 +123,11 @@ export default function App() {
   }, [load, showToast]);
 
   const handleDecision = useCallback(
-    async (ticket: Ticket, action: Decision, message = '') => {
+    async (ticket: Ticket, action: Decision, message = '', model?: string) => {
       setBusy(true);
       setError('');
       try {
-        await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', { action, message });
+        await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', { action, message, model });
         await load();
         if (['approve', 'resume', 'correct'].includes(action)) setSelectedRunId(ticket.id);
         showToast(`${ticket.issue.identifier} : ${DECISION_DONE[action]}`);

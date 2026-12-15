@@ -26,6 +26,8 @@ SECRET_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
 class Decision(BaseModel):
     action: str
     message: str = Field(default="", max_length=20000)
+    # Empty: the profile's default model, or the previous run's for a resume or a correction.
+    model: str | None = Field(default=None, max_length=200)
 
 
 class IssueInput(BaseModel):
@@ -163,7 +165,22 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
 
     @app.post("/api/v1/issues/{issue_id}/decision")
     async def decide(issue_id: str, decision: Decision):
-        return await app.state.orchestrator.decide(issue_id, decision.action, decision.message)
+        return await app.state.orchestrator.decide(
+            issue_id, decision.action, decision.message, decision.model
+        )
+
+    @app.get("/api/v1/profiles/{profile_id}/models")
+    async def models(profile_id: str, refresh: bool = False):
+        return await app.state.orchestrator.discover(profile_id, refresh)
+
+    @app.get("/api/v1/sources/{source_id}/models")
+    async def source_models(source_id: str, refresh: bool = False):
+        """The models of the agent a source launches, for the launch and correction forms."""
+        orchestrator = app.state.orchestrator
+        source = next((s for s in orchestrator.settings.sources if s.id == source_id), None)
+        if not source:
+            raise FactoryError("source_not_found", "Unknown source")
+        return await orchestrator.discover(source.profile, refresh)
 
     @app.get("/api/v1/runs")
     async def runs():

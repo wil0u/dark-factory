@@ -16,7 +16,7 @@ interface TicketsViewProps {
   onRefresh: () => void;
   isRefreshing: boolean;
   busy: boolean;
-  onDecision: (ticket: Ticket, action: Decision, message?: string) => Promise<boolean>;
+  onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string) => Promise<boolean>;
   onGoToConfiguration: () => void;
   onNewTicket: () => void;
 }
