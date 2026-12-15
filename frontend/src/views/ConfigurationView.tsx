@@ -23,7 +23,7 @@ type Verification =
 interface DoctorResult {
   ready: boolean;
   execution_mode?: string;
-  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean }[];
+  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean; message?: string }[];
   error?: { message: string };
   [key: string]: unknown;
 }
@@ -681,8 +681,11 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
                       }`}
                     >
                       {item.ready ? '✓' : item.optional ? '–' : '✕'} {item.name}
-                      {item.optional && !item.ready && ' (profil non utilisé par une source)'}
+                      {item.optional && !item.ready && !item.message && ' (profil non utilisé par une source)'}
                     </span>
+                    {item.message && (
+                      <span className="font-body text-body-sm text-light-on-surface-variant break-words">{item.message}</span>
+                    )}
                     {item.command && (
                       <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{item.command.join(' ')}</span>
                     )}

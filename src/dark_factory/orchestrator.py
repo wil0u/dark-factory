@@ -16,7 +16,7 @@ from .domain import FactoryError, Issue, Settings, Workspace, digest, now, works
 from .execution import build_backend, source_sha
 from .secrets import Secrets
 from .store import Store
-from .trackers import build_tracker
+from .trackers import build_tracker, write_checks
 
 log = logging.getLogger(__name__)
 
@@ -421,6 +421,51 @@ class Orchestrator:
         self.wake.set()
         return run
 
+    async def create_issue(self, source_id: str, title: str, description="", labels=(), launch=False):
+        """Creates a ticket on the source's tracker, observes it at once, and optionally launches it."""
+        entry = self.sources.get(source_id)
+        if not entry:
+            raise FactoryError("source_not_found", "Source configuration is not available")
+        adapter = entry["adapter"]
+        if not getattr(adapter, "can_create", False):
+            raise FactoryError("create_unsupported", "This source cannot create tickets")
+        async with self.lock:
+            entry["user"] = await adapter.current_user()
+            issue = await adapter.create_issue(title, description, list(labels))
+            await self.observe(issue, source_id)
+            item = self.store.get("issues", issue.id)
+        await self.emit({"event": "issue_created", "issue_id": issue.id, "source_id": source_id})
+        warning = None if item["eligible"] else self.ineligibility(issue, entry)
+        run = None
+        if launch and item["eligible"]:
+            try:
+                run = await self.decide(issue.id, "approve")
+            except FactoryError as exc:  # The ticket exists: report why it did not start.
+                warning = exc.message
+        entry["next_poll"] = 0  # The rest of the board is refreshed right away too.
+        self.wake.set()
+        return {"ticket": self.store.get("issues", issue.id), "run": run, "warning": warning}
+
+    @staticmethod
+    def ineligibility(issue: Issue, entry) -> str:
+        """Why a freshly created ticket cannot be launched yet."""
+        tracker = entry["workflow"].config.tracker
+        if issue.assignee_id != (entry.get("user") or {}).get("id"):
+            return "The ticket is not assigned to you: the token cannot assign it"
+        if not issue.dispatchable:
+            return "The ticket is not in an active label or column of the source"
+        if issue.state.strip().lower() not in {s.strip().lower() for s in tracker.active_states}:
+            return f"The ticket state {issue.state!r} is not an active state of the source"
+        return "The ticket does not meet the source's launch conditions"
+
+    async def doctor(self):
+        """Runtime checks, plus whether each source's token can create tickets."""
+        result = await self.backend.doctor()
+        checks = await write_checks({key: entry["adapter"] for key, entry in self.sources.items()})
+        if checks and isinstance(result.get("checks"), list):
+            result = {**result, "checks": [*result["checks"], *checks]}
+        return result
+
     async def cancel_issue(self, item, reason):
         run_id = item.get("run_id")
         if not run_id:
@@ -745,6 +790,7 @@ class Orchestrator:
                     "id": key,
                     "user": entry["user"],
                     "error": entry["error"] or entry["workflow"].error,
+                    "can_create": bool(getattr(entry["adapter"], "can_create", False)),
                     **source_summary(entry["workflow"]),
                 }
                 for key, entry in self.sources.items()

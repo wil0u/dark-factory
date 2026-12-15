@@ -20,12 +20,14 @@ export function PageHeader({
   subtitle,
   onRefresh,
   isRefreshing,
+  actions,
 }: {
   eyebrow: string;
   title: string;
   subtitle: string;
   onRefresh: () => void;
   isRefreshing: boolean;
+  actions?: React.ReactNode;
 }) {
   return (
     <header className="flex flex-wrap items-start justify-between gap-gutter-xl">
@@ -34,7 +36,10 @@ export function PageHeader({
         <h1 className="font-headline text-headline-lg text-light-on-surface text-balance">{title}</h1>
         <p className="font-body text-body-md text-light-on-surface-variant text-pretty">{subtitle}</p>
       </div>
-      <RefreshButton onRefresh={onRefresh} isRefreshing={isRefreshing} />
+      <div className="flex flex-wrap items-center gap-gutter-sm">
+        {actions}
+        <RefreshButton onRefresh={onRefresh} isRefreshing={isRefreshing} />
+      </div>
     </header>
   );
 }

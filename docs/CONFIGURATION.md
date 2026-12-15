@@ -45,15 +45,17 @@ validation:
 
 `after_create` et `before_run` bloquent la tentative en cas d’échec ; les autres hooks signalent leur échec sans masquer le résultat principal. Une validation en échec reste visible pour la revue, sans prétendre que le ticket est réussi. Les hooks s’exécutent avec Bash dans le worktree local ou le conteneur, sans injection des tokens du tracker. Le mode local Windows utilise Git Bash, jamais le lanceur Bash de WSL. Les validations utilisent des tableaux d’arguments et le répertoire réel de la tâche.
 
-`handoff: tracker_state` poursuit la conversation jusqu’à perte d’éligibilité ou à la limite de tours, puis programme une continuation courte si nécessaire. Avec les adaptateurs V1 en lecture seule, l’opérateur ou un outil externe doit changer l’état du ticket. Le mode desktop `local_review` est recommandé.
+`handoff: tracker_state` poursuit la conversation jusqu’à perte d’éligibilité ou à la limite de tours, puis programme une continuation courte si nécessaire. Les adaptateurs ne changent jamais l’état d’un ticket : l’opérateur ou un outil externe doit le faire. Le mode desktop `local_review` est recommandé.
 
 ## Azure DevOps
 
-`kind: azure_devops`. Clés requises de `provider` : `url` (URL d’organisation), `project`, `team`, `board_id`, `backlog_id`, `token_ref`. Option : `active_columns` (noms natifs de colonnes ; liste vide = toutes).
+`kind: azure_devops`. Clés requises de `provider` : `url` (URL d’organisation), `project`, `team`, `board_id`, `backlog_id`, `token_ref`. Option : `active_columns` (noms natifs de colonnes ; liste vide = toutes). Pour les tickets créés depuis l’interface : `work_item_type` (défaut : premier type du backlog), `area_path` (défaut : zone par défaut de l’équipe), `iteration_path` (défaut : celle choisie par Azure DevOps).
 
-Token personnel de l’utilisateur, permission de lecture des work items/boards (`vso.work`). L’identité provient de `connectionData.authorizedUser`. Le périmètre combine les area paths d’équipe, les types du backlog et les colonnes du board. Les états sont ceux des work items, distincts des colonnes. Ils doivent être configurés pour le process utilisé.
+Token personnel de l’utilisateur, permission de lecture des work items/boards (`vso.work`) ; **lecture et écriture** (`vso.work_write`) pour créer des tickets. L’identité provient de `connectionData.authorizedUser`. Le périmètre combine les area paths d’équipe, les types du backlog et les colonnes du board. Les états sont ceux des work items, distincts des colonnes. Ils doivent être configurés pour le process utilisé.
 
 Lecture WIQL paginée par identifiant croissant, puis batches de 200 maximum. `id=ado:<hash-instance>:<work-item-id>`, identifiant humain qualifié et `native_ref` avec projet, work item et colonne. Les tags sont séparés par `;`, normalisés en minuscules ; la priorité native est conservée. Le lancement exige l’assignation à l’identité authentifiée et les colonnes configurées. Les relations de blocage complexes ne sont pas reconstruites : utiliser des labels/états d’éligibilité explicites.
+
+Création : `POST {projet}/_apis/wit/workitems/${type}` en JSON-Patch, avec titre, zone, itération, tags et `System.AssignedTo` (nom unique du compte du token). La description Markdown est échappée en HTML, retours à la ligne compris ; elle n’est pas interprétée. Le work item démarre dans l’état initial du process : si celui-ci ne figure pas dans `active_states`, il faut le déplacer sur le board avant de le lancer. Le diagnostic valide une création avec `validateOnly=true`, sans rien enregistrer.
 
 - [REST WIQL 7.1](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/wiql/query-by-wiql?view=azure-devops-rest-7.1)
 - [Lecture par lots](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/get-work-items-batch?view=azure-devops-rest-7.1)
@@ -63,9 +65,11 @@ Lecture WIQL paginée par identifiant croissant, puis batches de 200 maximum. `i
 
 `kind: gitlab`. Clés requises : `url`, `project` (path `groupe/projet` ou ID), `board_id`, `token_ref`. Option : `active_columns` (labels des colonnes ; liste vide = toutes).
 
-Token personnel avec accès de lecture API/profil (`read_api`/`read_user` selon l’instance). L’identité vient de `/api/v4/user`. États acceptés : `opened`, `closed`. Les labels des colonnes ne sont pas des états. Le scope du board conserve labels, milestone, assignee et poids ; les boards à filtre d’itération ou colonnes de statut ne sont pas pris en charge en V1 et sont refusés explicitement. Les boards de groupe ne sont pas pris en charge.
+Token personnel avec accès de lecture API/profil (`read_api`/`read_user` selon l’instance) ; scope `api` et au moins le rôle Planner sur le projet pour créer des tickets (sinon GitLab ignore labels et assignation). L’identité vient de `/api/v4/user`. États acceptés : `opened`, `closed`. Les labels des colonnes ne sont pas des états. Le scope du board conserve labels, milestone, assignee et poids ; les boards à filtre d’itération ou colonnes de statut ne sont pas pris en charge en V1 et sont refusés explicitement. Les boards de groupe ne sont pas pris en charge.
 
 Pagination REST de 100 par page, échec atomique si une page échoue. `id=gl:<hash-instance>:<project-id>:<iid>` ; `native_ref` conserve projet/IID/board. Les assignations multiples sont acceptées si l’utilisateur courant en fait partie. La priorité est inconnue (`null`) ; les labels sont normalisés. Le flag de blocage fourni par l’API est respecté quand il existe.
+
+Création : `POST /projects/:id/issues`, assignée à l’utilisateur du token, avec les labels saisis, ceux du filtre du board, le premier label de `active_columns` si aucun n’y figure, ainsi que la milestone et le poids du board : le ticket entre dans le périmètre du board et devient lançable. Le diagnostic lit les scopes du token (`/personal_access_tokens/self`) et le niveau d’accès au projet.
 
 - [Boards API](https://docs.gitlab.com/api/boards/)
 - [Issues API](https://docs.gitlab.com/api/issues/)
@@ -77,9 +81,11 @@ Pagination REST de 100 par page, échec atomique si une page échoue. `id=gl:<ha
 
 Source : les issues d’un dépôt, sans board GitHub Projects en V1. Les pull requests renvoyées par l’API issues sont ignorées. États acceptés : `open`, `closed`.
 
-Token *fine-grained* limité au dépôt, permission **Issues : lecture** (les métadonnées sont incluses) ; pour publier les PR depuis l’application, **Contents** et **Pull requests** en lecture et écriture. Un token *classic* doit avoir `repo` pour un dépôt privé. L’écriture ne sert qu’à l’action **Créer la PR** de l’opérateur. L’identité provient de `/user`.
+Token *fine-grained* limité au dépôt, permission **Issues : lecture**, ou **lecture et écriture** pour créer des tickets depuis l’interface (les métadonnées sont incluses) ; pour publier les PR depuis l’application, **Contents** et **Pull requests** en lecture et écriture. Un token *classic* doit avoir `repo` pour un dépôt privé. L’écriture ne sert qu’aux actions **Nouveau ticket** et **Créer la PR** de l’opérateur. Le compte doit avoir au moins le rôle Write : sinon GitHub ignore en silence les labels et l’assignation d’une nouvelle issue, qui ne serait pas lançable. L’identité provient de `/user`.
 
 Pagination de 100 par page via l’en-tête `Link`, limitée à l’hôte configuré ; échec atomique si une page échoue. `id=gh:<hash-instance>:<repository-id>:<numéro>` ; `native_ref` conserve dépôt, identifiant du dépôt et numéro. Le lancement exige que l’utilisateur authentifié fasse partie des assignés. La relecture par ID interroge chaque issue : une issue supprimée ou transférée (404, 410, 301) est traitée comme disparue. Un `403` avec `x-ratelimit-remaining: 0` est un dépassement de quota, réessayé après `x-ratelimit-reset`.
+
+Création : `POST /repos/{o}/{r}/issues`, assignée à l’utilisateur du token ; le premier label de `active_labels` est ajouté si aucun label saisi n’en fait partie, pour que le ticket soit lançable. Le diagnostic envoie une création sans titre, que GitHub refuse après le contrôle des droits : un `422` prouve l’accès en écriture sans rien créer.
 
 - [Issues API](https://docs.github.com/en/rest/issues/issues)
 - [Pagination](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api)
@@ -105,6 +111,8 @@ Toutes les routes `/api/v1` nécessitent le cookie de session ou `Authorization:
 - `POST /runs/{id}/pull-request` : publie le dernier run d’un ticket GitHub en attente de revue ou validé, en mode local : commit des changements restants, push de la branche de tâche avec le secret de publication (en-tête HTTP passé par l’environnement, aides d’identification de l’utilisateur désactivées, hooks désactivés), puis création ou reprise de la PR. Renvoie le run avec `pull_request` (`url`, `number`, `branch`, `base`, `head_sha`, `published_at`).
 - `GET /secrets` : noms des secrets enregistrés par l’application ou référencés par une source, présence dans le coffre et sources qui les utilisent ; `GET /secrets/{nom}` : présence d’un nom. Aucune valeur n’est renvoyée.
 - `POST /sources/check` et `POST /sources` : ajout guidé d’une source (`id`, `kind`, `repository` local, `base_ref`, `agent`, `token_name`, `token?`, `provider`, `active_states`, `terminal_states`, `active_filter`). La vérification utilise le token saisi sans l’enregistrer. La création vérifie le dépôt local et la branche de base, enregistre le token, écrit `<data-dir>/workflows/<id>.md`, ajoute le profil d’agent s’il manque, puis enregistre la source. Les états sont déduits pour GitHub et GitLab, à fournir pour Azure DevOps.
+- `POST /sources/{id}/issues` : crée un ticket sur le tracker de la source (`title`, `description` Markdown, `labels`, `launch`), assigné à l’utilisateur du token, puis l’observe aussitôt et relance l’actualisation de la source. Avec `launch: true` et un ticket éligible, il est accepté et lancé comme avec `approve`. Réponse : `{ticket, run, warning}` ; `warning` explique pourquoi un ticket créé n’est pas encore lançable (assignation ignorée, label ou colonne inactifs, état). `GET /state` indique pour chaque source `can_create`. Refus du fournisseur : `tracker_write_denied` (droits du token) ou `issue_create_error`.
+- `POST /doctor` ajoute, pour chaque source, une vérification non bloquante « ticket creation » : le token peut-il créer des tickets, et le compte assigner et étiqueter.
 - `GET /connections/{source-id}/boards` : identité et découverte des boards.
 - `GET /{issue_identifier}` : alias de lecture recommandé par la spec, après les routes réservées.
 

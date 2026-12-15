@@ -73,6 +73,36 @@ def _desktop_smoke_test(window, output: Path):
         window.destroy()
 
 
+async def doctor(settings, directory):
+    """Runtime checks, then whether each source's token can create tickets (never blocking)."""
+    from .config import Workflow
+    from .secrets import Secrets
+    from .trackers import build_tracker, write_checks
+
+    result = await build_backend(settings, directory).doctor()
+    adapters, failed = {}, []
+    for source in settings.sources:
+        try:
+            adapters[source.id] = build_tracker(Workflow(Path(source.workflow)).config.tracker, Secrets())
+        except Exception:
+            failed.append(
+                {
+                    "name": f"{source.id} · ticket creation",
+                    "optional": True,
+                    "ready": False,
+                    "message": "Tracker configuration could not be loaded",
+                }
+            )
+    try:
+        checks = await write_checks(adapters)
+    finally:
+        for adapter in adapters.values():
+            await adapter.close()
+    if isinstance(result.get("checks"), list):
+        result["checks"] = [*result["checks"], *checks, *failed]
+    return result
+
+
 def main(argv=None):
     # Frozen demo subprocess reuses the GUI executable without opening a window.
     arguments = list(sys.argv[1:] if argv is None else argv)
@@ -108,7 +138,7 @@ def main(argv=None):
 
         store = Store(directory)
         try:
-            result = asyncio.run(build_backend(store.settings(), directory).doctor())
+            result = asyncio.run(doctor(store.settings(), directory))
             print(json.dumps(result, indent=2))
             if not result["ready"]:
                 raise SystemExit(1)

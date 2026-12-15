@@ -79,6 +79,12 @@ class Issue(BaseModel):
 
 
 class TrackerAdapter(Protocol):
+    """Read contract of every tracker.
+
+    Optional, when `can_create` is true: `create_issue(title, description, labels) -> Issue`,
+    called only on an explicit operator action, and `check_write() -> {ready, message}` for doctor.
+    """
+
     async def current_user(self) -> dict: ...
     async def boards(self) -> list[dict]: ...
     async def fetch_issues_by_states(self, states: list[str]) -> list[Issue]: ...
