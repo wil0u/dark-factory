@@ -694,7 +694,7 @@ export function TicketDetailPanel({
 
         {ticket.status === 'completed' && (
           <span className="font-body text-body-sm text-light-on-surface-variant">
-            Exécution terminée : le workflow a mis à jour le ticket dans le board.
+            Ticket clos dans le board (par exemple au merge de sa PR) : plus rien à faire. Il redevient à examiner s’il est rouvert.
           </span>
         )}
       </div>

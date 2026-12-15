@@ -176,3 +176,24 @@ def test_acp_errors_are_named_without_agent_details():
     unknown = safe_error(RequestError(-31999, "secret prompt"))
     assert unknown["code"] == "agent_request_error" and "secret" not in unknown["message"]
     assert safe_error(ValueError("secret"))["code"] == "operation_failed"
+
+
+async def test_closed_ticket_is_completed_not_back_to_examine(tmp_path):
+    store, engine = await setup(tmp_path)
+    try:
+        item = store.get("issues", "demo:1")
+        item.update(status="reviewed", decision_fingerprint="previous")
+        store.put("issues", "demo:1", item)
+        issue = engine.sources["demo"]["adapter"].issues[0]
+        issue.state = "Done"  # The pull request was merged and closed the issue.
+        await engine.tick(force=True)
+        assert store.get("issues", "demo:1")["status"] == "completed"
+        await engine.tick(force=True)
+        assert store.get("issues", "demo:1")["status"] == "completed"
+
+        issue.state = "Ready"  # Reopened on the board: back to the operator.
+        await engine.tick(force=True)
+        assert store.get("issues", "demo:1")["status"] == "detected"
+    finally:
+        await engine.close()
+        store.close()
