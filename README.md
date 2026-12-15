@@ -218,7 +218,8 @@ Le noyau pilote ACP v1 en stdio, avec le SDK Python `agent-client-protocol==1.1.
 | Profil | Exécutable | Statut |
 |---|---|---|
 | dcode | `dcode --acp` | Profil par défaut, installation locale ou image Python 3.14 dédiée |
-| Claude | `claude-agent-acp` | Adaptateur externe, clé Anthropic distincte |
+| Claude | `claude-agent-acp` | Adaptateur externe, connexion locale ou clé Anthropic |
+| Antigravity (Gemini) | `agy acp` | CLI Antigravity locale (`agy acp --login`), utilise les modèles Gemini du compte Antigravity |
 | Pi | `pi-acp` | Expérimental, versions verrouillées dans l’image |
 | Personnalisé | Commande et arguments configurables | Exécutable local ; pour Podman, image Linux avec Python 3, Git et Bash |
 

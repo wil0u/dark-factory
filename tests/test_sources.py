@@ -120,6 +120,14 @@ def test_create_writes_workflow_saves_token_and_adds_claude_profile(client, repo
     assert again.status_code == 400 and again.json()["error"]["code"] == "source_exists"
 
 
+def test_create_adds_antigravity_profile_when_selected(client, repo):
+    result = client.post("/api/v1/sources", json=draft(repo, agent="antigravity"))
+    assert result.status_code == 200, result.text
+    settings = result.json()
+    assert settings["sources"][0]["profile"] == "antigravity"
+    assert {"id": "antigravity", "command": ["agy", "acp"]}.items() <= settings["profiles"][-1].items()
+
+
 def test_create_rejects_bad_repository_branch_or_missing_token(client, repo, tmp_path):
     missing = client.post("/api/v1/sources", json=draft(tmp_path / "nope"))
     assert missing.json()["error"]["code"] == "repository_not_found"

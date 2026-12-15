@@ -42,6 +42,9 @@ AGENTS = {
     "claude": AgentProfile(
         id="claude", image="localhost/dark-factory-claude:0.1.0", command=["claude-agent-acp"]
     ),
+    "antigravity": AgentProfile(
+        id="antigravity", image="localhost/dark-factory-antigravity:0.1.0", command=["agy", "acp"]
+    ),
     "dcode": AgentProfile(),
 }
 
@@ -71,7 +74,7 @@ class SourceDraft(BaseModel):
     kind: Literal["github", "gitlab", "azure_devops"]
     repository: str = Field(min_length=1, description="Local Git repository the agent works in")
     base_ref: str = Field(default="HEAD", min_length=1, max_length=200)
-    agent: Literal["claude", "dcode"] = "claude"
+    agent: Literal["claude", "antigravity", "dcode"] = "claude"
     token_name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,100}$")
     token: str | None = Field(default=None, max_length=16000)
     provider: dict[str, str | int] = Field(default_factory=dict)

@@ -388,6 +388,32 @@ describe('connected sources', () => {
     expect(other.textContent).toContain('1 suivi, dont 1 lançable');
   });
 
+  it('switches a connected source agent and adds the built-in profile if missing', async () => {
+    const saved = vi.fn();
+    const api = vi
+      .spyOn(apiModule, 'api')
+      .mockImplementation(async (_path: string, method?: string, body?: unknown) => (method === 'PUT' ? body : settings));
+    const user = userEvent.setup();
+    render(<ConfigurationView state={state} tickets={tickets} onSaved={saved} onRefresh={() => {}} isRefreshing={false} />);
+    const card = await screen.findByRole('listitem', { name: 'source-ci' });
+    const select = within(card).getByLabelText('Agent pour source-ci') as HTMLSelectElement;
+    expect(select.value).toBe('claude');
+    await user.selectOptions(select, 'antigravity');
+    expect(api).toHaveBeenCalledWith(
+      '/settings',
+      'PUT',
+      expect.objectContaining({
+        sources: [
+          expect.objectContaining({ id: 'source-ci', profile: 'antigravity' }),
+          settings.sources[1],
+        ],
+        profiles: [expect.objectContaining({ id: 'antigravity', command: ['agy', 'acp'] })],
+      })
+    );
+    expect(await screen.findByText(/Agent de source-ci changé pour antigravity/)).toBeTruthy();
+    expect(saved).toHaveBeenCalled();
+  });
+
   it('removes a source only after confirmation', async () => {
     const saved = vi.fn();
     const api = vi

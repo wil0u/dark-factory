@@ -5,6 +5,61 @@ import { Icon } from './Icon';
 
 type Kind = 'github' | 'gitlab' | 'azure_devops';
 
+export type BuiltInAgentId = 'claude' | 'antigravity' | 'dcode';
+
+export const BUILTIN_AGENTS: Record<
+  BuiltInAgentId,
+  {
+    label: string;
+    profile: {
+      id: BuiltInAgentId;
+      image: string;
+      command: string[];
+      secret_env: Record<string, string>;
+      memory_mb: number;
+      cpus: number;
+      pids: number;
+    };
+  }
+> = {
+  claude: {
+    label: 'Claude (claude-agent-acp)',
+    profile: {
+      id: 'claude',
+      image: 'localhost/dark-factory-claude:0.1.0',
+      command: ['claude-agent-acp'],
+      secret_env: {},
+      memory_mb: 4096,
+      cpus: 2,
+      pids: 512,
+    },
+  },
+  antigravity: {
+    label: 'Antigravity — Gemini (agy acp)',
+    profile: {
+      id: 'antigravity',
+      image: 'localhost/dark-factory-antigravity:0.1.0',
+      command: ['agy', 'acp'],
+      secret_env: {},
+      memory_mb: 4096,
+      cpus: 2,
+      pids: 512,
+    },
+  },
+  dcode: {
+    label: 'dcode',
+    profile: {
+      id: 'dcode',
+      image: 'localhost/dark-factory-dcode:0.1.0',
+      command: ['dcode', '--acp'],
+      secret_env: {},
+      memory_mb: 4096,
+      cpus: 2,
+      pids: 512,
+    },
+  },
+};
+
 interface CheckResult {
   user: { id: string; name?: string | null };
   boards: { id: string; name: string }[];
@@ -94,7 +149,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
   const [baseRef, setBaseRef] = useState('HEAD');
   const [id, setId] = useState('');
   const [idEdited, setIdEdited] = useState(false);
-  const [agent, setAgent] = useState<'claude' | 'dcode'>('claude');
+  const [agent, setAgent] = useState<BuiltInAgentId>('claude');
   const [customTokenName, setCustomTokenName] = useState<string | null>(null);
   const [tokenSaved, setTokenSaved] = useState<boolean | null>(null);
   const [token, setToken] = useState('');
@@ -292,9 +347,12 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
         </Field>
 
         <Field id="source-agent" label="Agent">
-          <select id="source-agent" value={agent} onChange={(e) => setAgent(e.target.value as 'claude' | 'dcode')} className={inputClass}>
-            <option value="claude">Claude (claude-agent-acp)</option>
-            <option value="dcode">dcode</option>
+          <select id="source-agent" value={agent} onChange={(e) => setAgent(e.target.value as BuiltInAgentId)} className={inputClass}>
+            {(Object.keys(BUILTIN_AGENTS) as BuiltInAgentId[]).map((value) => (
+              <option key={value} value={value}>
+                {BUILTIN_AGENTS[value].label}
+              </option>
+            ))}
           </select>
         </Field>
         <Field id="source-id" label="Nom de la source" hint="Lettres, chiffres, - et _.">
