@@ -7,10 +7,17 @@ import { FeedbackLine, ModeCard, Section, message, secondaryButton } from './sha
 interface DoctorResult {
   ready: boolean;
   execution_mode?: string;
-  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean }[];
+  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean; kind?: string; detail?: string }[];
   error?: { message: string };
   [key: string]: unknown;
 }
+
+const optionalHint = (item: { kind?: string; detail?: string }) =>
+  item.kind !== 'mcp'
+    ? ' (profil non utilisé par une source)'
+    : item.detail === 'agent_ignores_mcp'
+      ? " (l'agent ne transmet pas les serveurs MCP)"
+      : ' (introuvable : écarté des sessions)';
 
 interface AgentsSectionProps {
   settings: Settings | null;
@@ -139,7 +146,7 @@ export function AgentsSection({ settings, draftMode, canEdit, dirty, onModeSelec
                       }`}
                     >
                       {item.ready ? '✓' : item.optional ? '–' : '✕'} {item.name}
-                      {item.optional && !item.ready && ' (profil non utilisé par une source)'}
+                      {item.optional && !item.ready && optionalHint(item)}
                     </span>
                     {item.command && (
                       <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{item.command.join(' ')}</span>

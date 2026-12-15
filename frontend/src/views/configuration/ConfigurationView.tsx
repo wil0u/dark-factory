@@ -4,6 +4,7 @@ import { PageHeader } from '../../components/common';
 import type { ExecutionMode, FactoryState, SavedSecret, Settings, Ticket } from '../../types/factory';
 import { AdvancedSection } from './AdvancedSection';
 import { AgentsSection } from './AgentsSection';
+import { McpSection } from './McpSection';
 import { SecretsSection } from './SecretsSection';
 import { FeedbackLine, message, primaryButton, type Feedback } from './shared';
 import { SourcesSection } from './SourcesSection';
@@ -11,6 +12,7 @@ import { SourcesSection } from './SourcesSection';
 export const CONFIGURATION_SECTIONS = [
   { id: 'sources', label: 'Sources' },
   { id: 'agents', label: 'Agents et exécution' },
+  { id: 'mcp', label: 'MCP' },
   { id: 'secrets', label: 'Secrets' },
   { id: 'advanced', label: 'Avancé' },
 ] as const;
@@ -186,6 +188,13 @@ export function ConfigurationView({
         )}
         {current === 'agents' && (
           <AgentsSection settings={settings} draftMode={draftMode} canEdit={Boolean(parsedDraft)} dirty={dirty} onModeSelect={selectMode} />
+        )}
+        {current === 'mcp' && (
+          <McpSection
+            draft={parsedDraft}
+            savedSecrets={savedSecrets}
+            onDraft={(value) => editDraft(JSON.stringify(value, null, 2))}
+          />
         )}
         {current === 'secrets' && <SecretsSection savedSecrets={savedSecrets} onSecretsChanged={loadSecrets} />}
         {current === 'advanced' && <AdvancedSection draft={jsonDraft} disabled={!settings} onDraftChange={editDraft} />}

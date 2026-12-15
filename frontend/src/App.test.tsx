@@ -627,3 +627,71 @@ describe('unsaved configuration', () => {
     expect(api).not.toHaveBeenCalledWith('/settings', 'PUT', expect.anything());
   });
 });
+
+describe('MCP configuration', () => {
+  const initial = {
+    execution_mode: 'local',
+    sources: [],
+    profiles: [
+      { id: 'claude', command: ['claude-agent-acp'] },
+      { id: 'pi', command: ['pi-acp'], mcp_servers: [{ name: 'docs', command: 'docs-mcp' }] },
+    ],
+  };
+
+  it('adds a server to a profile with secret references, then saves it with the configuration', async () => {
+    const api = vi
+      .spyOn(apiModule, 'api')
+      .mockImplementation(async (path: string, method?: string, body?: unknown) =>
+        method === 'PUT' ? body : path === '/settings' ? initial : [],
+      );
+    const user = userEvent.setup();
+    render(<ConfigurationView section="mcp" state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    await screen.findByRole('list', { name: 'Serveurs MCP par profil' });
+    // The pi adapter does not forward MCP servers: the operator is warned.
+    expect(screen.getByRole('alert').textContent).toContain('ne transmet pas les serveurs MCP');
+
+    await user.type(screen.getByLabelText('Nom'), 'sentry');
+    await user.type(screen.getByLabelText('Commande'), 'npx');
+    await user.type(screen.getByLabelText('Arguments'), '-y{Enter}@sentry/mcp-server');
+    await user.type(screen.getByLabelText('Variables secrètes'), 'SENTRY_TOKEN=ghp_literal');
+    await user.click(screen.getByRole('button', { name: 'Ajouter au profil claude' }));
+    expect(screen.getByRole('status').textContent).toContain('jamais la valeur elle-même');
+
+    await user.clear(screen.getByLabelText('Variables secrètes'));
+    await user.type(screen.getByLabelText('Variables secrètes'), 'SENTRY_TOKEN=keyring:sentry');
+    await user.click(screen.getByRole('button', { name: 'Ajouter au profil claude' }));
+    expect(within(screen.getByRole('list', { name: 'Serveurs MCP de claude' })).getByText('sentry')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Retirer docs du profil pi' }));
+    await user.click(screen.getByRole('button', { name: 'Enregistrer la configuration' }));
+    expect(api).toHaveBeenCalledWith('/settings', 'PUT', {
+      ...initial,
+      profiles: [
+        {
+          id: 'claude',
+          command: ['claude-agent-acp'],
+          mcp_servers: [
+            { name: 'sentry', command: 'npx', args: ['-y', '@sentry/mcp-server'], env: {}, secret_env: { SENTRY_TOKEN: 'keyring:sentry' } },
+          ],
+        },
+        { id: 'pi', command: ['pi-acp'], mcp_servers: [] },
+      ],
+    });
+  });
+
+  it('reports servers used or left out of a session in the activity', () => {
+    const entries = activityEntries([
+      { at: '2026-01-01T00:00:00Z', event: 'session_started', mcp_servers: ['docs'] },
+      {
+        at: '2026-01-01T00:00:01Z',
+        event: 'mcp_servers_skipped',
+        servers: [{ name: 'grafana', reason: 'command_not_found' }],
+      },
+    ]);
+    expect(entries.map((entry) => entry.text)).toEqual([
+      'Agent démarré avec les serveurs MCP : docs',
+      'Serveurs MCP non utilisés : grafana (commande introuvable)',
+    ]);
+    expect(entries[1].tone).toBe('error');
+  });
+});
