@@ -276,10 +276,14 @@ class Orchestrator:
             routing_conflict=conflict,
             visible=issue.assignee_id == (entry.get("user") or {}).get("id"),
         )
-        if item["status"] in {"ignored", "reviewed", "detected", "stale"} and (
+        if item["status"] in {"ignored", "reviewed", "detected", "stale", "completed"} and (
             item.get("decision_fingerprint") != issue.fingerprint()
         ):
             item["status"] = "detected"
+        # A ticket closed on the board (merged pull request, manual close) is done, not to examine.
+        # Active work is canceled below as no longer eligible, then completed on a later poll.
+        if workflow.terminal(issue) and item["status"] not in {"queued", "running", "retrying"}:
+            item["status"] = "completed"
         if item["status"] in {"queued", "retrying"}:
             run = self.store.get("runs", item["run_id"])
             if run and not self.approval_matches(run, issue):

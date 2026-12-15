@@ -122,6 +122,7 @@ Les données réelles sont dans le répertoire utilisateur `DarkFactory` retourn
 - Erreur transitoire : reprise avec backoff exponentiel plafonné, tant que l’accord reste valide.
 - Perte d’assignation ou d’éligibilité : annulation et conservation des résultats récupérables.
 - Redémarrage : les tentatives précédemment actives/en file demandent une reprise explicite.
+- Ticket clos dans le board (état terminal du workflow, par exemple issue fermée au merge de sa PR) : statut **Terminé**, quel que soit le statut précédent ; une tâche encore active est d’abord annulée. Rouvert, il redevient **À examiner**.
 - Fin normale : le mode desktop `local_review` arrête les relances jusqu’à une décision humaine. Cela ne garantit pas la réussite fonctionnelle.
 
 En mode local, chaque nouvelle tâche reçoit une branche et un worktree Git distincts depuis le commit accepté. Le worktree contient sa propre copie des fichiers et partage l’historique Git du dépôt ; les changements non commités du répertoire principal ne sont pas copiés. Les agents peuvent travailler en parallèle sur le même dépôt. Podman conserve ses clones séparés. Le front affiche la branche, le chemin du worktree et les exports `changes.patch` et `changes.bundle`. **Le patch contient aussi les changements non commités ; le bundle transporte les commits existants de la branche de tâche.** Les appliquer dans une branche de revue, après vérification :
