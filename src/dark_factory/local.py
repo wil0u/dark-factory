@@ -33,6 +33,8 @@ def local_environment(extra=None):
         "PATHEXT",
         "LANG",
         "HOME",
+        # macOS: claude-agent-acp reads its claude.ai login from the Keychain entry of $USER.
+        "USER",
         "USERPROFILE",
         "APPDATA",
         "LOCALAPPDATA",
@@ -175,17 +177,23 @@ class LocalBackend:
         checks = []
         git = shutil.which("git")
         checks.append({"name": "git", "ready": bool(git)})
+        used = {source.profile for source in self.settings.sources}
         for profile in self.settings.profiles:
-            checks.append(
-                {
-                    "name": profile.id,
-                    "command": profile.command,
-                    "ready": bool(shutil.which(profile.command[0])),
-                }
-            )
+            check = {
+                "name": profile.id,
+                "command": profile.command,
+                "ready": bool(shutil.which(profile.command[0])),
+            }
+            # A profile no source uses is reported without blocking readiness.
+            if used and profile.id not in used:
+                check["optional"] = True
+            checks.append(check)
         for source in self.settings.sources:
             try:
                 await self.git(source.repository, "rev-parse", "--git-common-dir")
+                from .sources import verify_ref_case
+
+                await asyncio.to_thread(verify_ref_case, git, Path(source.repository), source.base_ref)
                 from .config import Workflow
 
                 hooks = Workflow(Path(source.workflow)).config.hooks
@@ -194,7 +202,8 @@ class LocalBackend:
                 checks.append({"name": source.id, "ready": True})
             except Exception:
                 checks.append({"name": source.id, "ready": False})
-        return {"ready": all(c["ready"] for c in checks), "execution_mode": self.mode, "checks": checks}
+        ready = all(c["ready"] for c in checks if not c.get("optional"))
+        return {"ready": ready, "execution_mode": self.mode, "checks": checks}
 
     async def start(self, name, workspace, profile, env):
         owned = self.read_workspace(workspace.key)

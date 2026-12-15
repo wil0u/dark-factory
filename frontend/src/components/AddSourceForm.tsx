@@ -1,0 +1,430 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { api } from '../api';
+import type { Settings } from '../types/factory';
+import { Icon } from './Icon';
+
+type Kind = 'github' | 'gitlab' | 'azure_devops';
+
+export type BuiltInAgentId = 'claude' | 'antigravity' | 'dcode';
+
+export const BUILTIN_AGENTS: Record<
+  BuiltInAgentId,
+  {
+    label: string;
+    profile: {
+      id: BuiltInAgentId;
+      image: string;
+      command: string[];
+      secret_env: Record<string, string>;
+      memory_mb: number;
+      cpus: number;
+      pids: number;
+    };
+  }
+> = {
+  claude: {
+    label: 'Claude (claude-agent-acp)',
+    profile: {
+      id: 'claude',
+      image: 'localhost/dark-factory-claude:0.1.0',
+      command: ['claude-agent-acp'],
+      secret_env: {},
+      memory_mb: 4096,
+      cpus: 2,
+      pids: 512,
+    },
+  },
+  antigravity: {
+    label: 'Antigravity — Gemini (agy acp)',
+    profile: {
+      id: 'antigravity',
+      image: 'localhost/dark-factory-antigravity:0.1.0',
+      command: ['agy', 'acp'],
+      secret_env: {},
+      memory_mb: 4096,
+      cpus: 2,
+      pids: 512,
+    },
+  },
+  dcode: {
+    label: 'dcode',
+    profile: {
+      id: 'dcode',
+      image: 'localhost/dark-factory-dcode:0.1.0',
+      command: ['dcode', '--acp'],
+      secret_env: {},
+      memory_mb: 4096,
+      cpus: 2,
+      pids: 512,
+    },
+  },
+};
+
+interface CheckResult {
+  user: { id: string; name?: string | null };
+  boards: { id: string; name: string }[];
+  issues: number;
+  dispatchable: number;
+}
+
+type Status =
+  | { type: 'idle' }
+  | { type: 'busy'; action: 'check' | 'save' }
+  | { type: 'checked'; result: CheckResult }
+  | { type: 'error'; message: string };
+
+const KINDS: Record<Kind, { label: string; filter: string; filterHint: string; token: string; tokenHint: string }> = {
+  github: {
+    label: 'GitHub (issues)',
+    filter: 'Labels lançables',
+    filterHint: 'Optionnel. Vide : toute issue ouverte qui vous est assignée.',
+    token: 'github',
+    tokenHint:
+      'Un token par source, fine-grained, limité à ce seul dépôt : Issues en lecture ; pour créer les PR, Contents et Pull requests en lecture et écriture.',
+  },
+  gitlab: {
+    label: 'GitLab (board)',
+    filter: 'Colonnes actives',
+    filterHint: 'Optionnel. Labels des colonnes du board ; vide : toutes.',
+    token: 'gitlab',
+    tokenHint: 'Un token par source : token de projet ou personnel, read_api et read_user.',
+  },
+  azure_devops: {
+    label: 'Azure DevOps (board)',
+    filter: 'Colonnes actives',
+    filterHint: 'Optionnel. Noms des colonnes du board ; vide : toutes.',
+    token: 'azure',
+    tokenHint: 'Un token par source : lecture des work items (vso.work), limité à l’organisation.',
+  },
+};
+
+const inputClass =
+  'rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface focus:border-light-primary focus:outline-none';
+/** Technical values: no automatic capitalization or correction (macOS turns "dev" into "Dev"). */
+export const technicalInput = { autoCapitalize: 'off', autoCorrect: 'off', autoComplete: 'off', spellCheck: false } as const;
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const list = (value: string) =>
+  value
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+/** Accepts "owner/name" or a pasted GitHub URL. */
+export function githubRepository(value: string) {
+  const text = value.trim().replace(/\.git$/, '').replace(/\/+$/, '');
+  const match = text.match(/^(?:https?:\/\/[^/]+\/|git@[^:]+:)?([^/\s]+\/[^/\s]+)$/);
+  return match ? match[1] : text;
+}
+
+/** A source id derived from the repository: letters, digits, - and _. */
+export function sourceId(value: string) {
+  const last = value.trim().replace(/\/+$/, '').split('/').pop() || '';
+  return last.replace(/\.git$/, '').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+}
+
+function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-gutter-xs">
+      <label htmlFor={id} className="font-label text-label-md text-light-on-surface">
+        {label}
+      </label>
+      {children}
+      {hint && <span className="font-body text-body-sm text-light-on-surface-variant">{hint}</span>}
+    </div>
+  );
+}
+
+export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: Settings) => void; onCancel: () => void }) {
+  const [kind, setKind] = useState<Kind>('github');
+  const [remote, setRemote] = useState('');
+  const [url, setUrl] = useState('');
+  const [project, setProject] = useState('');
+  const [team, setTeam] = useState('');
+  const [board, setBoard] = useState('');
+  const [backlog, setBacklog] = useState('Microsoft.RequirementCategory');
+  const [activeStates, setActiveStates] = useState('');
+  const [terminalStates, setTerminalStates] = useState('');
+  const [filter, setFilter] = useState('');
+  const [repository, setRepository] = useState('');
+  const [baseRef, setBaseRef] = useState('HEAD');
+  const [id, setId] = useState('');
+  const [idEdited, setIdEdited] = useState(false);
+  const [agent, setAgent] = useState<BuiltInAgentId>('claude');
+  const [customTokenName, setCustomTokenName] = useState<string | null>(null);
+  const [tokenSaved, setTokenSaved] = useState<boolean | null>(null);
+  const [token, setToken] = useState('');
+  const [status, setStatus] = useState<Status>({ type: 'idle' });
+
+  const spec = KINDS[kind];
+  // One secret per source by default, named after it, unless the user picks another name.
+  const tokenName = customTokenName ?? (id.trim() ? `${spec.token}-${id.trim()}` : '');
+  const validTokenName = /^[A-Za-z0-9_.-]{1,100}$/.test(tokenName);
+
+  useEffect(() => {
+    setTokenSaved(null);
+    if (!validTokenName) return;
+    let current = true;
+    const timer = window.setTimeout(() => {
+      api<{ exists: boolean }>(`/secrets/${encodeURIComponent(tokenName)}`)
+        .then((result) => current && setTokenSaved(result.exists))
+        .catch(() => current && setTokenSaved(null));
+    }, 250);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [tokenName, validTokenName]);
+  const changed = () => status.type !== 'busy' && setStatus({ type: 'idle' });
+
+  const chooseKind = (value: Kind) => {
+    if (value === 'gitlab' && !url) setUrl('https://gitlab.com');
+    setKind(value);
+  };
+
+  const updateRemote = (value: string) => {
+    setRemote(value);
+    if (!idEdited) setId(sourceId(githubRepository(value)));
+  };
+
+  const draft = () => {
+    const provider: Record<string, string> =
+      kind === 'github'
+        ? { repository: githubRepository(remote) }
+        : kind === 'gitlab'
+          ? { url, project, board_id: board }
+          : { url, project, team, board_id: board, backlog_id: backlog };
+    return {
+      id: id.trim(),
+      kind,
+      repository: repository.trim(),
+      base_ref: baseRef.trim() || 'HEAD',
+      agent,
+      token_name: tokenName.trim(),
+      token: token || null,
+      provider,
+      active_states: kind === 'azure_devops' ? list(activeStates) : [],
+      terminal_states: kind === 'azure_devops' ? list(terminalStates) : [],
+      active_filter: list(filter),
+    };
+  };
+
+  const check = async () => {
+    setStatus({ type: 'busy', action: 'check' });
+    try {
+      setStatus({ type: 'checked', result: await api<CheckResult>('/sources/check', 'POST', draft()) });
+    } catch (e) {
+      setStatus({ type: 'error', message: message(e) });
+    }
+  };
+
+  const save = async () => {
+    setStatus({ type: 'busy', action: 'save' });
+    try {
+      const settings = await api<Settings>('/sources', 'POST', draft());
+      setToken('');
+      onCreated(settings);
+    } catch (e) {
+      setStatus({ type: 'error', message: message(e) });
+    }
+  };
+
+  const busy = status.type === 'busy';
+  const remoteReady =
+    kind === 'github'
+      ? /^[^/\s]+\/[^/\s]+$/.test(githubRepository(remote))
+      : Boolean(url.trim() && project.trim() && board.trim() && (kind === 'gitlab' || (team.trim() && backlog.trim())));
+  const ready =
+    remoteReady &&
+    Boolean(id.trim() && repository.trim() && validTokenName && (token || tokenSaved)) &&
+    (kind !== 'azure_devops' || (list(activeStates).length > 0 && list(terminalStates).length > 0));
+
+  return (
+    <form
+      aria-label="Ajouter une source"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready && !busy) save();
+      }}
+      onChange={changed}
+      className="rounded border border-light-outline-variant bg-light-surface-container-low p-gutter-lg flex flex-col gap-gutter-lg"
+    >
+      <div className="flex items-center justify-between gap-gutter-md">
+        <h3 className="font-title text-title-sm text-light-on-surface">Ajouter une source</h3>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface"
+        >
+          Annuler
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
+        <Field id="source-kind" label="Type de source">
+          <select id="source-kind" value={kind} onChange={(e) => chooseKind(e.target.value as Kind)} className={inputClass}>
+            {(Object.keys(KINDS) as Kind[]).map((value) => (
+              <option key={value} value={value}>
+                {KINDS[value].label}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        {kind === 'github' ? (
+          <Field id="source-remote" label="Dépôt GitHub" hint="propriétaire/nom, ou l'URL du dépôt.">
+            <input {...technicalInput}
+              id="source-remote"
+              value={remote}
+              placeholder="sourceopendata/source-ci"
+              onChange={(e) => updateRemote(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+        ) : (
+          <Field id="source-url" label={kind === 'gitlab' ? 'URL GitLab' : "URL de l'organisation"}>
+            <input {...technicalInput}
+              id="source-url"
+              value={url}
+              placeholder={kind === 'gitlab' ? 'https://gitlab.com' : 'https://dev.azure.com/mon-organisation'}
+              onChange={(e) => setUrl(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+        )}
+
+        {kind !== 'github' && (
+          <>
+            <Field id="source-project" label={kind === 'gitlab' ? 'Projet (groupe/projet)' : 'Projet'}>
+              <input {...technicalInput}
+                id="source-project"
+                value={project}
+                onChange={(e) => {
+                  setProject(e.target.value);
+                  if (!idEdited) setId(sourceId(e.target.value));
+                }}
+                className={inputClass}
+              />
+            </Field>
+            {kind === 'azure_devops' && (
+              <Field id="source-team" label="Équipe">
+                <input {...technicalInput} id="source-team" value={team} onChange={(e) => setTeam(e.target.value)} className={inputClass} />
+              </Field>
+            )}
+            <Field id="source-board" label={kind === 'gitlab' ? 'Identifiant du board' : 'Board'}>
+              <input {...technicalInput} id="source-board" value={board} onChange={(e) => setBoard(e.target.value)} className={inputClass} />
+            </Field>
+            {kind === 'azure_devops' && (
+              <>
+                <Field id="source-backlog" label="Backlog">
+                  <input {...technicalInput} id="source-backlog" value={backlog} onChange={(e) => setBacklog(e.target.value)} className={inputClass} />
+                </Field>
+                <Field id="source-active-states" label="États actifs" hint="Séparés par des virgules, ex. : New, Active.">
+                  <input {...technicalInput} id="source-active-states" value={activeStates} onChange={(e) => setActiveStates(e.target.value)} className={inputClass} />
+                </Field>
+                <Field id="source-terminal-states" label="États terminaux" hint="Ex. : Closed, Removed.">
+                  <input {...technicalInput} id="source-terminal-states" value={terminalStates} onChange={(e) => setTerminalStates(e.target.value)} className={inputClass} />
+                </Field>
+              </>
+            )}
+          </>
+        )}
+
+        <Field id="source-filter" label={spec.filter} hint={spec.filterHint}>
+          <input {...technicalInput} id="source-filter" value={filter} placeholder="ready, dark-factory" onChange={(e) => setFilter(e.target.value)} className={inputClass} />
+        </Field>
+
+        <Field id="source-repository" label="Dossier local du dépôt" hint="Chemin absolu du clone Git où l'agent travaillera.">
+          <input {...technicalInput}
+            id="source-repository"
+            value={repository}
+            placeholder="/Users/moi/projets/mon-app"
+            onChange={(e) => setRepository(e.target.value)}
+            className={inputClass}
+          />
+        </Field>
+        <Field id="source-base-ref" label="Branche de base" hint="Point de départ de chaque tâche, ex. : main, dev.">
+          <input {...technicalInput} id="source-base-ref" value={baseRef} onChange={(e) => setBaseRef(e.target.value)} className={inputClass} />
+        </Field>
+
+        <Field id="source-agent" label="Agent">
+          <select id="source-agent" value={agent} onChange={(e) => setAgent(e.target.value as BuiltInAgentId)} className={inputClass}>
+            {(Object.keys(BUILTIN_AGENTS) as BuiltInAgentId[]).map((value) => (
+              <option key={value} value={value}>
+                {BUILTIN_AGENTS[value].label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field id="source-id" label="Nom de la source" hint="Lettres, chiffres, - et _.">
+          <input {...technicalInput}
+            id="source-id"
+            value={id}
+            onChange={(e) => {
+              setId(e.target.value);
+              setIdEdited(true);
+            }}
+            className={inputClass}
+          />
+        </Field>
+
+        <Field id="source-token-name" label="Nom du secret" hint={spec.tokenHint}>
+          <input {...technicalInput}
+            id="source-token-name"
+            value={tokenName}
+            onChange={(e) => setCustomTokenName(e.target.value)}
+            className={inputClass}
+          />
+          {validTokenName && tokenSaved !== null && (
+            <span
+              role="note"
+              className={`font-body text-body-sm ${tokenSaved ? 'text-status-success-fg' : 'text-light-on-surface-variant'}`}
+            >
+              {tokenSaved
+                ? '✓ Déjà enregistré dans le coffre : laissez Token vide pour le garder, ou collez-en un nouveau pour le remplacer.'
+                : 'Nouveau secret : collez le token ci-contre.'}
+            </span>
+          )}
+        </Field>
+        <Field id="source-token" label="Token" hint="Enregistré dans le coffre système, jamais réaffiché.">
+          <input {...technicalInput} id="source-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} className={inputClass} />
+        </Field>
+      </div>
+
+      {status.type === 'checked' && (
+        <div role="status" className="px-gutter-md py-gutter-sm rounded flex items-center gap-gutter-sm bg-status-success-bg text-status-success-fg font-body text-body-sm">
+          <Icon name="check_circle" size={16} />
+          <span>
+            Connecté en tant que <span className="font-mono text-mono-xs">{status.result.user.name || status.result.user.id}</span>
+            {status.result.boards[0] && <> · {status.result.boards[0].name}</>} · {status.result.issues} ticket
+            {status.result.issues > 1 ? 's' : ''} actif{status.result.issues > 1 ? 's' : ''}, dont {status.result.dispatchable} lançable
+            {status.result.dispatchable > 1 ? 's' : ''} (assigné{status.result.dispatchable > 1 ? 's' : ''} à vous).
+          </span>
+        </div>
+      )}
+      {status.type === 'error' && (
+        <div role="status" className="px-gutter-md py-gutter-sm rounded flex items-center gap-gutter-sm bg-status-error-bg text-status-error-fg font-body text-body-sm break-words">
+          <Icon name="error" size={16} />
+          <span className="min-w-0">{status.message}</span>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-end gap-gutter-sm">
+        <button
+          type="button"
+          disabled={!remoteReady || !validTokenName || busy}
+          onClick={check}
+          className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
+        >
+          {status.type === 'busy' && status.action === 'check' ? 'Vérification...' : 'Vérifier la connexion'}
+        </button>
+        <button
+          type="submit"
+          disabled={!ready || busy}
+          className="inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100 disabled:opacity-45"
+        >
+          {status.type === 'busy' && status.action === 'save' ? 'Ajout...' : 'Ajouter la source'}
+        </button>
+      </div>
+    </form>
+  );
+}

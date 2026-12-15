@@ -73,11 +73,11 @@ Pagination REST de 100 par page, échec atomique si une page échoue. `id=gl:<ha
 
 ## GitHub
 
-`kind: github`. Clés requises de `provider` : `repository` (`propriétaire/nom`), `token_ref`. Options : `url` (défaut `https://api.github.com` ; pour GitHub Enterprise Server, `https://<hôte>/api/v3`), `active_labels` (labels rendant un ticket lançable ; liste vide = tous).
+`kind: github`. Clés requises de `provider` : `repository` (`propriétaire/nom`), `token_ref`. Options : `publish_token_ref` (secret utilisé pour pousser la branche et créer la PR ; défaut : `token_ref`), `url` (défaut `https://api.github.com` ; pour GitHub Enterprise Server, `https://<hôte>/api/v3`), `active_labels` (labels rendant un ticket lançable ; liste vide = tous). Recommandé : un label dédié, par exemple `dark-factory`, pour ne confier à l’agent que les issues choisies explicitement.
 
 Source : les issues d’un dépôt, sans board GitHub Projects en V1. Les pull requests renvoyées par l’API issues sont ignorées. États acceptés : `open`, `closed`.
 
-Token *fine-grained* limité au dépôt, permission **Issues : lecture** (les métadonnées sont incluses). Un token *classic* doit avoir `repo` pour un dépôt privé ; aucune permission d’écriture n’est utilisée. L’identité provient de `/user`.
+Token *fine-grained* limité au dépôt, permission **Issues : lecture** (les métadonnées sont incluses) ; pour publier les PR depuis l’application, **Contents** et **Pull requests** en lecture et écriture. Un token *classic* doit avoir `repo` pour un dépôt privé. L’écriture ne sert qu’à l’action **Créer la PR** de l’opérateur. L’identité provient de `/user`.
 
 Pagination de 100 par page via l’en-tête `Link`, limitée à l’hôte configuré ; échec atomique si une page échoue. `id=gh:<hash-instance>:<repository-id>:<numéro>` ; `native_ref` conserve dépôt, identifiant du dépôt et numéro. Le lancement exige que l’utilisateur authentifié fasse partie des assignés. La relecture par ID interroge chaque issue : une issue supprimée ou transférée (404, 410, 301) est traitée comme disparue. Un `403` avec `x-ratelimit-remaining: 0` est un dépassement de quota, réessayé après `x-ratelimit-reset`.
 
@@ -102,6 +102,9 @@ Toutes les routes `/api/v1` nécessitent le cookie de session ou `Authorization:
 - `POST /refresh` : déclencheur asynchrone coalescé ; `GET /events` : SSE avec reprise par `Last-Event-ID`.
 - `GET /runs/{id}/diff`, `/runs/{id}/artifacts/{filename}` : diff et exports limités aux noms connus.
 - `PUT /settings`, `POST /secrets` (écriture seule), `POST /doctor`.
+- `POST /runs/{id}/pull-request` : publie le dernier run d’un ticket GitHub en attente de revue ou validé, en mode local : commit des changements restants, push de la branche de tâche avec le secret de publication (en-tête HTTP passé par l’environnement, aides d’identification de l’utilisateur désactivées, hooks désactivés), puis création ou reprise de la PR. Renvoie le run avec `pull_request` (`url`, `number`, `branch`, `base`, `head_sha`, `published_at`).
+- `GET /secrets` : noms des secrets enregistrés par l’application ou référencés par une source, présence dans le coffre et sources qui les utilisent ; `GET /secrets/{nom}` : présence d’un nom. Aucune valeur n’est renvoyée.
+- `POST /sources/check` et `POST /sources` : ajout guidé d’une source (`id`, `kind`, `repository` local, `base_ref`, `agent`, `token_name`, `token?`, `provider`, `active_states`, `terminal_states`, `active_filter`). La vérification utilise le token saisi sans l’enregistrer. La création vérifie le dépôt local et la branche de base, enregistre le token, écrit `<data-dir>/workflows/<id>.md`, ajoute le profil d’agent s’il manque, puis enregistre la source. Les états sont déduits pour GitHub et GitLab, à fournir pour Azure DevOps.
 - `GET /connections/{source-id}/boards` : identité et découverte des boards.
 - `GET /{issue_identifier}` : alias de lecture recommandé par la spec, après les routes réservées.
 

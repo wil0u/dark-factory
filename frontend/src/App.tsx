@@ -198,7 +198,7 @@ export default function App() {
         )}
 
         {activeRoute === 'configuration' && (
-          <ConfigurationView state={state} onSaved={load} onRefresh={handleRefresh} isRefreshing={isRefreshing} />
+          <ConfigurationView state={state} tickets={tickets} onSaved={load} onRefresh={handleRefresh} isRefreshing={isRefreshing} />
         )}
       </div>
 

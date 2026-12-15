@@ -77,7 +77,17 @@ export interface Run {
   artifacts: { branch?: string | null; [key: string]: unknown } | null;
   workspace: { key: string; path: string; branch?: string | null } | null;
   workspace_removed?: boolean;
+  pull_request?: PullRequest | null;
   events?: RunEvent[];
+}
+
+export interface PullRequest {
+  url: string;
+  number: number;
+  branch: string;
+  base: string;
+  head_sha: string;
+  published_at: string;
 }
 
 export interface FactoryState {
@@ -85,7 +95,14 @@ export interface FactoryState {
   execution_mode: string;
   counts: { running: number; retrying: number };
   last_error: PublicError | null;
-  sources: { id: string; user: { id: string; name?: string | null } | null; error: PublicError | null }[];
+  sources: {
+    id: string;
+    user: { id: string; name?: string | null } | null;
+    error: PublicError | null;
+    kind?: string | null;
+    remote?: string | null;
+    secret?: string | null;
+  }[];
 }
 
 export interface Settings {
@@ -111,4 +128,10 @@ export interface ActivityEntry {
   at: string;
   text: string;
   tone: 'default' | 'info' | 'success' | 'error';
+}
+
+export interface SavedSecret {
+  name: string;
+  exists: boolean;
+  sources: string[];
 }

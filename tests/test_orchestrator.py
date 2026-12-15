@@ -3,7 +3,7 @@ import time
 
 from dark_factory.demo import configure_demo
 from dark_factory.domain import FactoryError
-from dark_factory.orchestrator import Orchestrator
+from dark_factory.orchestrator import Orchestrator, safe_error
 from dark_factory.store import Store
 
 
@@ -166,6 +166,16 @@ async def test_queued_work_requires_explicit_resume_after_restart(tmp_path):
     finally:
         await engine.close()
         store.close()
+
+
+def test_acp_errors_are_named_without_agent_details():
+    from acp import RequestError
+
+    error = safe_error(RequestError.auth_required({"token": "leak"}))
+    assert error["code"] == "agent_auth_required" and "leak" not in str(error)
+    unknown = safe_error(RequestError(-31999, "secret prompt"))
+    assert unknown["code"] == "agent_request_error" and "secret" not in unknown["message"]
+    assert safe_error(ValueError("secret"))["code"] == "operation_failed"
 
 
 async def test_closed_ticket_is_completed_not_back_to_examine(tmp_path):

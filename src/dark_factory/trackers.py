@@ -312,6 +312,26 @@ class GitHubAdapter(HTTPTracker):
         repository = await self.scope()
         return [{"id": str(repository["id"]), "name": repository["full_name"] + " (issues)"}]
 
+    async def open_pull_request(self, *, head, base, title, body):
+        """Create the pull request, or return the open one already tracking this branch."""
+        owner = self._scope["owner"]["login"]
+        existing, _ = await self.request(
+            "GET", f"{self.root}/pulls", params={"head": f"{owner}:{head}", "state": "open"}
+        )
+        if existing:
+            return existing[0]
+        created, _ = await self.request(
+            "POST",
+            f"{self.root}/pulls",
+            json={"title": title, "head": head, "base": base, "body": body},
+            missing=(422,),
+        )
+        if created is None:
+            raise FactoryError(
+                "publish_error", f"GitHub refused the pull request: check that branch {base!r} exists"
+            )
+        return created
+
     def to_issue(self, item):
         if "pull_request" in item:  # The issues API also lists pull requests.
             return None

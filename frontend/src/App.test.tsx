@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as apiModule from './api';
@@ -7,6 +7,7 @@ import { safeUrl } from './api';
 import { TicketDetailPanel } from './components/TicketDetailPanel';
 import type { DetailTab, Run, Ticket } from './types/factory';
 import { activityEntries, parseUnifiedDiff } from './utils/formatters';
+import { githubRepository, sourceId } from './components/AddSourceForm';
 import { ConfigurationView } from './views/ConfigurationView';
 
 afterEach(() => {
@@ -259,5 +260,296 @@ describe('formatting run data', () => {
       ['new.txt', 1, 0],
     ]);
     expect(files[0].lines.map((l) => l.type)).toEqual(['hunk', 'context', 'del', 'add']);
+  });
+});
+
+describe('add source form', () => {
+  const empty = { execution_mode: 'local', sources: [], profiles: [] };
+
+  it('normalizes GitHub repositories and source names', () => {
+    expect(githubRepository('https://github.com/sourceopendata/source-ci.git')).toBe('sourceopendata/source-ci');
+    expect(githubRepository('git@github.com:octo/app.git')).toBe('octo/app');
+    expect(githubRepository(' octo/app/ ')).toBe('octo/app');
+    expect(sourceId('octo/Mon App!')).toBe('Mon-App');
+  });
+
+  it('checks the connection, then adds the source without exposing the token', async () => {
+    const created = {
+      ...empty,
+      sources: [{ id: 'source-ci', workflow: '/data/workflows/source-ci.md', repository: '/w/source-ci', profile: 'claude' }],
+      profiles: [{ id: 'claude', command: ['claude-agent-acp'] }],
+    };
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => {
+      if (path === '/settings') return empty;
+      if (path === '/sources/check')
+        return { user: { id: '9', name: 'ada' }, boards: [{ id: '77', name: 'octo/app (issues)' }], issues: 3, dispatchable: 1 };
+      if (path === '/sources') return created;
+      if (path === '/secrets/github-source-ci') return { name: 'github-source-ci', exists: false };
+      if (path === '/secrets') return [];
+      return undefined;
+    });
+    const saved = vi.fn();
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={saved} onRefresh={() => {}} isRefreshing={false} />);
+    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
+    const add = screen.getByRole('button', { name: 'Ajouter la source' });
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+
+    await user.type(screen.getByLabelText('Dépôt GitHub'), 'https://github.com/sourceopendata/source-ci');
+    expect(screen.getByLabelText('Nom de la source')).toHaveProperty('value', 'source-ci');
+    await user.type(screen.getByLabelText('Dossier local du dépôt'), '/w/source-ci');
+    const base = screen.getByLabelText('Branche de base');
+    await user.clear(base);
+    await user.type(base, 'dev');
+    await user.type(screen.getByLabelText('Token'), 'secret-value');
+
+    await user.click(screen.getByRole('button', { name: 'Vérifier la connexion' }));
+    expect(await screen.findByText(/3 tickets actifs, dont 1 lançable/)).toBeTruthy();
+    const body = {
+      id: 'source-ci',
+      kind: 'github',
+      repository: '/w/source-ci',
+      base_ref: 'dev',
+      agent: 'claude',
+      token_name: 'github-source-ci',
+      token: 'secret-value',
+      provider: { repository: 'sourceopendata/source-ci' },
+      active_states: [],
+      terminal_states: [],
+      active_filter: [],
+    };
+    expect(api).toHaveBeenCalledWith('/sources/check', 'POST', body);
+
+    await user.click(add);
+    await waitFor(() => expect(saved).toHaveBeenCalled());
+    expect(api).toHaveBeenCalledWith('/sources', 'POST', body);
+    expect(await screen.findByText('Source source-ci ajoutée.')).toBeTruthy();
+    expect(screen.getByText('/w/source-ci')).toBeTruthy();
+    expect(screen.queryByLabelText('Token')).toBeNull();
+  });
+
+  it('shows backend errors and keeps the form open', async () => {
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => {
+      if (path === '/settings') return empty;
+      throw new Error('Local repository not found: /nope');
+    });
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
+    await user.type(screen.getByLabelText('Dépôt GitHub'), 'octo/app');
+    await user.type(screen.getByLabelText('Dossier local du dépôt'), '/nope');
+    await user.type(screen.getByLabelText('Token'), 'secret-value');
+    await user.click(screen.getByRole('button', { name: 'Ajouter la source' }));
+    expect(await screen.findByText('Local repository not found: /nope')).toBeTruthy();
+    expect(screen.getByRole('form', { name: 'Ajouter une source' })).toBeTruthy();
+  });
+});
+
+describe('connected sources', () => {
+  const settings = {
+    execution_mode: 'local',
+    sources: [
+      { id: 'source-ci', workflow: '/data/workflows/source-ci.md', repository: '/w/source-ci', base_ref: 'dev', profile: 'claude' },
+      { id: 'other', workflow: '/w/other/WORKFLOW.md', repository: '/w/other' },
+    ],
+    profiles: [],
+  };
+  const state = {
+    demo: false,
+    execution_mode: 'local',
+    counts: { running: 0, retrying: 0 },
+    last_error: null,
+    sources: [
+      { id: 'source-ci', user: { id: '9', name: 'ada' }, error: null, kind: 'github', remote: 'sourceopendata/source-ci', secret: 'keyring:github-source-ci' },
+      { id: 'other', user: null, error: { code: 'x', message: 'Workflow introuvable', retryable: false }, kind: null, remote: null },
+    ],
+  };
+  const tickets = [
+    { ...ticket, id: 'a', source_id: 'source-ci', eligible: true },
+    { ...ticket, id: 'b', source_id: 'source-ci', eligible: false },
+    { ...ticket, id: 'c', source_id: 'other', eligible: true },
+  ];
+
+  it('shows what each source points at, its tickets and its status', async () => {
+    vi.spyOn(apiModule, 'api').mockImplementation(async () => settings);
+    render(<ConfigurationView state={state} tickets={tickets} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    const card = await screen.findByRole('listitem', { name: 'source-ci' });
+    expect(card.textContent).toContain('GitHub');
+    expect(card.textContent).toContain('sourceopendata/source-ci');
+    expect(card.textContent).toContain('/w/source-ci');
+    expect(card.textContent).toContain('dev');
+    expect(card.textContent).toContain('claude');
+    expect(card.textContent).toContain('2 suivis, dont 1 lançable');
+    expect(card.textContent).toContain('Connecté en tant que ada');
+    expect(card.textContent).toContain('github-source-ci');
+    expect(card.textContent).not.toContain('keyring:');
+    const other = screen.getByRole('listitem', { name: 'other' });
+    expect(other.textContent).toContain('Workflow introuvable');
+    expect(other.textContent).toContain('1 suivi, dont 1 lançable');
+  });
+
+  it('switches a connected source agent and adds the built-in profile if missing', async () => {
+    const saved = vi.fn();
+    const api = vi
+      .spyOn(apiModule, 'api')
+      .mockImplementation(async (_path: string, method?: string, body?: unknown) => (method === 'PUT' ? body : settings));
+    const user = userEvent.setup();
+    render(<ConfigurationView state={state} tickets={tickets} onSaved={saved} onRefresh={() => {}} isRefreshing={false} />);
+    const card = await screen.findByRole('listitem', { name: 'source-ci' });
+    const select = within(card).getByLabelText('Agent pour source-ci') as HTMLSelectElement;
+    expect(select.value).toBe('claude');
+    await user.selectOptions(select, 'antigravity');
+    expect(api).toHaveBeenCalledWith(
+      '/settings',
+      'PUT',
+      expect.objectContaining({
+        sources: [
+          expect.objectContaining({ id: 'source-ci', profile: 'antigravity' }),
+          settings.sources[1],
+        ],
+        profiles: [expect.objectContaining({ id: 'antigravity', command: ['agy', 'acp'] })],
+      })
+    );
+    expect(await screen.findByText(/Agent de source-ci changé pour antigravity/)).toBeTruthy();
+    expect(saved).toHaveBeenCalled();
+  });
+
+  it('removes a source only after confirmation', async () => {
+    const saved = vi.fn();
+    const api = vi
+      .spyOn(apiModule, 'api')
+      .mockImplementation(async (_path: string, method?: string, body?: unknown) => (method === 'PUT' ? body : settings));
+    const user = userEvent.setup();
+    render(<ConfigurationView state={state} tickets={tickets} onSaved={saved} onRefresh={() => {}} isRefreshing={false} />);
+    const card = await screen.findByRole('listitem', { name: 'other' });
+    await user.click(within(card).getByRole('button', { name: 'Retirer' }));
+    expect(api).not.toHaveBeenCalledWith('/settings', 'PUT', expect.anything());
+    await user.click(within(card).getByRole('button', { name: 'Confirmer le retrait' }));
+    expect(api).toHaveBeenCalledWith('/settings', 'PUT', { ...settings, sources: [settings.sources[0]] });
+    expect(await screen.findByText(/Source other retirée/)).toBeTruthy();
+    expect(screen.queryByRole('listitem', { name: 'other' })).toBeNull();
+    expect(saved).toHaveBeenCalled();
+  });
+});
+
+describe('secrets per source', () => {
+  it('names the secret after the source and reuses a saved one without retyping it', async () => {
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => {
+      if (path === '/settings') return { execution_mode: 'local', sources: [], profiles: [] };
+      if (path === '/secrets') return [{ name: 'github-app', exists: true, sources: [] }];
+      if (path.startsWith('/secrets/')) return { name: path.slice(9), exists: path === '/secrets/github-app' };
+      return undefined;
+    });
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    const list = await screen.findByRole('list', { name: 'Secrets enregistrés' });
+    expect(list.textContent).toContain('github-app');
+    expect(list.textContent).toContain('Utilisé par aucune source');
+
+    await user.click(screen.getByRole('button', { name: /Ajouter une source/ }));
+    await user.type(screen.getByLabelText('Dépôt GitHub'), 'octo/other');
+    await user.type(screen.getByLabelText('Dossier local du dépôt'), '/w/other');
+    expect((screen.getByLabelText('Nom du secret') as HTMLInputElement).value).toBe('github-other');
+    expect(await screen.findByText(/Nouveau secret/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Ajouter la source' }) as HTMLButtonElement).disabled).toBe(true);
+
+    const name = screen.getByLabelText('Nom du secret');
+    await user.clear(name);
+    await user.type(name, 'github-app');
+    expect(await screen.findByText(/Déjà enregistré dans le coffre/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Ajouter la source' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(api).not.toHaveBeenCalledWith('/sources', 'POST', expect.anything());
+  });
+});
+
+describe('technical inputs', () => {
+  it('are never capitalized or corrected by the system', async () => {
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) =>
+      path === '/settings' ? { execution_mode: 'local', sources: [], profiles: [] } : []
+    );
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
+    for (const label of ['Branche de base', 'Nom du secret', 'Dépôt GitHub', 'Dossier local du dépôt', 'Nom']) {
+      const input = screen.getByLabelText(label);
+      expect(input.getAttribute('autocapitalize')).toBe('off');
+      expect(input.getAttribute('autocorrect')).toBe('off');
+      expect(input.getAttribute('spellcheck')).toBe('false');
+    }
+  });
+});
+
+describe('pull request publication', () => {
+  const ghTicket: Ticket = { ...ticket, id: 'gh:x:77:4', status: 'awaiting_review', run_id: 'run1' };
+  const localRun: Run = {
+    ...run,
+    issue_id: 'gh:x:77:4',
+    workspace: { key: 'k', path: '/w/tree', branch: 'dark-factory/ns/k' },
+  };
+
+  it('publishes only after confirmation, then offers to update the pull request', async () => {
+    const pr = {
+      url: 'https://github.com/octo/app/pull/12',
+      number: 12,
+      branch: 'dark-factory/ns/k',
+      base: 'dev',
+      head_sha: 'abc',
+      published_at: '2026-12-15T10:00:00Z',
+    };
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string) => {
+      if (path === '/runs/run1/pull-request' && method === 'POST') return { ...localRun, pull_request: pr };
+      if (path.endsWith('/diff')) return { text: '', truncated: false };
+      return { ...localRun, events: [] };
+    });
+    const user = userEvent.setup();
+    renderPanel({ ticket: ghTicket, runSummary: localRun });
+    await user.click(await screen.findByRole('button', { name: 'Créer la PR' }));
+    expect(api).not.toHaveBeenCalledWith('/runs/run1/pull-request', 'POST');
+    await user.click(screen.getByRole('button', { name: 'Confirmer la publication' }));
+    expect(api).toHaveBeenCalledWith('/runs/run1/pull-request', 'POST');
+    const link = await screen.findByRole('link', { name: /PR #12/ });
+    expect(link.getAttribute('href')).toBe(pr.url);
+    expect(screen.getByRole('button', { name: 'Mettre à jour la PR' })).toBeTruthy();
+  });
+
+  it('shows the refusal reason and is absent for other sources or cleaned worktrees', async () => {
+    let served: Run = localRun;
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string) => {
+      if (method === 'POST') throw new Error('Push refused: the token needs Contents read and write on this repository');
+      if (path.endsWith('/diff')) return { text: '', truncated: false };
+      return { ...served, events: [] };
+    });
+    const user = userEvent.setup();
+    const { unmount } = renderPanel({ ticket: ghTicket, runSummary: localRun });
+    await user.click(await screen.findByRole('button', { name: 'Créer la PR' }));
+    await user.click(screen.getByRole('button', { name: 'Confirmer la publication' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Contents read and write');
+    unmount();
+
+    renderPanel({ ticket: { ...ghTicket, id: 'gl:x:7:4' }, runSummary: localRun });
+    await screen.findByText('DEMO-1');
+    expect(screen.queryByRole('button', { name: 'Créer la PR' })).toBeNull();
+    cleanup();
+    served = { ...localRun, workspace_removed: true };
+    renderPanel({ ticket: ghTicket, runSummary: served });
+    await screen.findByText('DEMO-1');
+    expect(screen.queryByRole('button', { name: 'Créer la PR' })).toBeNull();
+  });
+});
+
+describe('validated status', () => {
+  it('says whether the validated result is published', async () => {
+    const reviewed: Ticket = { ...ticket, id: 'gh:x:77:4', status: 'reviewed', run_id: 'run1' };
+    const pr = { url: 'https://github.com/o/a/pull/8', number: 8, branch: 'b', base: 'dev', head_sha: 'a', published_at: 'x' };
+    let served: Run = { ...run, pull_request: pr };
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) =>
+      path.endsWith('/diff') ? { text: '', truncated: false } : { ...served, events: [] }
+    );
+    const { unmount } = renderPanel({ ticket: reviewed, runSummary: served });
+    expect(await screen.findByText(/Résultat validé — PR #8 ouverte vers/)).toBeTruthy();
+    unmount();
+    served = { ...run };
+    renderPanel({ ticket: reviewed, runSummary: served });
+    expect(await screen.findByText('Résultat validé — branche locale, pas encore publiée')).toBeTruthy();
   });
 });

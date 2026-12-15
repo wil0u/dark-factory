@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
+import { AddSourceForm, BUILTIN_AGENTS, technicalInput, type BuiltInAgentId } from '../components/AddSourceForm';
 import { Icon } from '../components/Icon';
 import { PageHeader } from '../components/common';
-import type { ExecutionMode, FactoryState, Settings } from '../types/factory';
+import type { ExecutionMode, FactoryState, SavedSecret, Settings, Ticket } from '../types/factory';
 
 interface ConfigurationViewProps {
   state: FactoryState | null;
+  tickets?: Ticket[];
   onSaved: () => void;
   onRefresh: () => void;
   isRefreshing: boolean;
@@ -21,12 +23,14 @@ type Verification =
 interface DoctorResult {
   ready: boolean;
   execution_mode?: string;
-  checks?: { name: string; ready: boolean; command?: string[] }[];
+  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean }[];
   error?: { message: string };
   [key: string]: unknown;
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+const KIND_LABELS: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab', azure_devops: 'Azure DevOps', demo: 'Démo' };
 
 function FeedbackLine({ feedback }: { feedback: Feedback }) {
   if (!feedback) return null;
@@ -77,7 +81,7 @@ function ModeCard({ mode, current, disabled, title, description, onSelect }: {
   );
 }
 
-export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: ConfigurationViewProps) {
+export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isRefreshing }: ConfigurationViewProps) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [jsonDraft, setJsonDraft] = useState('');
   const [jsonFeedback, setJsonFeedback] = useState<Feedback>(null);
@@ -89,11 +93,25 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
   const [doctor, setDoctor] = useState<DoctorResult | null>(null);
   const [doctorError, setDoctorError] = useState('');
   const [runningDoctor, setRunningDoctor] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [savedSecrets, setSavedSecrets] = useState<SavedSecret[]>([]);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [updatingAgent, setUpdatingAgent] = useState<string | null>(null);
+  const [sourcesFeedback, setSourcesFeedback] = useState<Feedback>(null);
+  const [addFeedback, setAddFeedback] = useState<Feedback>(null);
 
   const show = (value: Settings) => {
     setSettings(value);
     setJsonDraft(JSON.stringify(value, null, 2));
   };
+
+  const loadSecrets = () => {
+    api<SavedSecret[]>('/secrets')
+      .then((value) => setSavedSecrets(Array.isArray(value) ? value : []))
+      .catch(() => setSavedSecrets([]));
+  };
+
+  useEffect(loadSecrets, [state?.sources.length]);
 
   useEffect(() => {
     api<Settings>('/settings')
@@ -166,8 +184,71 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
       await api('/secrets', 'POST', { name, value: secretValue });
       setSecretValue('');
       setSecretFeedback({ type: 'success', message: `Secret enregistré. Référence : keyring:${name}` });
+      loadSecrets();
     } catch (e) {
       setSecretFeedback({ type: 'error', message: message(e) });
+    }
+  };
+
+  const changeSourceAgent = async (sourceId: string, nextProfile: string) => {
+    if (!settings) return;
+    setSourcesFeedback(null);
+    setUpdatingAgent(sourceId);
+    try {
+      const profiles = [...settings.profiles];
+      if (!profiles.some((profile) => profile.id === nextProfile) && nextProfile in BUILTIN_AGENTS) {
+        profiles.push(BUILTIN_AGENTS[nextProfile as BuiltInAgentId].profile);
+      }
+      const sources = settings.sources.map((source) =>
+        source.id === sourceId ? { ...source, profile: nextProfile } : source
+      );
+      show(await api<Settings>('/settings', 'PUT', { ...settings, sources, profiles }));
+      setDoctor(null);
+      setSourcesFeedback({ type: 'success', message: `Agent de ${sourceId} changé pour ${nextProfile}.` });
+      onSaved();
+    } catch (e) {
+      setSourcesFeedback({ type: 'error', message: message(e) });
+    } finally {
+      setUpdatingAgent(null);
+    }
+  };
+
+  const agentOptions = (current: string) => {
+    const items: { id: string; label: string }[] = (Object.keys(BUILTIN_AGENTS) as BuiltInAgentId[]).map((id) => ({
+      id,
+      label: BUILTIN_AGENTS[id].label,
+    }));
+    const seen = new Set(items.map((item) => item.id));
+    for (const profile of settings?.profiles ?? []) {
+      if (!seen.has(profile.id)) {
+        items.push({ id: profile.id, label: profile.id });
+        seen.add(profile.id);
+      }
+    }
+    if (current && !seen.has(current)) {
+      items.push({ id: current, label: current });
+    }
+    return items;
+  };
+
+  const removeSource = async (sourceId: string) => {
+    if (!settings) return;
+    setSourcesFeedback(null);
+    try {
+      show(
+        await api<Settings>('/settings', 'PUT', {
+          ...settings,
+          sources: settings.sources.filter((source) => source.id !== sourceId),
+        })
+      );
+      setVerifications({});
+      setDoctor(null);
+      setSourcesFeedback({ type: 'success', message: `Source ${sourceId} retirée. Ses tickets et résultats restent consultables.` });
+      onSaved();
+    } catch (e) {
+      setSourcesFeedback({ type: 'error', message: message(e) });
+    } finally {
+      setRemoving(null);
     }
   };
 
@@ -205,7 +286,8 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
             Sources et profils d&apos;agents
           </h2>
           <p className="font-body text-body-sm text-light-on-surface-variant">
-            Associez chaque fichier WORKFLOW.md à un dépôt local. Les secrets utilisent uniquement des références.
+            Ajoutez une source avec le formulaire : l&apos;application écrit son WORKFLOW.md. Le JSON reste disponible pour
+            les réglages avancés ; les secrets n&apos;y figurent que par référence.
           </p>
         </div>
 
@@ -243,6 +325,45 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
           )}
         </div>
 
+        {adding ? (
+          <AddSourceForm
+            onCancel={() => setAdding(false)}
+            onCreated={(value) => {
+              show(value);
+              setAdding(false);
+              setDoctor(null);
+              setVerifications({});
+              const added = value.sources[value.sources.length - 1];
+              setAddFeedback({ type: 'success', message: `Source ${added?.id ?? ''} ajoutée.` });
+              loadSecrets();
+              onSaved();
+            }}
+          />
+        ) : (
+          <div className="flex flex-col gap-gutter-sm">
+            <FeedbackLine feedback={addFeedback} />
+            <div>
+              <button
+                type="button"
+                disabled={!settings || dirty}
+                onClick={() => {
+                  setAddFeedback(null);
+                  setAdding(true);
+                }}
+                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100 disabled:opacity-45"
+              >
+                <Icon name="add" size={18} />
+                Ajouter une source
+              </button>
+              {dirty && (
+                <span className="ml-gutter-md font-body text-body-sm text-light-on-surface-variant">
+                  Enregistrez ou annulez d&apos;abord les modifications du JSON.
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-col gap-gutter-sm">
           <div className="flex items-center justify-between gap-gutter-md">
             <label htmlFor="json-config-editor" className="font-label text-label-md text-light-on-surface">
@@ -261,6 +382,7 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
             </div>
             <textarea
               id="json-config-editor"
+              {...technicalInput}
               value={jsonDraft}
               onChange={(e) => {
                 setJsonDraft(e.target.value);
@@ -289,51 +411,146 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
 
         <div className="flex flex-col gap-gutter-sm pt-gutter-md border-t border-light-outline-variant">
           <h3 className="font-title text-title-sm text-light-on-surface">Sources connectées</h3>
+          <FeedbackLine feedback={sourcesFeedback} />
           {!settings?.sources.length ? (
             <p className="font-body text-body-sm text-light-on-surface-variant">
-              Aucune source configurée. Ajoutez-en une dans <span className="font-mono text-mono-xs">sources</span> puis enregistrez.
+              Aucune source configurée. Utilisez « Ajouter une source ».
             </p>
           ) : (
-            <div className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
+            <ul aria-label="Sources connectées" className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
               {settings.sources.map((source) => {
                 const check = verifications[source.id];
                 const reported = sourceErrors[source.id];
+                const own = tickets.filter((ticket) => ticket.source_id === source.id);
+                const launchable = own.filter((ticket) => ticket.eligible).length;
+                const kind = reported?.kind ? KIND_LABELS[reported.kind] || reported.kind : null;
                 return (
-                  <div key={source.id} className="p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
-                    <div className="flex flex-col gap-gutter-xs min-w-0">
-                      <span className="font-mono text-mono-sm text-light-on-surface font-medium">{source.id}</span>
-                      <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{source.repository}</span>
-                      {check?.status === 'ok' ? (
-                        <span className="font-body text-body-sm text-status-success-fg">
-                          Connecté en tant que <span className="font-mono text-mono-xs">{check.identity}</span>
-                          {check.boards.length > 0 && (
-                            <>
-                              {' '}· Boards : <span className="font-mono text-mono-xs">{check.boards.join(', ')}</span>
-                            </>
+                  <li key={source.id} aria-label={source.id} className="p-gutter-md flex flex-col gap-gutter-sm">
+                    <div className="flex flex-wrap items-start justify-between gap-gutter-md">
+                      <div className="flex flex-col gap-gutter-xs min-w-0">
+                        <div className="flex flex-wrap items-center gap-gutter-sm">
+                          <span className="font-mono text-mono-sm text-light-on-surface font-medium">{source.id}</span>
+                          {kind && (
+                            <span className="px-gutter-sm rounded bg-light-secondary-container/40 font-label text-label-sm text-light-on-surface">
+                              {kind}
+                            </span>
                           )}
-                        </span>
-                      ) : check?.status === 'error' ? (
-                        <span className="font-body text-body-sm text-status-error-fg break-words">{check.message}</span>
-                      ) : reported?.error ? (
-                        <span className="font-body text-body-sm text-status-error-fg break-words">{reported.error.message}</span>
-                      ) : reported?.user ? (
-                        <span className="font-body text-body-sm text-light-on-surface-variant">
-                          Connecté en tant que <span className="font-mono text-mono-xs">{reported.user.name || reported.user.id}</span>
-                        </span>
-                      ) : null}
+                          {reported?.remote && (
+                            <span className="font-mono text-mono-xs text-light-on-surface break-all">{reported.remote}</span>
+                          )}
+                        </div>
+                        <dl className="grid grid-cols-[auto_1fr] gap-x-gutter-md gap-y-0.5 font-body text-body-sm text-light-on-surface-variant">
+                          <dt>Dossier local</dt>
+                          <dd className="font-mono text-mono-xs break-all">{source.repository}</dd>
+                          <dt>Branche de base</dt>
+                          <dd className="font-mono text-mono-xs">{source.base_ref || 'HEAD'}</dd>
+                          <dt>
+                            <label htmlFor={`source-agent-${source.id}`}>Agent</label>
+                          </dt>
+                          <dd>
+                            <select
+                              id={`source-agent-${source.id}`}
+                              aria-label={`Agent pour ${source.id}`}
+                              value={source.profile || 'dcode'}
+                              disabled={dirty || updatingAgent === source.id}
+                              title={dirty ? "Enregistrez ou annulez d'abord les modifications du JSON." : undefined}
+                              onChange={(e) => changeSourceAgent(source.id, e.target.value)}
+                              className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-sm py-0.5 font-mono text-mono-xs text-light-on-surface focus:border-light-primary focus:outline-none disabled:opacity-60"
+                            >
+                              {agentOptions(source.profile || 'dcode').map((option) => (
+                                <option key={option.id} value={option.id}>
+                                  {option.label}
+                                </option>
+                              ))}
+                            </select>
+                          </dd>
+                          <dt>Tickets</dt>
+                          <dd>
+                            {own.length} suivi{own.length > 1 ? 's' : ''}, dont {launchable} lançable{launchable > 1 ? 's' : ''}
+                          </dd>
+                          <dt>Token</dt>
+                          <dd>
+                            {(() => {
+                              const ref = reported?.secret;
+                              if (!ref) return '—';
+                              const name = ref.startsWith('keyring:') ? ref.slice('keyring:'.length) : null;
+                              const saved = name ? savedSecrets.find((item) => item.name === name) : undefined;
+                              return (
+                                <>
+                                  <span className="font-mono text-mono-xs">{name ?? ref}</span>
+                                  {saved && (saved.exists ? ' ✓ dans le coffre' : ' ✕ absent du coffre')}
+                                </>
+                              );
+                            })()}
+                          </dd>
+                          <dt>Workflow</dt>
+                          <dd className="font-mono text-mono-xs break-all">{source.workflow}</dd>
+                        </dl>
+                        {check?.status === 'ok' ? (
+                          <span className="font-body text-body-sm text-status-success-fg">
+                            Connecté en tant que <span className="font-mono text-mono-xs">{check.identity}</span>
+                            {check.boards.length > 0 && (
+                              <>
+                                {' '}· Boards : <span className="font-mono text-mono-xs">{check.boards.join(', ')}</span>
+                              </>
+                            )}
+                          </span>
+                        ) : check?.status === 'error' ? (
+                          <span className="font-body text-body-sm text-status-error-fg break-words">{check.message}</span>
+                        ) : reported?.error ? (
+                          <span className="font-body text-body-sm text-status-error-fg break-words">{reported.error.message}</span>
+                        ) : reported?.user ? (
+                          <span className="font-body text-body-sm text-status-success-fg">
+                            Connecté en tant que <span className="font-mono text-mono-xs">{reported.user.name || reported.user.id}</span>
+                          </span>
+                        ) : (
+                          <span className="font-body text-body-sm text-light-on-surface-variant">Connexion pas encore établie.</span>
+                        )}
+                      </div>
+                      <div className="shrink-0 flex flex-wrap items-center gap-gutter-sm">
+                        <button
+                          type="button"
+                          disabled={check?.status === 'checking'}
+                          onClick={() => verify(source.id)}
+                          className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
+                        >
+                          {check?.status === 'checking' ? 'Vérification...' : 'Vérifier la connexion'}
+                        </button>
+                        {removing === source.id ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={dirty}
+                              onClick={() => removeSource(source.id)}
+                              className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-status-error-bg text-status-error-fg border border-status-error-fg font-label text-label-md whitespace-nowrap disabled:opacity-60"
+                            >
+                              Confirmer le retrait
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRemoving(null)}
+                              className="font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface"
+                            >
+                              Annuler
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={dirty}
+                            title={dirty ? "Enregistrez ou annulez d'abord les modifications du JSON." : undefined}
+                            onClick={() => setRemoving(source.id)}
+                            className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded text-status-error-fg font-label text-label-md whitespace-nowrap hover:bg-status-error-bg transition-colors duration-100 disabled:opacity-60"
+                          >
+                            Retirer
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={check?.status === 'checking'}
-                      onClick={() => verify(source.id)}
-                      className="shrink-0 inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
-                    >
-                      {check?.status === 'checking' ? 'Vérification...' : 'Vérifier la connexion et les boards'}
-                    </button>
-                  </div>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           )}
         </div>
       </section>
@@ -360,6 +577,7 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
             <input
               id="secret-name"
               type="text"
+              {...technicalInput}
               value={secretName}
               placeholder="gitlab-personal"
               onChange={(e) => setSecretName(e.target.value)}
@@ -392,6 +610,29 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
         </div>
 
         <FeedbackLine feedback={secretFeedback} />
+
+        <div className="flex flex-col gap-gutter-sm">
+          <h3 className="font-title text-title-sm text-light-on-surface">Secrets enregistrés</h3>
+          {savedSecrets.length === 0 ? (
+            <p className="font-body text-body-sm text-light-on-surface-variant">
+              Aucun secret connu. Ceux enregistrés ici ou par « Ajouter une source » apparaissent dans cette liste.
+            </p>
+          ) : (
+            <ul aria-label="Secrets enregistrés" className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
+              {savedSecrets.map((item) => (
+                <li key={item.name} className="px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-md">
+                  <span className={`font-mono text-mono-sm ${item.exists ? 'text-light-on-surface' : 'text-status-error-fg'}`}>
+                    {item.exists ? '✓' : '✕'} {item.name}
+                    {!item.exists && ' (absent du coffre)'}
+                  </span>
+                  <span className="font-body text-body-sm text-light-on-surface-variant">
+                    {item.sources.length ? `Utilisé par : ${item.sources.join(', ')}` : 'Utilisé par aucune source'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </section>
 
       {/* Section 3 : Environnement d'exécution */}
@@ -434,8 +675,13 @@ export function ConfigurationView({ state, onSaved, onRefresh, isRefreshing }: C
               <ul className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
                 {doctor.checks.map((item) => (
                   <li key={item.name} className="px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-md">
-                    <span className={`font-body text-body-md font-medium ${item.ready ? 'text-status-success-fg' : 'text-status-error-fg'}`}>
-                      {item.ready ? '✓' : '✕'} {item.name}
+                    <span
+                      className={`font-body text-body-md font-medium ${
+                        item.ready ? 'text-status-success-fg' : item.optional ? 'text-light-on-surface-variant' : 'text-status-error-fg'
+                      }`}
+                    >
+                      {item.ready ? '✓' : item.optional ? '–' : '✕'} {item.name}
+                      {item.optional && !item.ready && ' (profil non utilisé par une source)'}
                     </span>
                     {item.command && (
                       <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{item.command.join(' ')}</span>
