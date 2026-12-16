@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { ActivityEntry, Run, Ticket } from '../../types/factory';
 import { activityEntries, formatTime, modeLabel, parseUnifiedDiff } from '../../utils/formatters';
+import { Markdown } from '../../utils/markdown';
 import { ExportLinks } from './links';
 
 const panelClass = 'py-gutter-lg flex flex-col';
@@ -35,9 +36,13 @@ export function ResultTab({ run, mode, branch }: { run: Run | null; mode: string
     <div role="tabpanel" id="panel-resultat" aria-labelledby="tab-resultat" tabIndex={0} className={`${panelClass} gap-gutter-lg`}>
       <div className="flex flex-col gap-gutter-md">
         <h3 className="font-headline text-headline-sm text-light-on-surface">Compte rendu de l&apos;agent</h3>
-        <p className="font-body text-body-md text-light-on-surface max-w-prose whitespace-pre-wrap break-words text-pretty">
-          {run?.final_message || (run ? 'Le compte rendu apparaîtra après l’exécution.' : 'Aucune exécution pour ce ticket.')}
-        </p>
+        {run?.final_message ? (
+          <Markdown text={run.final_message} />
+        ) : (
+          <p className="font-body text-body-md text-light-on-surface-variant max-w-prose">
+            {run ? 'Le compte rendu apparaîtra après l’exécution.' : 'Aucune exécution pour ce ticket.'}
+          </p>
+        )}
       </div>
 
       {run && (
