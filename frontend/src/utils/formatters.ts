@@ -1,4 +1,5 @@
-import type { ActivityEntry, DiffFile, Run, RunEvent } from '../types/factory';
+import type { ToolCallContent, ToolCallLocation, ToolKind } from '@agentclientprotocol/sdk';
+import type { ActivityEntry, AgentPlanStep, DiffFile, Run, RunEvent } from '../types/factory';
 
 export const statusLabel: Record<string, string> = {
   detected: 'À examiner',
@@ -95,27 +96,73 @@ const eventLabel: Record<string, [string, ActivityEntry['tone']]> = {
   cleanup_failed: ['Nettoyage de l’espace de travail impossible', 'error'],
 };
 
+const toolKindLabel: Partial<Record<ToolKind, string>> = {
+  read: 'Lecture',
+  edit: 'Modification',
+  delete: 'Suppression',
+  move: 'Déplacement',
+  search: 'Recherche',
+  execute: 'Commande',
+  fetch: 'Téléchargement',
+};
+
+function lineCount(text?: string | null) {
+  return text ? text.split('\n').length : 0;
+}
+
+/** The files an agent action touched, with the size of its edits: "a.py (+3 −1), b.py". */
+export function toolDetail(locations?: ToolCallLocation[] | null, content?: ToolCallContent[] | null): string | undefined {
+  const files = new Map<string, string>();
+  for (const item of content ?? []) {
+    if (item.type !== 'diff') continue;
+    const added = lineCount(item.newText);
+    const removed = lineCount(item.oldText);
+    files.set(item.path, `${item.path} (+${added} −${removed})`);
+  }
+  for (const location of locations ?? []) {
+    if (!files.has(location.path)) files.set(location.path, location.line ? `${location.path}:${location.line}` : location.path);
+  }
+  const values = [...files.values()];
+  if (!values.length) return undefined;
+  return values.length > 4 ? `${values.slice(0, 4).join(', ')} et ${values.length - 4} autre(s)` : values.join(', ');
+}
+
+interface ToolState {
+  title?: string;
+  kind?: ToolKind | null;
+}
+
 /** Turns raw run events into readable log lines; streamed text and empty progress are left out. */
 export function activityEntries(events: RunEvent[] = []): ActivityEntry[] {
-  const titles: Record<string, string> = {};
+  const tools: Record<string, ToolState> = {};
   const entries: ActivityEntry[] = [];
   for (const event of events) {
     let [text, tone]: [string | null, ActivityEntry['tone']] = eventLabel[event.event] || [event.event, 'default'];
+    let detail: string | undefined;
     if (event.event === 'agent_update') {
-      const data = event.data || {};
-      const id = data.toolCallId;
-      if (data.title && id) titles[id] = data.title;
+      const data = event.data;
+      text = null;
       tone = 'default';
-      if (data.sessionUpdate === 'tool_call') {
-        text = data.title || 'Action de l’agent';
+      if (data?.sessionUpdate === 'tool_call') {
+        tools[data.toolCallId] = { title: data.title, kind: data.kind };
+        const label = data.kind ? toolKindLabel[data.kind] : undefined;
+        text = data.title || label || 'Action de l’agent';
+        if (label && data.title && !data.title.startsWith(label)) text = `${label} · ${data.title}`;
         tone = 'info';
-      } else if (data.sessionUpdate === 'tool_call_update') {
-        const name = titles[id] || 'Action';
+        detail = toolDetail(data.locations, data.content);
+      } else if (data?.sessionUpdate === 'tool_call_update') {
+        const tool = (tools[data.toolCallId] ??= {});
+        if (data.title) tool.title = data.title;
+        if (data.kind) tool.kind = data.kind;
+        const name = tool.title || 'Action';
+        detail = toolDetail(data.locations, data.content);
         if (data.status === 'completed') [text, tone] = [`✓ ${name}`, 'success'];
         else if (data.status === 'failed') [text, tone] = [`✕ ${name}`, 'error'];
         else text = data.title || null;
-      } else if (data.sessionUpdate === 'plan') text = 'Plan mis à jour';
-      else text = null;
+      } else if (data?.sessionUpdate === 'plan') {
+        const done = data.entries.filter((entry) => entry.status === 'completed').length;
+        text = `Plan de l’agent : ${done}/${data.entries.length} étape(s) terminée(s)`;
+      }
     } else if (event.event === 'session_started' && Array.isArray(event.mcp_servers) && event.mcp_servers.length) {
       text = `Agent démarré avec les serveurs MCP : ${event.mcp_servers.join(', ')}`;
     } else if (event.event === 'mcp_servers_skipped') {
@@ -141,9 +188,18 @@ export function activityEntries(events: RunEvent[] = []): ActivityEntry[] {
       text = `Exécution terminée : ${statusLabel[event.status] || event.status}`;
       tone = ['failed', 'interrupted'].includes(event.status) ? 'error' : 'default';
     }
-    if (text) entries.push({ at: event.at, text, tone });
+    if (text) entries.push(detail ? { at: event.at, text, tone, detail } : { at: event.at, text, tone });
   }
   return entries;
+}
+
+/** The agent's latest plan of work: each ACP `plan` update replaces the whole list. */
+export function agentPlan(events: RunEvent[] = []): AgentPlanStep[] {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const data = events[index].event === 'agent_update' ? events[index].data : undefined;
+    if (data?.sessionUpdate === 'plan') return data.entries.map(({ content, status }) => ({ content, status }));
+  }
+  return [];
 }
 
 /** Splits a `git diff` / `git format-patch` text into files with their lines. */

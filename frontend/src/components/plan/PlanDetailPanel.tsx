@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api';
 import type { Plan, PlanVersion, RunEvent, Ticket } from '../../types/factory';
-import { activityEntries, formatTime } from '../../utils/formatters';
+import { activityEntries, agentPlan, formatTime } from '../../utils/formatters';
 import { lineDiff } from '../../utils/lineDiff';
 import { Markdown } from '../../utils/markdown';
 import { Icon } from '../Icon';
 import { StatusBadge } from '../StatusBadge';
 import { primaryButton, secondaryButton } from '../ticket/buttons';
-import { ActivityLog } from '../ticket/tabs';
+import { ActivityLog, AgentPlanSteps } from '../ticket/tabs';
 
 /** What the operator can do with plans; each call reports whether the backend accepted it. */
 export interface PlanHandlers {
@@ -161,11 +161,13 @@ export function PlanDetailPanel({ plan, ticket, busy, handlers, tick = 0, onOpen
 /** Shown while the agent works: a visible sign of progress and its latest actions. */
 function GenerationProgress({ plan, events }: { plan: Plan; events: RunEvent[] | null }) {
   // Only the current generation: the log keeps the earlier ones too.
-  const entries = useMemo(() => {
+  const current = useMemo(() => {
     const all = events ?? [];
     const start = all.map((e) => e.event).lastIndexOf('generation_started');
-    return activityEntries(start >= 0 ? all.slice(start) : all);
+    return start >= 0 ? all.slice(start) : all;
   }, [events]);
+  const entries = useMemo(() => activityEntries(current), [current]);
+  const steps = useMemo(() => agentPlan(current), [current]);
   return (
     <div
       role="status"
@@ -178,6 +180,7 @@ function GenerationProgress({ plan, events }: { plan: Plan; events: RunEvent[] |
           {plan.generation?.comment ? 'L’agent révise le plan…' : 'L’agent rédige le plan…'}
         </span>
       </div>
+      {steps.length > 0 && <AgentPlanSteps steps={steps} />}
       {entries.length === 0 ? (
         <p className="font-body text-body-sm text-light-on-surface-variant">
           {events ? 'En attente des premières actions de l’agent.' : 'Chargement du journal…'}

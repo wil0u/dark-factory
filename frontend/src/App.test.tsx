@@ -6,17 +6,18 @@ import * as apiModule from './api';
 import { safeUrl } from './api';
 import { TicketDetailPanel } from './components/TicketDetailPanel';
 import type { DetailTab, Run, Ticket } from './types/factory';
-import { activityEntries, parseUnifiedDiff } from './utils/formatters';
+import { activityEntries, agentPlan, parseUnifiedDiff } from './utils/formatters';
 import { githubRepository, sourceId } from './components/AddSourceForm';
 import { ConfigurationView } from './views/configuration/ConfigurationView';
 import { TicketsView } from './views/TicketsView';
 import { parseRoute, routeHref } from './router';
 import { PlanDetailPanel, type PlanHandlers } from './components/plan/PlanDetailPanel';
 import type { Plan } from './types/factory';
+import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { lineDiff } from './utils/lineDiff';
 import { Markdown } from './utils/markdown';
 import { CreateTicketForm, creatableSources } from './components/CreateTicketForm';
-import { ResultTab } from './components/ticket/tabs';
+import { ActivityLog, AgentPlanSteps, ResultTab } from './components/ticket/tabs';
 
 afterEach(() => {
   cleanup();
@@ -226,11 +227,11 @@ describe('configuration', () => {
 describe('formatting run data', () => {
   it('logs readable actions instead of one line per streamed word', () => {
     const at = '2026-12-12T11:12:25Z';
-    const update = (data: Record<string, unknown>) => ({ at, event: 'agent_update', data });
+    const update = (data: SessionUpdate) => ({ at, event: 'agent_update', data });
     expect(
       activityEntries([
         { at, event: 'session_started' },
-        update({ sessionUpdate: 'agent_message_chunk', content: { text: 'mot' } }),
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'mot' } }),
         update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Terminal' }),
         update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', title: 'python -m unittest' }),
         update({ sessionUpdate: 'tool_call_update', toolCallId: 't1' }),
@@ -244,6 +245,57 @@ describe('formatting run data', () => {
       ['✓ python -m unittest', 'success'],
       ['✕ pytest -q', 'error'],
     ]);
+  });
+
+  it('shows what each agent action touched, and its own plan of work', () => {
+    const at = '2026-12-12T11:12:25Z';
+    const update = (data: SessionUpdate) => ({ at, event: 'agent_update', data });
+    const events = [
+      update({ sessionUpdate: 'tool_call', toolCallId: 'r', title: 'README.md', kind: 'read', locations: [{ path: 'README.md', line: 12 }] }),
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'e',
+        title: 'Modifier greet.py',
+        kind: 'edit',
+        content: [{ type: 'diff', path: 'greet.py', oldText: 'a', newText: 'a\nb\nc' }],
+      }),
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'e', status: 'completed' }),
+      update({
+        sessionUpdate: 'plan',
+        entries: [
+          { content: 'Lire le code', priority: 'high', status: 'completed' },
+          { content: 'Écrire greet', priority: 'high', status: 'in_progress' },
+        ],
+      }),
+      update({
+        sessionUpdate: 'plan',
+        entries: [
+          { content: 'Lire le code', priority: 'high', status: 'completed' },
+          { content: 'Écrire greet', priority: 'high', status: 'completed' },
+          { content: 'Tester', priority: 'medium', status: 'pending' },
+        ],
+      }),
+    ];
+    expect(activityEntries(events).map(({ text, detail }) => [text, detail])).toEqual([
+      ['Lecture · README.md', 'README.md:12'],
+      ['Modification · Modifier greet.py', 'greet.py (+3 −1)'],
+      ['✓ Modifier greet.py', undefined],
+      ['Plan de l’agent : 1/2 étape(s) terminée(s)', undefined],
+      ['Plan de l’agent : 2/3 étape(s) terminée(s)', undefined],
+    ]);
+    // Each plan update replaces the list: only the latest one is shown.
+    const steps = agentPlan(events);
+    expect(steps.map((step) => step.status)).toEqual(['completed', 'completed', 'pending']);
+
+    render(
+      <>
+        <AgentPlanSteps steps={steps} />
+        <ActivityLog entries={activityEntries(events)} />
+      </>
+    );
+    expect(screen.getByRole('region', { name: 'Étapes de l’agent' }).textContent).toContain('2/3');
+    expect(screen.getByLabelText('Tester (à faire)')).toBeTruthy();
+    expect(screen.getByText('greet.py (+3 −1)')).toBeTruthy();
   });
 
   it('splits a format-patch export into files', () => {
