@@ -318,7 +318,7 @@ class Orchestrator:
             and run["issue_fingerprint"] == issue.fingerprint()
             and run["workflow_hash"] == entry["workflow"].hash
             and run["routing_hash"] == digest(entry["source"].model_dump())
-            and run["profile_hash"] == digest(self.profile(entry["source"]).model_dump())
+            and run["profile_hash"] == profile_hash(self.profile(entry["source"]))
         )
 
     async def decide(self, issue_id: str, action: str, message=""):
@@ -390,7 +390,7 @@ class Orchestrator:
                 "issue_fingerprint": issue.fingerprint(),
                 "workflow_hash": workflow.hash,
                 "routing_hash": digest(source.model_dump()),
-                "profile_hash": digest(profile.model_dump()),
+                "profile_hash": profile_hash(profile),
                 "base_sha": sha,
                 "workspace_key": key,
                 "approved_at": now(),
@@ -538,7 +538,22 @@ class Orchestrator:
                     await backend.reap()
                     self.reaped = True
             env = {key: self.secrets.resolve(ref) for key, ref in profile.secret_env.items()}
-            secret_values = list(env.values())
+            mcp_servers = [
+                (
+                    server,
+                    {
+                        **server.env,
+                        **{key: self.secrets.resolve(ref) for key, ref in server.secret_env.items()},
+                    },
+                )
+                for server in profile.mcp_servers
+            ]
+            secret_values = list(env.values()) + [
+                value
+                for server, server_env in mcp_servers
+                for key, value in server_env.items()
+                if key in server.secret_env
+            ]
             await event({"event": "preparing_workspace"})
             workspace = await backend.prepare(run["workspace_key"], source, run["base_sha"])
             run["workspace"] = workspace.model_dump()
@@ -548,7 +563,9 @@ class Orchestrator:
                 await backend.hook(name, workflow.config.hooks.after_create, workflow.config.hooks.timeout_ms)
             if workflow.config.hooks.before_run:
                 await backend.hook(name, workflow.config.hooks.before_run, workflow.config.hooks.timeout_ms)
-            session = self.session_factory(backend, name, profile, workflow.config.agent, event)
+            session = self.session_factory(
+                backend, name, profile, workflow.config.agent, event, mcp_servers=mcp_servers
+            )
             await session.start()
             for turn in range(workflow.config.agent.max_turns):
                 run["turn_count"] += 1
@@ -754,6 +771,14 @@ class Orchestrator:
                 for key, error in self.source_errors.items()
             ],
         }
+
+
+def profile_hash(profile):
+    """Fingerprint of the profile in an approval: a change to the agent's setup invalidates it.
+
+    An empty MCP list is left out so approvals given before MCP support stay valid.
+    """
+    return digest(profile.model_dump(exclude=set() if profile.mcp_servers else {"mcp_servers"}))
 
 
 def source_summary(workflow):

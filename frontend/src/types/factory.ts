@@ -105,10 +105,28 @@ export interface FactoryState {
   }[];
 }
 
+/** An MCP server (stdio) the agent starts for its session. */
+export interface McpServer {
+  name: string;
+  command: string;
+  args?: string[];
+  /** Plain values. */
+  env?: Record<string, string>;
+  /** Variable name -> secret reference (keyring:name or $ENV_NAME). */
+  secret_env?: Record<string, string>;
+}
+
+export interface AgentProfile {
+  id: string;
+  command: string[];
+  mcp_servers?: McpServer[];
+  [key: string]: unknown;
+}
+
 export interface Settings {
   execution_mode: ExecutionMode;
   sources: { id: string; workflow: string; repository: string; base_ref?: string; profile?: string }[];
-  profiles: { id: string; command: string[]; [key: string]: unknown }[];
+  profiles: AgentProfile[];
   [key: string]: unknown;
 }
 

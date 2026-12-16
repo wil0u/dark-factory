@@ -86,7 +86,9 @@ def main(argv=None):
         agent_main(arguments[1])
         return
     parser = argparse.ArgumentParser(description="Dark Factory — approved coding work over ACP")
-    parser.add_argument("command", choices=["serve", "desktop", "doctor"], nargs="?", default="desktop")
+    parser.add_argument(
+        "command", choices=["serve", "desktop", "doctor", "mcp"], nargs="?", default="desktop"
+    )
     parser.add_argument("workflow", nargs="?", help="Optional WORKFLOW.md for a single source")
     parser.add_argument("--repository", help="Local Git repository for a positional workflow")
     parser.add_argument("--base-ref", default="HEAD")
@@ -101,6 +103,11 @@ def main(argv=None):
     directory = (
         args.data_dir or user_data_path("DarkFactory-Demo" if args.demo else "DarkFactory", appauthor=False)
     ).resolve()
+    if args.command == "mcp":
+        # stdout carries the protocol: nothing else may print, and the app's log file stays its own.
+        from .mcp_server import main as mcp_main
+
+        raise SystemExit(mcp_main(directory))
     directory.mkdir(parents=True, exist_ok=True)
     configure_logging(directory)
     if args.command == "doctor":

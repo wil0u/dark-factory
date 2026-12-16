@@ -16,9 +16,16 @@ RUN_INDEXES = {"id", "status", "issue_id", "workspace_key"}
 class Store:
     """Local operator journal. Only the orchestrator writes issue/run decisions."""
 
-    def __init__(self, directory: Path):
-        directory.mkdir(parents=True, exist_ok=True)
+    def __init__(self, directory: Path, *, readonly: bool = False):
         self.directory = directory
+        if readonly:
+            # Readers beside the app (the MCP server) never create, migrate or write the journal.
+            path = (directory / "factory.sqlite").resolve()
+            if not path.exists():
+                raise FileNotFoundError(path)
+            self.db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, check_same_thread=False)
+            return
+        directory.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(directory / "factory.sqlite", check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
