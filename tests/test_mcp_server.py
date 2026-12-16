@@ -179,7 +179,7 @@ def test_protocol_messages(tmp_path):
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
     assert server.handle({"jsonrpc": "2.0", "id": 4, "method": "resources/list"})["error"]["code"] == -32601
     unknown = server.handle(
-        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "create_ticket"}}
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "search_logs"}}
     )
     assert unknown["error"]["code"] == -32602
 
@@ -213,3 +213,146 @@ def test_cli_speaks_mcp_on_stdio_without_writing_the_journal(tmp_path):
     assert responses[2]["result"]["structuredContent"]["identifier"] == "#1"
     assert (tmp_path / "factory.sqlite").read_bytes() == before
     assert not (tmp_path / "factory.log").exists()
+
+
+class FakeTracker:
+    can_create = True
+
+    def __init__(self, config):
+        self.config, self.created, self.closed, self.user_read = config, [], False, False
+
+    async def current_user(self):
+        self.user_read = True
+        return {"id": "me"}
+
+    async def create_issue(self, title, description, labels):
+        from dark_factory.domain import Issue
+
+        assert self.user_read
+        self.created.append((title, description, labels))
+        return Issue(
+            id="9",
+            identifier="#9",
+            title=title,
+            state="open",
+            dispatchable=True,
+            url="https://example.test/9",
+            labels=[*labels, "dark-factory"],
+        )
+
+    async def close(self):
+        self.closed = True
+
+
+def sources(tmp_path, *ids, kind="github"):
+    from dark_factory.domain import Settings, Source
+
+    workflow = tmp_path / "WORKFLOW.md"
+    workflow.write_text(
+        "---\ntracker:\n  kind: " + kind + "\n  provider:\n    repository: o/r\n"
+        "    token_ref: keyring:github\n  active_states: [open]\n  terminal_states: [closed]\n---\nDo it.\n",
+        encoding="utf-8",
+    )
+    store = Store(tmp_path)
+    store.save_settings(
+        Settings(sources=[Source(id=i, workflow=str(workflow), repository=str(tmp_path)) for i in ids])
+    )
+    store.close()
+
+
+def writer(tmp_path):
+    made = []
+
+    def factory(config):
+        made.append(FakeTracker(config))
+        return made[-1]
+
+    return Server(FactoryTools(tmp_path, allow_write=True, tracker_factory=factory)), made
+
+
+def test_create_ticket_is_off_without_allow_write(tmp_path):
+    journal(tmp_path)
+    server = Server(FactoryTools(tmp_path))
+    names = {
+        t["name"]
+        for t in server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+    }
+    assert "create_ticket" not in names
+    refused = call(server, "create_ticket", {"title": "New"})
+    assert refused["isError"] and "--allow-write" in refused["content"][0]["text"]
+
+
+def test_create_ticket_opens_it_on_the_source_tracker(tmp_path):
+    journal(tmp_path)
+    sources(tmp_path, "api")
+    before = (tmp_path / "factory.sqlite").read_bytes()
+    server, made = writer(tmp_path)
+    tools = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+    create = next(t for t in tools if t["name"] == "create_ticket")
+    assert create["annotations"]["readOnlyHint"] is False
+    init = server.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})["result"]
+    assert "create_ticket" in init["instructions"]
+
+    created = call(
+        server, "create_ticket", {"title": "  Add export  ", "description": "CSV", "labels": ["ux", " "]}
+    )
+    assert not created["isError"], created
+    value = created["structuredContent"]
+    assert (value["identifier"], value["source"], value["url"]) == ("#9", "api", "https://example.test/9")
+    assert made[0].created == [("Add export", "CSV", ["ux"])]
+    assert made[0].closed
+    assert made[0].config.kind == "github"
+    assert (tmp_path / "factory.sqlite").read_bytes() == before  # The tracker, never the journal.
+
+
+def test_create_ticket_chooses_among_several_sources(tmp_path):
+    sources(tmp_path, "api", "web")
+    server, made = writer(tmp_path)
+    ambiguous = call(server, "create_ticket", {"title": "New"})
+    assert ambiguous["isError"] and "api, web" in ambiguous["content"][0]["text"]
+    assert call(server, "create_ticket", {"title": "New", "source": "nope"})["isError"]
+    assert (
+        call(server, "create_ticket", {"title": "New", "source": "web"})["structuredContent"]["source"]
+        == "web"
+    )
+    assert len(made) == 1
+    assert call(server, "create_ticket", {"title": "   ", "source": "web"})["isError"]
+
+
+def test_create_ticket_reports_tracker_failures_without_details(tmp_path):
+    sources(tmp_path, "api")
+
+    class Failing(FakeTracker):
+        async def create_issue(self, title, description, labels):
+            raise RuntimeError("https://token@example.test leaked")
+
+    class ReadOnly(FakeTracker):
+        can_create = False
+
+    for tracker, expected in ((Failing, "(RuntimeError)"), (ReadOnly, "cannot create")):
+        server = Server(FactoryTools(tmp_path, allow_write=True, tracker_factory=tracker))
+        failed = call(server, "create_ticket", {"title": "New"})
+        assert failed["isError"] and expected in failed["content"][0]["text"]
+        assert "token" not in failed["content"][0]["text"]
+
+
+def test_create_ticket_refuses_demo_sources(tmp_path):
+    sources(tmp_path, "demo", kind="demo")
+    server, made = writer(tmp_path)
+    assert call(server, "create_ticket", {"title": "New"})["isError"]
+    assert made == []
+
+
+def test_cli_allow_write_offers_create_ticket(tmp_path):
+    journal(tmp_path)
+    listing = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
+    for flags, offered in (([], False), (["--allow-write"], True)):
+        done = subprocess.run(
+            [sys.executable, "-m", "dark_factory", "mcp", "--data-dir", str(tmp_path), *flags],
+            input=listing.encode(),
+            capture_output=True,
+            timeout=60,
+        )
+        assert done.returncode == 0, done.stderr
+        names = {t["name"] for t in json.loads(done.stdout)["result"]["tools"]}
+        assert ("create_ticket" in names) is offered

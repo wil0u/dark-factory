@@ -128,6 +128,11 @@ def main(argv=None):
     )
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--open", action="store_true", help="Open the browser when serving")
+    parser.add_argument(
+        "--allow-write",
+        action="store_true",
+        help="mcp: also offer create_ticket, which opens tickets on the sources' trackers",
+    )
     parser.add_argument("--smoke-test-output", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(arguments)
     directory = (
@@ -137,7 +142,7 @@ def main(argv=None):
         # stdout carries the protocol: nothing else may print, and the app's log file stays its own.
         from .mcp_server import main as mcp_main
 
-        raise SystemExit(mcp_main(directory))
+        raise SystemExit(mcp_main(directory, allow_write=args.allow_write))
     directory.mkdir(parents=True, exist_ok=True)
     configure_logging(directory)
     if args.command == "doctor":
