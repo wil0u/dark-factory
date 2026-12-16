@@ -287,9 +287,7 @@ async def discover_models(command, env, cwd, timeout):
 
 
 class ACPSession:
-    def __init__(
-        self, backend, name, profile, config, emit, mcp_servers=(), *, read_only=False, model=None
-    ):
+    def __init__(self, backend, name, profile, config, emit, mcp_servers=(), *, read_only=False, model=None):
         self.backend, self.profile = backend, profile.with_model(model)
         self.name, self.config, self.emit = name, config, emit
         self.read_only = read_only
