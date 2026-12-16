@@ -16,6 +16,7 @@ import type { Plan } from './types/factory';
 import { lineDiff } from './utils/lineDiff';
 import { Markdown } from './utils/markdown';
 import { CreateTicketForm, creatableSources } from './components/CreateTicketForm';
+import { ResultTab } from './components/ticket/tabs';
 
 afterEach(() => {
   cleanup();
@@ -701,6 +702,13 @@ describe('plans', () => {
     expect(screen.getByText('<script>x()</script>')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'lien' })).toBeNull();
     expect(screen.getByRole('link', { name: 'doc' }).getAttribute('href')).toBe('https://example.com/');
+  });
+
+  it('renders the agent report as Markdown in the result tab', () => {
+    render(<ResultTab run={{ ...run, final_message: '## Résumé\n\n- **greet** ajouté\n- tests verts' }} mode="local" />);
+    expect(screen.getByRole('heading', { name: 'Résumé' })).toBeTruthy();
+    expect(screen.getByText('greet').tagName).toBe('STRONG');
+    expect(screen.queryByText(/## Résumé/)).toBeNull();
   });
 
   it('diffs two versions line by line', () => {
