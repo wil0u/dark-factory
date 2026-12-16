@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import type { ActivityEntry, Run, Ticket } from '../../types/factory';
-import { activityEntries, formatTime, modeLabel, parseUnifiedDiff } from '../../utils/formatters';
+import type { ActivityEntry, AgentPlanStep, Run, Ticket } from '../../types/factory';
+import { activityEntries, agentPlan, formatTime, modeLabel, parseUnifiedDiff } from '../../utils/formatters';
 import { Markdown } from '../../utils/markdown';
 import { ExportLinks } from './links';
 
@@ -184,12 +184,14 @@ export function DiffTab({ run, diff }: { run: Run | null; diff: { text: string; 
 
 export function ActivityTab({ run, detail, duration }: { run: Run | null; detail: Run | null; duration: string }) {
   const activity = useMemo(() => activityEntries(detail?.events), [detail?.events]);
+  const steps = useMemo(() => agentPlan(detail?.events), [detail?.events]);
   return (
     <div role="tabpanel" id="panel-activite" aria-labelledby="tab-activite" tabIndex={0} className={`${panelClass} gap-gutter-md`}>
       <div className="flex items-center justify-between gap-gutter-md">
         <h3 className="font-headline text-headline-sm text-light-on-surface">Journal de l&apos;exécution</h3>
         {run?.started_at && <span className="font-mono text-mono-xs text-light-on-surface-variant tabular-nums">Durée : {duration}</span>}
       </div>
+      {steps.length > 0 && <AgentPlanSteps steps={steps} />}
       {!run ? (
         <p className="font-body text-body-sm text-light-on-surface-variant">Aucune exécution.</p>
       ) : activity.length === 0 ? (
@@ -219,10 +221,46 @@ export function ActivityLog({ entries }: { entries: ActivityEntry[] }) {
         return (
           <li key={index} className="flex items-baseline gap-gutter-md">
             <time className="font-mono text-mono-xs text-light-on-surface-variant tabular-nums shrink-0">{formatTime(entry.at)}</time>
-            <span className={`${toneClass} break-words min-w-0`}>{entry.text}</span>
+            <span className="flex flex-col min-w-0">
+              <span className={`${toneClass} break-words`}>{entry.text}</span>
+              {entry.detail && <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{entry.detail}</span>}
+            </span>
           </li>
         );
       })}
     </ol>
+  );
+}
+
+const STEP_MARK: Record<AgentPlanStep['status'], string> = { completed: '✓', in_progress: '▸', pending: '○' };
+const STEP_LABEL: Record<AgentPlanStep['status'], string> = { completed: 'terminée', in_progress: 'en cours', pending: 'à faire' };
+
+/** The agent's own checklist, as it last announced it. */
+export function AgentPlanSteps({ steps }: { steps: AgentPlanStep[] }) {
+  const done = steps.filter((step) => step.status === 'completed').length;
+  return (
+    <section aria-label="Étapes de l’agent" className="flex flex-col gap-gutter-xs p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low">
+      <h4 className="font-label text-label-md text-light-on-surface">
+        Étapes de l&apos;agent <span className="text-light-on-surface-variant tabular-nums">· {done}/{steps.length}</span>
+      </h4>
+      <ul className="flex flex-col gap-0.5">
+        {steps.map((step, index) => (
+          <li
+            key={index}
+            aria-label={`${step.content} (${STEP_LABEL[step.status]})`}
+            className={`flex items-baseline gap-gutter-sm font-body text-body-sm break-words ${
+              step.status === 'completed'
+                ? 'text-light-on-surface-variant line-through'
+                : step.status === 'in_progress'
+                  ? 'text-light-primary font-medium'
+                  : 'text-light-on-surface'
+            }`}
+          >
+            <span aria-hidden="true" className="font-mono shrink-0 w-3 no-underline">{STEP_MARK[step.status]}</span>
+            <span>{step.content}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

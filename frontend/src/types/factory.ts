@@ -1,3 +1,5 @@
+import type { SessionUpdate } from '@agentclientprotocol/sdk';
+
 export type AppRoute = 'tickets' | 'plans' | 'executions' | 'configuration';
 
 export type DetailTab = 'ticket' | 'resultat' | 'diff' | 'activite';
@@ -52,7 +54,8 @@ export interface Validation {
 export interface RunEvent {
   at: string;
   event: string;
-  data?: Record<string, any>;
+  /** For `agent_update`: the ACP session update, as the agent sent it. */
+  data?: SessionUpdate;
   command?: string[] | string;
   exit_code?: number | null;
   status?: string;
@@ -205,6 +208,14 @@ export interface ActivityEntry {
   at: string;
   text: string;
   tone: 'default' | 'info' | 'success' | 'error';
+  /** What an agent action touched: files, with the lines its edits add and remove. */
+  detail?: string;
+}
+
+/** One step of the agent's own plan of work (ACP `plan` update). */
+export interface AgentPlanStep {
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
 }
 
 export interface SavedSecret {
