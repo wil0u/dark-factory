@@ -191,15 +191,23 @@ export default function App() {
   const planHandlers: PlanHandlers = useMemo(() => {
     const at = (plan: Plan, action = '') => `/plans/${encodeURIComponent(plan.id)}${action}`;
     return {
-      generate: async (ticket) => {
-        const plan = await planCall(ticket.issue.identifier, `/issues/${encodeURIComponent(ticket.id)}/plans`, 'POST', undefined, 'génération du plan lancée');
+      generate: async (ticket, model) => {
+        const plan = await planCall(
+          ticket.issue.identifier,
+          `/issues/${encodeURIComponent(ticket.id)}/plans`,
+          'POST',
+          model ? { model } : undefined,
+          'génération du plan lancée'
+        );
         if (plan) navigate({ view: 'plans', param: plan.id });
       },
       edit: async (plan, content) => Boolean(await planCall(plan.identifier, at(plan), 'PUT', { content }, 'nouvelle version enregistrée')),
-      revise: async (plan, comment) => Boolean(await planCall(plan.identifier, at(plan, '/revise'), 'POST', { comment }, 'révision demandée à l’agent')),
+      revise: async (plan, comment, model) =>
+        Boolean(await planCall(plan.identifier, at(plan, '/revise'), 'POST', model ? { comment, model } : { comment }, 'révision demandée à l’agent')),
       validate: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/validate'), 'POST', undefined, 'plan validé')),
       cancel: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/cancel'), 'POST', undefined, 'génération arrêtée')),
-      implement: (ticket, plan) => handleDecision(ticket, 'approve', '', undefined, plan.id),
+      publish: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/publish'), 'POST', undefined, 'plan publié sur le ticket')),
+      implement: (ticket, plan, model) => handleDecision(ticket, 'approve', '', model || undefined, plan.id),
       open: (planId) => navigate({ view: 'plans', param: planId }),
     };
   }, [planCall, handleDecision]);

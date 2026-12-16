@@ -740,6 +740,7 @@ function planHandlers(): PlanHandlers {
     revise: vi.fn(async () => true),
     validate: vi.fn(async () => true),
     cancel: vi.fn(async () => true),
+    publish: vi.fn(async () => true),
     implement: vi.fn(async () => true),
     open: vi.fn(),
   };
@@ -783,7 +784,7 @@ describe('plans', () => {
 
     await userEvent.type(screen.getByLabelText("Commentaires pour l'agent"), 'Plus court');
     await userEvent.click(screen.getByRole('button', { name: /Demander une révision/ }));
-    expect(handlers.revise).toHaveBeenCalledWith(plan, 'Plus court');
+    expect(handlers.revise).toHaveBeenCalledWith(plan, 'Plus court', '');
 
     await userEvent.click(screen.getByRole('button', { name: /Valider le plan/ }));
     expect(handlers.validate).toHaveBeenCalledWith(plan);
@@ -799,7 +800,7 @@ describe('plans', () => {
     const validated = { ...plan, status: 'validated', validated_version: 2 };
     const { rerender } = render(<PlanDetailPanel plan={validated} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
     await userEvent.click(screen.getByRole('button', { name: /Implémenter avec ce plan/ }));
-    expect(handlers.implement).toHaveBeenCalledWith(ticket, validated);
+    expect(handlers.implement).toHaveBeenCalledWith(ticket, validated, '');
 
     rerender(<PlanDetailPanel plan={validated} ticket={{ ...ticket, status: 'running' }} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
     expect((screen.getByRole('button', { name: /Implémenter avec ce plan/ }) as HTMLButtonElement).disabled).toBe(true);
@@ -835,7 +836,7 @@ describe('plans', () => {
     const handlers = planHandlers();
     const { rerender } = renderPanel({ plans: [], planHandlers: handlers });
     await userEvent.click(screen.getByRole('button', { name: 'Générer un plan' }));
-    expect(handlers.generate).toHaveBeenCalledWith(ticket);
+    expect(handlers.generate).toHaveBeenCalledWith(ticket, '');
 
     const validated = { ...plan, status: 'validated', validated_version: 2 };
     rerender(
@@ -843,13 +844,31 @@ describe('plans', () => {
     );
     expect(screen.getByText('Plan validé (version 2).')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: /Implémenter avec ce plan/ }));
-    expect(handlers.implement).toHaveBeenCalledWith(ticket, validated);
+    expect(handlers.implement).toHaveBeenCalledWith(ticket, validated, '');
     await userEvent.click(screen.getByRole('button', { name: 'Voir le plan' }));
     expect(handlers.open).toHaveBeenCalledWith('plan1');
   });
 
   it('has its own route', () => {
     expect(parseRoute('#/plans/plan1')).toEqual({ view: 'plans', param: 'plan1' });
+  });
+
+  it('publishes the plan on its ticket, once per version', async () => {
+    const handlers = planHandlers();
+    const { rerender } = render(<PlanDetailPanel plan={plan} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
+    expect(screen.getByText(/la version actuelle \(2\)/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Publier sur le ticket' }));
+    expect(handlers.publish).toHaveBeenCalledWith(plan);
+
+    const published = { ...plan, published: { version: 2, validated: false, url: 'https://example.com/tickets/1#c1', published_at: '2026-12-15T10:07:00Z' } };
+    rerender(<PlanDetailPanel plan={published} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
+    expect(screen.getByRole('link', { name: 'voir le commentaire' }).getAttribute('href')).toBe('https://example.com/tickets/1#c1');
+    expect((screen.getByRole('button', { name: 'Publier à nouveau' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Validated afterwards: the validated version is not published yet.
+    rerender(<PlanDetailPanel plan={{ ...published, status: 'validated', validated_version: 2 }} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
+    expect(screen.getByText(/une version plus récente n’est pas publiée/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Publier à nouveau' }) as HTMLButtonElement).disabled).toBe(false);
   });
 });
 
@@ -973,6 +992,38 @@ describe('model choice', () => {
     await userEvent.selectOptions(select, 'demo-standard');
     await userEvent.click(screen.getByRole('button', { name: /Demander une correction/ }));
     expect(onDecision).toHaveBeenCalledWith(reviewing, 'correct', 'Plus court', 'demo-standard');
+  });
+
+  it('chooses a model for each step of a plan', async () => {
+    serveModels();
+    const handlers = planHandlers();
+    const written = { ...plan, model: 'demo-standard', versions: plan.versions.map((v) => ({ ...v, model: 'demo-standard' })) };
+    const { unmount } = render(<PlanDetailPanel plan={written} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
+    expect(screen.getByText(/rédigée par l'agent \(demo-standard\)/)).toBeTruthy();
+    const revision = (await screen.findByLabelText('Modèle')) as HTMLSelectElement;
+    expect(revision.options[0].textContent).toBe('Comme la génération précédente (demo-standard)');
+    await userEvent.selectOptions(revision, 'demo-rapide');
+    await userEvent.type(screen.getByLabelText("Commentaires pour l'agent"), 'Plus court');
+    await userEvent.click(screen.getByRole('button', { name: /Demander une révision/ }));
+    expect(handlers.revise).toHaveBeenCalledWith(written, 'Plus court', 'demo-rapide');
+    unmount();
+
+    const validated = { ...written, status: 'validated', validated_version: 2 };
+    render(<PlanDetailPanel plan={validated} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
+    const implementation = (await screen.findByLabelText('Modèle d’implémentation')) as HTMLSelectElement;
+    expect(implementation.options[0].textContent).toBe('Par défaut de l’agent (demo-standard)');
+    await userEvent.selectOptions(implementation, 'demo-rapide');
+    await userEvent.click(screen.getByRole('button', { name: /Implémenter avec ce plan/ }));
+    expect(handlers.implement).toHaveBeenCalledWith(ticket, validated, 'demo-rapide');
+  });
+
+  it('chooses the planning model from the ticket detail', async () => {
+    serveModels();
+    const handlers = planHandlers();
+    renderPanel({ plans: [], planHandlers: handlers });
+    await userEvent.selectOptions(await screen.findByLabelText('Modèle du plan'), 'demo-rapide');
+    await userEvent.click(screen.getByRole('button', { name: 'Générer un plan' }));
+    expect(handlers.generate).toHaveBeenCalledWith(ticket, 'demo-rapide');
   });
 
   it('hides the selector when the agent cannot change models', async () => {

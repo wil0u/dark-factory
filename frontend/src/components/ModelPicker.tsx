@@ -27,8 +27,8 @@ export function useSourceModels(sourceId: string | undefined) {
 }
 
 /** Label of the empty choice: what the backend picks when no model is sent. */
-export function defaultLabel(models: AgentModels, inherited?: string | null) {
-  if (inherited) return `Comme l’exécution précédente (${inherited})`;
+export function defaultLabel(models: AgentModels, inherited?: string | null, inheritedFrom = 'l’exécution précédente') {
+  if (inherited) return `Comme ${inheritedFrom} (${inherited})`;
   if (models.default_model) return `Par défaut du profil (${models.default_model})`;
   if (models.agent_default) return `Par défaut de l’agent (${models.agent_default})`;
   return 'Par défaut de l’agent';
@@ -40,6 +40,8 @@ export function ModelPicker({
   value,
   onChange,
   inherited,
+  inheritedFrom,
+  label = 'Modèle',
   disabled,
 }: {
   id: string;
@@ -48,6 +50,9 @@ export function ModelPicker({
   onChange: (model: string) => void;
   /** Model of the run a resume or a correction continues. */
   inherited?: string | null;
+  /** What the inherited model comes from, for the empty choice's label. */
+  inheritedFrom?: string;
+  label?: string;
   disabled?: boolean;
 }) {
   const { value: models, loading, refresh } = useSourceModels(sourceId);
@@ -56,7 +61,7 @@ export function ModelPicker({
   return (
     <div className="flex items-center gap-gutter-xs">
       <label htmlFor={id} className="font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
-        Modèle
+        {label}
       </label>
       <select
         id={id}
@@ -65,7 +70,7 @@ export function ModelPicker({
         onChange={(e) => onChange(e.target.value)}
         className="min-w-0 max-w-[16rem] rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-sm py-gutter-xs font-mono text-mono-xs text-light-on-surface focus:border-light-primary focus:outline-none disabled:opacity-60"
       >
-        <option value="">{defaultLabel(models, inherited)}</option>
+        <option value="">{defaultLabel(models, inherited, inheritedFrom)}</option>
         {models.models.map((model) => (
           <option key={model.id} value={model.id}>
             {model.name === model.id ? model.id : `${model.name} (${model.id})`}

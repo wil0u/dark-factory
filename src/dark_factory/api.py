@@ -39,6 +39,13 @@ class PlanEdit(BaseModel):
 
 class PlanComment(BaseModel):
     comment: str = Field(min_length=1, max_length=COMMENT_LIMIT)
+    # Empty: the model that wrote the plan.
+    model: str | None = Field(default=None, max_length=200)
+
+
+class PlanStart(BaseModel):
+    # Empty: the profile's default model.
+    model: str | None = Field(default=None, max_length=200)
 
 
 class IssueInput(BaseModel):
@@ -196,8 +203,8 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
         return app.state.orchestrator.planner.list(issue_id)
 
     @app.post("/api/v1/issues/{issue_id}/plans", status_code=201)
-    async def generate_plan(issue_id: str):
-        return await app.state.orchestrator.planner.generate(issue_id)
+    async def generate_plan(issue_id: str, value: PlanStart | None = None):
+        return await app.state.orchestrator.planner.generate(issue_id, value.model if value else None)
 
     @app.get("/api/v1/plans/{plan_id}")
     async def plan(plan_id: str):
@@ -209,11 +216,15 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
 
     @app.post("/api/v1/plans/{plan_id}/revise")
     async def revise_plan(plan_id: str, value: PlanComment):
-        return await app.state.orchestrator.planner.revise(plan_id, value.comment)
+        return await app.state.orchestrator.planner.revise(plan_id, value.comment, value.model)
 
     @app.post("/api/v1/plans/{plan_id}/validate")
     async def validate_plan(plan_id: str):
         return await app.state.orchestrator.planner.validate(plan_id)
+
+    @app.post("/api/v1/plans/{plan_id}/publish")
+    async def publish_plan(plan_id: str):
+        return await app.state.orchestrator.planner.publish(plan_id)
 
     @app.post("/api/v1/plans/{plan_id}/cancel")
     async def cancel_plan(plan_id: str):

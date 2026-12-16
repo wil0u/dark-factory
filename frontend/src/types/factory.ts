@@ -97,6 +97,8 @@ export interface PlanVersion {
   author: 'agent' | 'operator';
   /** The operator's comments the agent answered with this version. */
   comment: string;
+  /** Model the agent wrote it with; null for a version written by hand or with the agent's default. */
+  model?: string | null;
   created_at: string;
 }
 
@@ -107,11 +109,15 @@ export interface Plan {
   identifier: string;
   title: string;
   status: PlanStatus | string;
+  /** Model of the latest generation. */
+  model?: string | null;
   versions: PlanVersion[];
   validated_version: number | null;
   validated_at: string | null;
-  generation: { comment: string; started_at: string } | null;
+  generation: { comment: string; model?: string | null; started_at: string } | null;
   error: PublicError | null;
+  /** Last publication as a comment on the ticket. */
+  published?: { version: number; validated: boolean; url: string | null; published_at: string } | null;
   created_at: string;
   updated_at: string;
   /** Activity of its generations: served by GET /plans/{id} only. */
