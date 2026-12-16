@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Run, Ticket } from '../../types/factory';
+import { ModelPicker } from '../ModelPicker';
 import { ExportLinks } from './links';
 import { PullRequestAction } from './PullRequestAction';
 import { primaryButton, secondaryButton } from './buttons';
@@ -14,7 +15,7 @@ interface DecisionActionsProps {
   freshRun: boolean;
   branch?: string | null;
   busy: boolean;
-  decide: (action: Decision, message?: string) => Promise<boolean>;
+  decide: (action: Decision, message?: string, model?: string) => Promise<boolean>;
 }
 
 const row = 'flex flex-wrap items-center justify-between gap-gutter-md';
@@ -23,13 +24,28 @@ const buttons = 'flex flex-wrap items-center gap-gutter-sm';
 /** Each button maps to one API decision. Mounted per ticket, so a draft correction never leaks to another. */
 export function DecisionActions({ ticket, run, active, freshRun, branch, busy, decide }: DecisionActionsProps) {
   const [correctionText, setCorrectionText] = useState('');
+  const [model, setModel] = useState('');
   const ineligibleText = ticket.routing_conflict
     ? 'Ce ticket est associé à plusieurs dépôts ou workflows incompatibles.'
     : 'Ce ticket ne remplit pas les conditions de lancement du workflow.';
 
+  const send = (action: Decision, message?: string) =>
+    ['approve', 'resume', 'correct'].includes(action) && model ? decide(action, message, model) : decide(action, message);
+  // A resume or a correction keeps the previous run's model unless another one is chosen.
+  const picker = (id: string, continues: boolean) => (
+    <ModelPicker
+      id={id}
+      sourceId={ticket.source_id}
+      value={model}
+      onChange={setModel}
+      inherited={continues ? run?.model : null}
+      disabled={busy}
+    />
+  );
+
   const submitCorrection = async () => {
     const trimmed = correctionText.trim();
-    if (trimmed && (await decide(freshRun ? 'approve' : 'correct', trimmed))) setCorrectionText('');
+    if (trimmed && (await send(freshRun ? 'approve' : 'correct', trimmed))) setCorrectionText('');
   };
 
   return (
@@ -56,11 +72,12 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
           </span>
           <div className={buttons}>
             {ticket.status !== 'ignored' && (
-              <button type="button" disabled={busy} onClick={() => decide('ignore')} className={secondaryButton}>
+              <button type="button" disabled={busy} onClick={() => send('ignore')} className={secondaryButton}>
                 Ignorer
               </button>
             )}
-            <button type="button" disabled={busy || !ticket.eligible} onClick={() => decide('approve')} className={primaryButton}>
+            {ticket.eligible && picker('model-launch', false)}
+            <button type="button" disabled={busy || !ticket.eligible} onClick={() => send('approve')} className={primaryButton}>
               Accepter et lancer →
             </button>
           </div>
@@ -77,13 +94,14 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
                 : "L'exécution s'est arrêtée avant la fin du workflow."}
           </span>
           <div className={buttons}>
-            <button type="button" disabled={busy} onClick={() => decide('ignore')} className={secondaryButton}>
+            <button type="button" disabled={busy} onClick={() => send('ignore')} className={secondaryButton}>
               Ignorer
             </button>
+            {ticket.eligible && picker('model-resume', !freshRun)}
             <button
               type="button"
               disabled={busy || !ticket.eligible}
-              onClick={() => decide(freshRun ? 'approve' : 'resume')}
+              onClick={() => send(freshRun ? 'approve' : 'resume')}
               className={primaryButton}
             >
               {freshRun ? 'Nouveau lancement →' : 'Reprendre →'}
@@ -154,6 +172,7 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
             />
           </div>
           <div className={buttons}>
+            {picker('model-correction', !freshRun)}
             <button
               type="button"
               disabled={busy || correctionText.trim().length === 0}
@@ -163,7 +182,7 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
               {freshRun ? 'Nouveau lancement avec correction' : 'Demander une correction'}
             </button>
             {ticket.status === 'awaiting_review' && (
-              <button type="button" disabled={busy} onClick={() => decide('review')} className={primaryButton}>
+              <button type="button" disabled={busy} onClick={() => send('review')} className={primaryButton}>
                 Valider localement ✓
               </button>
             )}

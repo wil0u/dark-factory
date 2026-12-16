@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type FeedEvent } from './api';
+import { CreateTicketForm, creatableSources } from './components/CreateTicketForm';
 import { Icon } from './components/Icon';
 import { MobileNav, Sidebar } from './components/Sidebar';
 import { StatusBanner } from './components/StatusBanner';
 import type { PlanHandlers } from './components/plan/PlanDetailPanel';
 import type { Decision } from './components/TicketDetailPanel';
 import { navigate, useRoute } from './router';
-import type { AppRoute, FactoryState, Plan, Run, Ticket } from './types/factory';
+import type { AppRoute, CreatedTicket, FactoryState, Plan, Run, Ticket } from './types/factory';
 import { ACTIVE_STATUSES } from './utils/formatters';
 import { ConfigurationView } from './views/configuration/ConfigurationView';
 import { ExecutionsView } from './views/ExecutionsView';
@@ -42,6 +43,7 @@ export default function App() {
   const [runTicks, setRunTicks] = useState<Record<string, number>>({});
   // The last launched ticket is the default selection in Exécutions.
   const [lastLaunchedId, setLastLaunchedId] = useState<string | null>(null);
+  const [creatingTicket, setCreatingTicket] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -128,11 +130,16 @@ export default function App() {
   }, [load, showToast]);
 
   const handleDecision = useCallback(
-    async (ticket: Ticket, action: Decision, message = '', planId?: string) => {
+    async (ticket: Ticket, action: Decision, message = '', model?: string, planId?: string) => {
       setBusy(true);
       setError('');
       try {
-        await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', { action, message, plan_id: planId ?? null });
+        await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', {
+          action,
+          message,
+          model,
+          plan_id: planId ?? null,
+        });
         await load();
         if (['approve', 'resume', 'correct'].includes(action)) setLastLaunchedId(ticket.id);
         showToast(`${ticket.issue.identifier} : ${planId ? 'Implémentation lancée avec le plan' : DECISION_DONE[action]}`);
@@ -167,6 +174,19 @@ export default function App() {
     [load, showToast]
   );
 
+  const handleTicketCreated = useCallback(
+    async ({ ticket, run, warning }: CreatedTicket) => {
+      setCreatingTicket(false);
+      await load();
+      navigate({ view: 'tickets', param: ticket.id });
+      if (run) setLastLaunchedId(ticket.id);
+      showToast(`${ticket.issue.identifier} : ${run ? 'ticket créé et lancé' : 'ticket créé'}`);
+      // Created, but not launchable yet: say why rather than letting it look ready.
+      setError(warning ? `${ticket.issue.identifier} : créé, mais pas encore lançable. ${warning}` : '');
+    },
+    [load, showToast]
+  );
+
   const planHandlers: PlanHandlers = useMemo(() => {
     const at = (plan: Plan, action = '') => `/plans/${encodeURIComponent(plan.id)}${action}`;
     return {
@@ -178,11 +198,10 @@ export default function App() {
       revise: async (plan, comment) => Boolean(await planCall(plan.identifier, at(plan, '/revise'), 'POST', { comment }, 'révision demandée à l’agent')),
       validate: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/validate'), 'POST', undefined, 'plan validé')),
       cancel: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/cancel'), 'POST', undefined, 'génération arrêtée')),
-      implement: (ticket, plan) => handleDecision(ticket, 'approve', '', plan.id),
+      implement: (ticket, plan) => handleDecision(ticket, 'approve', '', undefined, plan.id),
       open: (planId) => navigate({ view: 'plans', param: planId }),
     };
   }, [planCall, handleDecision]);
-
   const runningCount = tickets.filter((t) => ACTIVE_STATUSES.includes(t.status)).length;
   const globalExecutionMode = state?.execution_mode || 'local';
   const listProps = {
@@ -231,6 +250,7 @@ export default function App() {
             selectedTicketId={route.param}
             onSelectTicket={select('tickets')}
             onGoToConfiguration={() => goTo('configuration')}
+            onNewTicket={() => setCreatingTicket(true)}
             plans={plans}
             planHandlers={planHandlers}
           />
@@ -272,6 +292,14 @@ export default function App() {
           />
         )}
       </div>
+
+      {creatingTicket && (
+        <CreateTicketForm
+          sources={creatableSources(state)}
+          onCreated={handleTicketCreated}
+          onClose={() => setCreatingTicket(false)}
+        />
+      )}
 
       {toastMessage && (
         <div

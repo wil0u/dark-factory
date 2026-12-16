@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Icon } from '../components/Icon';
 import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../components/common';
 import { StatusBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
@@ -20,10 +21,11 @@ interface TicketsViewProps {
   onRefresh: () => void;
   isRefreshing: boolean;
   busy: boolean;
-  onDecision: (ticket: Ticket, action: Decision, message?: string) => Promise<boolean>;
+  onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string) => Promise<boolean>;
   onGoToConfiguration: () => void;
   plans?: Plan[];
   planHandlers?: PlanHandlers;
+  onNewTicket?: () => void;
 }
 
 type TicketFilter = 'all' | 'examiner' | 'revoir';
@@ -43,6 +45,7 @@ export function TicketsView({
   onGoToConfiguration,
   plans,
   planHandlers,
+  onNewTicket,
 }: TicketsViewProps) {
   const [filter, setFilter] = useState<TicketFilter>('all');
   const [activeTab, setActiveTab] = useState<DetailTab>('ticket');
@@ -79,6 +82,18 @@ export function TicketsView({
           subtitle="Examinez vos tickets. Lancez ceux qui sont prêts. Gardez la main sur le résultat."
           onRefresh={onRefresh}
           isRefreshing={isRefreshing}
+          actions={
+            onNewTicket && (
+              <button
+                type="button"
+                onClick={onNewTicket}
+                className="shrink-0 inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100"
+              >
+                <Icon name="add" size={16} />
+                <span>Nouveau ticket</span>
+              </button>
+            )
+          }
         />
 
         <IndicatorRow label="Indicateurs de file">

@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .domain import FactoryError, Settings
 from .instance import InstanceLock
@@ -29,6 +29,8 @@ class Decision(BaseModel):
     message: str = Field(default="", max_length=20000)
     # Launch with this validated plan (approve only).
     plan_id: str | None = Field(default=None, max_length=64)
+    # Empty: the profile's default model, or the previous run's for a resume or a correction.
+    model: str | None = Field(default=None, max_length=200)
 
 
 class PlanEdit(BaseModel):
@@ -37,6 +39,27 @@ class PlanEdit(BaseModel):
 
 class PlanComment(BaseModel):
     comment: str = Field(min_length=1, max_length=COMMENT_LIMIT)
+
+
+class IssueInput(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    description: str = Field(default="", max_length=60000)
+    labels: list[str] = Field(default_factory=list, max_length=20)
+    launch: bool = False
+
+    @field_validator("title")
+    @classmethod
+    def title_required(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("title is required")
+        return value.strip()
+
+    @field_validator("labels")
+    @classmethod
+    def clean_labels(cls, value: list[str]) -> list[str]:
+        if any(len(label) > 100 or "," in label for label in value):
+            raise ValueError("labels are at most 100 characters, without commas")
+        return [label.strip() for label in value if label.strip()]
 
 
 class SecretInput(BaseModel):
@@ -165,7 +188,7 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.post("/api/v1/issues/{issue_id}/decision")
     async def decide(issue_id: str, decision: Decision):
         return await app.state.orchestrator.decide(
-            issue_id, decision.action, decision.message, plan_id=decision.plan_id
+            issue_id, decision.action, decision.message, decision.model, plan_id=decision.plan_id
         )
 
     @app.get("/api/v1/plans")
@@ -195,6 +218,19 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.post("/api/v1/plans/{plan_id}/cancel")
     async def cancel_plan(plan_id: str):
         return await app.state.orchestrator.planner.cancel(plan_id)
+
+    @app.get("/api/v1/profiles/{profile_id}/models")
+    async def models(profile_id: str, refresh: bool = False):
+        return await app.state.orchestrator.discover(profile_id, refresh)
+
+    @app.get("/api/v1/sources/{source_id}/models")
+    async def source_models(source_id: str, refresh: bool = False):
+        """The models of the agent a source launches, for the launch and correction forms."""
+        orchestrator = app.state.orchestrator
+        source = next((s for s in orchestrator.settings.sources if s.id == source_id), None)
+        if not source:
+            raise FactoryError("source_not_found", "Unknown source")
+        return await orchestrator.discover(source.profile, refresh)
 
     @app.get("/api/v1/runs")
     async def runs():
@@ -287,10 +323,16 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     async def add_source(draft: SourceDraft):
         return await create_source(draft, app.state.orchestrator, directory)
 
+    @app.post("/api/v1/sources/{source_id}/issues", status_code=201)
+    async def create_issue(source_id: str, value: IssueInput):
+        return await app.state.orchestrator.create_issue(
+            source_id, value.title, value.description, value.labels, launch=value.launch
+        )
+
     @app.post("/api/v1/doctor")
     async def doctor():
         try:
-            return await app.state.orchestrator.backend.doctor()
+            return await app.state.orchestrator.doctor()
         except FactoryError as exc:
             return {"ready": False, "error": exc.public()}
 

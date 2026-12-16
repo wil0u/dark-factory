@@ -87,6 +87,12 @@ class Issue(BaseModel):
 
 
 class TrackerAdapter(Protocol):
+    """Read contract of every tracker.
+
+    Optional, when `can_create` is true: `create_issue(title, description, labels) -> Issue`,
+    called only on an explicit operator action, and `check_write() -> {ready, message}` for doctor.
+    """
+
     async def current_user(self) -> dict: ...
     async def boards(self) -> list[dict]: ...
     async def fetch_issues_by_states(self, states: list[str]) -> list[Issue]: ...
@@ -152,6 +158,12 @@ class AgentProfile(BaseModel):
     cpus: float = Field(default=2, gt=0)
     pids: int = Field(default=512, ge=32)
     mcp_servers: list[McpServer] = Field(default_factory=list)
+    # Models offered in the interface, on top of those the agent announces over ACP.
+    models: list[str] = Field(default_factory=list)
+    default_model: str | None = None
+    # Arguments that select a model on the command line, such as ["--model", "{model}"].
+    # Without them, the model is chosen through the agent's ACP "model" option.
+    model_arg: list[str] = Field(default_factory=list)
 
     @field_validator("command")
     @classmethod
@@ -171,6 +183,40 @@ class AgentProfile(BaseModel):
     def forwards_mcp(self) -> bool:
         """False for agents known to ignore the MCP servers of their session."""
         return re.split(r"[\\/]", self.command[0])[-1].removesuffix(".exe") not in MCP_UNSUPPORTED_COMMANDS
+
+    @field_validator("models")
+    @classmethod
+    def valid_models(cls, value: list[str]) -> list[str]:
+        models = list(dict.fromkeys(m.strip() for m in value if m.strip()))
+        for model in models:
+            check_model(model)
+        return models
+
+    @field_validator("default_model")
+    @classmethod
+    def valid_default(cls, value: str | None) -> str | None:
+        return check_model(value.strip()) if value and value.strip() else None
+
+    @field_validator("model_arg")
+    @classmethod
+    def model_placeholder(cls, value: list[str]) -> list[str]:
+        if value and not any("{model}" in arg for arg in value):
+            raise ValueError("model_arg must contain {model}")
+        return value
+
+    def with_model(self, model: str | None) -> AgentProfile:
+        """The profile whose command selects `model`, when the model is passed as an argument."""
+        if not model or not self.model_arg:
+            return self
+        args = [arg.replace("{model}", model) for arg in self.model_arg]
+        return self.model_copy(update={"command": [*self.command, *args]})
+
+
+def check_model(value: str) -> str:
+    # A model ends up in a command line or an ACP request: no spaces, quotes or control characters.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}", value):
+        raise ValueError("invalid model name")
+    return value
 
 
 class Source(BaseModel):

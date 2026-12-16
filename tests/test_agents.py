@@ -110,3 +110,20 @@ async def test_agent_messages_build_the_report_without_flooding_the_activity_log
         ("tool_call_update", "python -m unittest", None),
         ("tool_call_update", None, "completed"),
     ]
+
+
+def test_unknown_agent_notifications_are_not_logged(caplog):
+    import logging
+
+    from acp import RequestError
+
+    logger = logging.getLogger("acp.connection")
+    message = "Unhandled error while handling notification method=%s"
+    with caplog.at_level(logging.ERROR, logger="acp.connection"):
+        for error in (RequestError.method_not_found("quota/status_update"), RequestError.internal_error()):
+            try:
+                raise error
+            except RequestError as exc:
+                logger.exception(message, "quota/status_update", exc_info=exc)
+    # Only the internal error remains: real failures are still reported.
+    assert [r.exc_info[1].code for r in caplog.records] == [-32603]

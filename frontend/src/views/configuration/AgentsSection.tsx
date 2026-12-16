@@ -7,7 +7,7 @@ import { FeedbackLine, ModeCard, Section, message, secondaryButton } from './sha
 interface DoctorResult {
   ready: boolean;
   execution_mode?: string;
-  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean; kind?: string; detail?: string }[];
+  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean; kind?: string; detail?: string; message?: string }[];
   error?: { message: string };
   [key: string]: unknown;
 }
@@ -146,8 +146,11 @@ export function AgentsSection({ settings, draftMode, canEdit, dirty, onModeSelec
                       }`}
                     >
                       {item.ready ? '✓' : item.optional ? '–' : '✕'} {item.name}
-                      {item.optional && !item.ready && optionalHint(item)}
+                      {item.optional && !item.ready && !item.message && optionalHint(item)}
                     </span>
+                    {item.message && (
+                      <span className="font-body text-body-sm text-light-on-surface-variant break-words">{item.message}</span>
+                    )}
                     {item.command && (
                       <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{item.command.join(' ')}</span>
                     )}

@@ -80,21 +80,21 @@ const KINDS: Record<Kind, { label: string; filter: string; filterHint: string; t
     filterHint: 'Optionnel. Vide : toute issue ouverte qui vous est assignée.',
     token: 'github',
     tokenHint:
-      'Un token par source, fine-grained, limité à ce seul dépôt : Issues en lecture ; pour créer les PR, Contents et Pull requests en lecture et écriture.',
+      'Un token par source, fine-grained, limité à ce seul dépôt : Issues en lecture, ou en lecture et écriture pour créer des tickets ; pour créer les PR, Contents et Pull requests en lecture et écriture.',
   },
   gitlab: {
     label: 'GitLab (board)',
     filter: 'Colonnes actives',
     filterHint: 'Optionnel. Labels des colonnes du board ; vide : toutes.',
     token: 'gitlab',
-    tokenHint: 'Un token par source : token de projet ou personnel, read_api et read_user.',
+    tokenHint: 'Un token par source : token de projet ou personnel, read_api et read_user ; api pour créer des tickets.',
   },
   azure_devops: {
     label: 'Azure DevOps (board)',
     filter: 'Colonnes actives',
     filterHint: 'Optionnel. Noms des colonnes du board ; vide : toutes.',
     token: 'azure',
-    tokenHint: 'Un token par source : lecture des work items (vso.work), limité à l’organisation.',
+    tokenHint: 'Un token par source : lecture des work items (vso.work), ou lecture et écriture (vso.work_write) pour créer des tickets ; limité à l’organisation.',
   },
 };
 
@@ -144,6 +144,9 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
   const [backlog, setBacklog] = useState('Microsoft.RequirementCategory');
   const [activeStates, setActiveStates] = useState('');
   const [terminalStates, setTerminalStates] = useState('');
+  const [workItemType, setWorkItemType] = useState('');
+  const [areaPath, setAreaPath] = useState('');
+  const [iterationPath, setIterationPath] = useState('');
   const [filter, setFilter] = useState('');
   const [repository, setRepository] = useState('');
   const [baseRef, setBaseRef] = useState('HEAD');
@@ -192,7 +195,25 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
         ? { repository: githubRepository(remote) }
         : kind === 'gitlab'
           ? { url, project, board_id: board }
-          : { url, project, team, board_id: board, backlog_id: backlog };
+          : {
+              url,
+              project,
+              team,
+              board_id: board,
+              backlog_id: backlog,
+              // Optional: where tickets created from the interface go.
+              ...Object.fromEntries(
+                (
+                  [
+                    ['work_item_type', workItemType],
+                    ['area_path', areaPath],
+                    ['iteration_path', iterationPath],
+                  ] as const
+                )
+                  .map(([key, value]) => [key, value.trim()])
+                  .filter(([, value]) => value)
+              ),
+            };
     return {
       id: id.trim(),
       kind,
@@ -323,6 +344,15 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
                 </Field>
                 <Field id="source-terminal-states" label="États terminaux" hint="Ex. : Closed, Removed.">
                   <input {...technicalInput} id="source-terminal-states" value={terminalStates} onChange={(e) => setTerminalStates(e.target.value)} className={inputClass} />
+                </Field>
+                <Field id="source-work-item-type" label="Type des tickets créés" hint="Optionnel. Défaut : premier type du backlog, ex. User Story.">
+                  <input {...technicalInput} id="source-work-item-type" value={workItemType} onChange={(e) => setWorkItemType(e.target.value)} className={inputClass} />
+                </Field>
+                <Field id="source-area-path" label="Zone des tickets créés" hint="Optionnel. Défaut : zone de l'équipe.">
+                  <input {...technicalInput} id="source-area-path" value={areaPath} placeholder="Projet\Équipe" onChange={(e) => setAreaPath(e.target.value)} className={inputClass} />
+                </Field>
+                <Field id="source-iteration-path" label="Itération des tickets créés" hint="Optionnel. Défaut : celle du projet.">
+                  <input {...technicalInput} id="source-iteration-path" value={iterationPath} placeholder="Projet\Sprint 12" onChange={(e) => setIterationPath(e.target.value)} className={inputClass} />
                 </Field>
               </>
             )}

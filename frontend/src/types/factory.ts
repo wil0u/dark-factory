@@ -73,6 +73,8 @@ export interface Run {
   error: PublicError | null;
   final_message: string;
   correction?: string;
+  /** Model chosen at launch; empty when the agent used its own default. */
+  model?: string | null;
   validations: Validation[];
   artifacts: { branch?: string | null; [key: string]: unknown } | null;
   workspace: { key: string; path: string; branch?: string | null } | null;
@@ -111,6 +113,18 @@ export interface Plan {
   updated_at: string;
 }
 
+/** GET /sources/{id}/models and /profiles/{id}/models. */
+export interface AgentModels {
+  profile_id: string;
+  default_model: string | null;
+  models: { id: string; name: string; declared: boolean; announced: boolean }[];
+  /** argument: passed on the command line; acp: session option; none: cannot change; unknown: not discovered. */
+  selection: 'argument' | 'acp' | 'none' | 'unknown';
+  agent_default: string | null;
+  discovered_at: string | null;
+  error: PublicError | null;
+}
+
 export interface PullRequest {
   url: string;
   number: number;
@@ -132,6 +146,8 @@ export interface FactoryState {
     kind?: string | null;
     remote?: string | null;
     secret?: string | null;
+    /** The tracker accepts tickets created from the interface. */
+    can_create?: boolean;
   }[];
 }
 
@@ -150,7 +166,18 @@ export interface AgentProfile {
   id: string;
   command: string[];
   mcp_servers?: McpServer[];
+  models?: string[];
+  default_model?: string | null;
+  model_arg?: string[];
   [key: string]: unknown;
+}
+
+/** Answer of POST /sources/{id}/issues. */
+export interface CreatedTicket {
+  ticket: Ticket;
+  run: Run | null;
+  /** Why the new ticket cannot be launched yet, if so. */
+  warning: string | null;
 }
 
 export interface Settings {

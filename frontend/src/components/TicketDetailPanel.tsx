@@ -22,7 +22,8 @@ interface TicketDetailPanelProps {
   globalExecutionMode: string;
   variant: 'tickets' | 'executions';
   busy: boolean;
-  onDecision: (ticket: Ticket, action: Decision, message?: string) => Promise<boolean>;
+  /** `model` is omitted to let the backend pick the default. */
+  onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string) => Promise<boolean>;
   /** Plans of every ticket, with their actions: shown in the Tickets view only. */
   plans?: Plan[];
   planHandlers?: PlanHandlers;
@@ -77,7 +78,7 @@ export function TicketDetailPanel({
   const priority = ticket.issue.priority ? ` · Priorité ${ticket.issue.priority}` : '';
   const metaLine =
     variant === 'executions' && run
-      ? `${ticket.source_id} · ${ticket.issue.state}${priority} · Mode ${modeLabel(effectiveMode)} · ${duration}`
+      ? `${ticket.source_id} · ${ticket.issue.state}${priority} · Mode ${modeLabel(effectiveMode)}${run.model ? ` · Modèle ${run.model}` : ''} · ${duration}`
       : `${ticket.source_id} · ${ticket.issue.state}${priority}`;
   const modeBannerText =
     effectiveMode === 'podman'
@@ -165,7 +166,9 @@ export function TicketDetailPanel({
         freshRun={freshRun}
         branch={branch}
         busy={busy}
-        decide={(action, message) => onDecision(ticket, action, message)}
+        decide={(action, message, model) =>
+          model ? onDecision(ticket, action, message, model) : onDecision(ticket, action, message)
+        }
       />
     </div>
   );

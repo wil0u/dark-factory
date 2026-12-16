@@ -32,7 +32,8 @@ KINDS = {
     },
     "azure_devops": {
         "required": ["url", "project", "team", "board_id", "backlog_id"],
-        "optional": [],
+        # Where tickets created from the interface go; defaults: team area, first backlog type.
+        "optional": ["work_item_type", "area_path", "iteration_path"],
         "states": None,  # Work item states depend on the process: the user gives them.
         "filter": "active_columns",
     },

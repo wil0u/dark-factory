@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import subprocess
 import time
+import warnings
 
 from acp import Client, RequestError, connect_to_agent
 from acp.schema import (
@@ -29,6 +31,30 @@ from .domain import FactoryError
 # Tool kinds a read-only (planning) session may still be granted: looking, searching, thinking and
 # running commands in its disposable worktree. Edits, deletions, moves and leaving plan mode are refused.
 READ_ONLY_KINDS = {"read", "search", "think", "fetch", "execute"}
+
+
+class IgnoreUnknownNotifications(logging.Filter):
+    """Drop the SDK's traceback when an agent sends a notification this client does not handle.
+
+    claude-agent-acp sends notifications outside stable ACP (auth/status_update,
+    quota/status_update). A notification expects no answer, so rejecting it changes nothing for
+    the run; the SDK still logs a full traceback for each one. Other ACP errors are kept.
+    """
+
+    def filter(self, record):
+        exc = record.exc_info[1] if record.exc_info else None
+        return not (
+            str(record.msg).startswith("Unhandled error while handling notification")
+            and isinstance(exc, RequestError)
+            and exc.code == -32601  # Method not found
+        )
+
+
+logging.getLogger("acp.connection").addFilter(IgnoreUnknownNotifications())
+# The SDK also warns once per unstable method before rejecting it; this client stays on stable ACP.
+warnings.filterwarnings(
+    "ignore", message=r"The method \S+ is part of the unstable protocol", category=UserWarning
+)
 
 
 class ACPClient(Client):
@@ -190,13 +216,89 @@ def stdio_servers(backend, name, servers) -> tuple[list[McpServerStdio], list[di
     return kept, skipped
 
 
+def model_option(config_options):
+    """The session option that selects the model, as (id, values, current value), or None."""
+    options = [o for o in config_options or [] if getattr(o, "type", None) == "select"]
+    option = next((o for o in options if o.category == "model"), None) or next(
+        (o for o in options if o.id == "model" and not o.category), None
+    )
+    if not option:
+        return None
+    values = []
+    for item in option.options:
+        # Options come either flat or in named groups.
+        values.extend(getattr(item, "options", None) or [item])
+    return option.id, [{"id": v.value, "name": v.name} for v in values], option.current_value
+
+
+async def initialize(conn, timeout):
+    initialized = await asyncio.wait_for(
+        conn.initialize(
+            protocol_version=1,
+            client_capabilities=ClientCapabilities(
+                fs=FileSystemCapabilities(read_text_file=True, write_text_file=True), terminal=True
+            ),
+            client_info=Implementation(name="dark-factory", version="0.1.0"),
+        ),
+        timeout,
+    )
+    if initialized.protocol_version != 1:
+        raise FactoryError("protocol_incompatible", "Agent must support ACP v1")
+
+
+class DiscoveryClient(Client):
+    """Answers nothing: discovery opens a session and never prompts it."""
+
+    async def session_update(self, session_id, update, **kwargs):
+        pass
+
+    async def request_permission(self, session_id, tool_call, options, **kwargs):
+        return RequestPermissionResponse(outcome=DeniedOutcome())
+
+
+async def discover_models(command, env, cwd, timeout):
+    """Start the agent in `cwd`, open a session and read the models it announces.
+
+    Returns None when the agent has no model option.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        *command,
+        cwd=cwd,
+        env=env,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        limit=10 * 1024 * 1024,
+        **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
+    )
+    conn = connect_to_agent(DiscoveryClient(), proc.stdin, proc.stdout, use_unstable_protocol=False)
+    try:
+        await initialize(conn, timeout)
+        session = await asyncio.wait_for(conn.new_session(cwd=str(cwd), mcp_servers=[]), timeout)
+        return model_option(session.config_options)
+    except TimeoutError as exc:
+        raise FactoryError("response_timeout", "The agent did not answer in time") from exc
+    finally:
+        with contextlib.suppress(Exception):
+            await conn.close()
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+
+
 class ACPSession:
-    def __init__(self, backend, name, profile, config, emit, mcp_servers=(), *, read_only=False):
-        self.backend, self.name, self.profile = backend, name, profile
-        self.config, self.emit = config, emit
+    def __init__(
+        self, backend, name, profile, config, emit, mcp_servers=(), *, read_only=False, model=None
+    ):
+        self.backend, self.profile = backend, profile.with_model(model)
+        self.name, self.config, self.emit = name, config, emit
         self.read_only = read_only
         # (McpServer, resolved env) pairs: secrets are never stored on the profile.
         self.mcp_servers = list(mcp_servers)
+        # A model passed as an argument is already in the command; otherwise it is an ACP option.
+        self.model = model if model and not profile.model_arg else None
+        self.requested = model
+        self.announced, self.discovered = None, False
         self.proc = self.conn = None
         self.session_id = None
         self.client = ACPClient(backend, name, emit, read_only=read_only)
@@ -238,18 +340,7 @@ class ACPSession:
             self.conn = connect_to_agent(
                 self.client, self.proc.stdin, self.proc.stdout, use_unstable_protocol=False
             )
-            initialized = await asyncio.wait_for(
-                self.conn.initialize(
-                    protocol_version=1,
-                    client_capabilities=ClientCapabilities(
-                        fs=FileSystemCapabilities(read_text_file=True, write_text_file=True), terminal=True
-                    ),
-                    client_info=Implementation(name="dark-factory", version="0.1.0"),
-                ),
-                self.config.read_timeout_ms / 1000,
-            )
-            if initialized.protocol_version != 1:
-                raise FactoryError("protocol_incompatible", "Agent must support ACP v1")
+            await initialize(self.conn, self.config.read_timeout_ms / 1000)
             cwd = (
                 self.backend.workspace_path(self.name)
                 if hasattr(self.backend, "workspace_path")
@@ -273,6 +364,13 @@ class ACPSession:
             if skipped:
                 await self.emit(
                     {"event": "mcp_servers_skipped", "session_id": self.session_id, "servers": skipped}
+                )
+            self.announced, self.discovered = model_option(session.config_options), True
+            if self.model:
+                await self.select_model()
+            elif self.requested:
+                await self.emit(
+                    {"event": "model_selected", "session_id": self.session_id, "model": self.requested}
                 )
             if self.read_only:
                 await self.enter_plan_mode(session.modes)
@@ -304,6 +402,24 @@ class ACPSession:
                 await self.emit({"event": "plan_mode_unavailable", "session_id": self.session_id})
                 return
         await self.emit({"event": "plan_mode", "session_id": self.session_id, "mode": mode.id})
+
+    async def select_model(self):
+        if not self.announced:
+            raise FactoryError(
+                "model_unsupported",
+                "The agent cannot change models over ACP: declare model_arg in its profile",
+            )
+        option_id, values, current = self.announced
+        if values and self.model not in {v["id"] for v in values}:
+            raise FactoryError("model_unsupported", f"The agent does not offer the model {self.model}")
+        if current != self.model:
+            await asyncio.wait_for(
+                self.conn.set_config_option(
+                    config_id=option_id, session_id=self.session_id, value=self.model
+                ),
+                self.config.read_timeout_ms / 1000,
+            )
+        await self.emit({"event": "model_selected", "session_id": self.session_id, "model": self.model})
 
     async def drain_stderr(self):
         # Drain to prevent deadlock. Harness diagnostics may contain secrets; don't persist raw stderr.

@@ -8,8 +8,11 @@ from uuid import uuid4
 from acp import Agent, InitializeResponse, NewSessionResponse, PromptResponse, run_agent
 from acp.schema import (
     AgentMessageChunk,
+    SessionConfigOptionSelect,
+    SessionConfigSelectOption,
     SessionMode,
     SessionModeState,
+    SetSessionConfigOptionResponse,
     SetSessionModeResponse,
     TextContentBlock,
     ToolCallProgress,
@@ -35,11 +38,27 @@ Ajouter une fonction `greet` dans un nouveau module `greetings.py`, sans toucher
 
 Aucun : le module est nouveau. Plan de démonstration, sans modèle distant."""
 
+# Simulated models, to show model choice over ACP without any remote model.
+MODELS = {"demo-standard": "Démo standard", "demo-rapide": "Démo rapide"}
+
+
+def model_options(current):
+    return [
+        SessionConfigOptionSelect(
+            id="model",
+            name="Modèle",
+            category="model",
+            current_value=current,
+            options=[SessionConfigSelectOption(value=k, name=v) for k, v in MODELS.items()],
+        )
+    ]
+
 
 class DemoAgent(Agent):
     def __init__(self, path):
         self.path = Path(path).resolve()
         self.modes = {}
+        self.model = "demo-standard"
 
     def on_connect(self, conn):
         self.conn = conn
@@ -54,11 +73,19 @@ class DemoAgent(Agent):
             current_mode_id="code",
             available_modes=[SessionMode(id="code", name="Code"), SessionMode(id="plan", name="Plan")],
         )
-        return NewSessionResponse(session_id=session_id, modes=modes)
+        return NewSessionResponse(
+            session_id=session_id, modes=modes, config_options=model_options(self.model)
+        )
 
     async def set_session_mode(self, mode_id, session_id, **kwargs):
         self.modes[session_id] = mode_id
         return SetSessionModeResponse()
+
+    async def set_config_option(self, config_id, session_id, value, **kwargs):
+        if config_id != "model" or value not in MODELS:
+            raise ValueError("Unknown option")
+        self.model = value
+        return SetSessionConfigOptionResponse(config_options=model_options(self.model))
 
     async def prompt(self, session_id, prompt, **kwargs):
         if self.modes.get(session_id) == "plan":
