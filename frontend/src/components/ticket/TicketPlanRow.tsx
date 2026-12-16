@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import type { Plan, Ticket } from '../../types/factory';
+import { ModelPicker } from '../ModelPicker';
 import { LAUNCHABLE_STATUSES, type PlanHandlers } from '../plan/PlanDetailPanel';
 import { StatusBadge } from '../StatusBadge';
 import { primaryButton, secondaryButton } from './buttons';
@@ -12,6 +14,9 @@ export function ticketPlan(plans: Plan[], ticketId: string): Plan | undefined {
 /** Plan state and actions in a ticket's detail: generate, open, or implement with the validated plan. */
 export function TicketPlanRow({ ticket, plans, busy, handlers }: { ticket: Ticket; plans: Plan[]; busy: boolean; handlers: PlanHandlers }) {
   const plan = ticketPlan(plans, ticket.id);
+  // One model per step: the plan's and the implementation's are chosen apart.
+  const [planModel, setPlanModel] = useState('');
+  const [implementModel, setImplementModel] = useState('');
   const launchable = ticket.eligible && LAUNCHABLE_STATUSES.includes(ticket.status);
   const text = !plan
     ? 'Pas encore de plan : un agent peut analyser le ticket sans toucher au code.'
@@ -37,14 +42,27 @@ export function TicketPlanRow({ ticket, plans, busy, handlers }: { ticket: Ticke
             Voir le plan
           </button>
         ) : (
-          <button type="button" disabled={busy} onClick={() => void handlers.generate(ticket)} className={secondaryButton}>
-            Générer un plan
-          </button>
+          <>
+            <ModelPicker id="model-plan-generate" sourceId={ticket.source_id} value={planModel} onChange={setPlanModel} label="Modèle du plan" disabled={busy} />
+            <button type="button" disabled={busy} onClick={() => void handlers.generate(ticket, planModel)} className={secondaryButton}>
+              Générer un plan
+            </button>
+          </>
         )}
         {plan?.status === 'validated' && launchable && (
-          <button type="button" disabled={busy} onClick={() => void handlers.implement(ticket, plan)} className={primaryButton}>
-            Implémenter avec ce plan →
-          </button>
+          <>
+            <ModelPicker
+              id="model-plan-implement-ticket"
+              sourceId={ticket.source_id}
+              value={implementModel}
+              onChange={setImplementModel}
+              label="Modèle d’implémentation"
+              disabled={busy}
+            />
+            <button type="button" disabled={busy} onClick={() => void handlers.implement(ticket, plan, implementModel)} className={primaryButton}>
+              Implémenter avec ce plan →
+            </button>
+          </>
         )}
       </div>
     </div>

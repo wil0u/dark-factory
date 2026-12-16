@@ -46,6 +46,7 @@ def markdown_html(text):
 class HTTPTracker:
     can_create = True
     WRITE_DENIED = "The token cannot create tickets on this tracker"
+    COMMENT_DENIED = "The token cannot comment on tickets of this tracker"
 
     def __init__(self, config: TrackerConfig, secrets: Secrets, transport=None):
         self.config, self.provider = config, config.provider
@@ -116,7 +117,7 @@ class HTTPTracker:
         except ValueError as exc:
             raise FactoryError("tracker_payload_error", "Provider returned invalid JSON") from exc
 
-    async def write(self, method, path, **kwargs):
+    async def write(self, method, path, *, denied=None, refused=None, **kwargs):
         """A request that changes the tracker: a refusal names the missing token permission."""
         try:
             return await self.request(method, path, **kwargs)
@@ -124,12 +125,22 @@ class HTTPTracker:
             status = getattr(exc, "status", None)
             # Without write access, providers answer 401/403, or 404 to hide a private project.
             if status in {401, 403, 404}:
-                raise FactoryError("tracker_write_denied", self.WRITE_DENIED) from exc
+                raise FactoryError("tracker_write_denied", denied or self.WRITE_DENIED) from exc
             if status and 400 <= status < 500:
-                raise FactoryError(
-                    "issue_create_error", f"The tracker refused the ticket (HTTP {status})"
-                ) from exc
+                code, message = refused or ("issue_create_error", "The tracker refused the ticket")
+                raise FactoryError(code, f"{message} (HTTP {status})") from exc
             raise
+
+    async def comment(self, path, **kwargs):
+        """Posts a comment on a ticket."""
+        created, _ = await self.write(
+            "POST",
+            path,
+            denied=self.COMMENT_DENIED,
+            refused=("comment_error", "The tracker refused the comment"),
+            **kwargs,
+        )
+        return created or {}
 
     async def close(self):
         await self.client.aclose()
@@ -156,6 +167,7 @@ class HTTPTracker:
 
 class GitLabAdapter(HTTPTracker):
     WRITE_DENIED = "The GitLab token cannot create issues: it needs the api scope and at least Planner access"
+    COMMENT_DENIED = "The GitLab token cannot comment on issues: it needs the api scope"
 
     def __init__(self, config, secrets, transport=None):
         super().__init__(config, secrets, transport)
@@ -285,6 +297,14 @@ class GitLabAdapter(HTTPTracker):
             raise FactoryError("issue_out_of_scope", "The issue was created but is outside the board scope")
         return issue[0]
 
+    async def comment_issue(self, issue, body):
+        ref = issue.native_ref
+        note = await self.comment(
+            f"/api/v4/projects/{quote(str(ref['project_id']), safe='')}/issues/{quote(str(ref['iid']), safe='')}/notes",
+            json={"body": body},
+        )
+        return {"url": f"{issue.url}#note_{note['id']}" if issue.url and note.get("id") else issue.url}
+
     async def check_write(self):
         token, _ = await self.request("GET", "/api/v4/personal_access_tokens/self", missing=(404,))
         if token is not None and "api" not in (token.get("scopes") or []):
@@ -340,6 +360,9 @@ class GitHubAdapter(HTTPTracker):
 
     API_VERSION = "2022-11-28"
     WRITE_DENIED = "The GitHub token cannot create issues: grant Issues read and write on this repository"
+    COMMENT_DENIED = (
+        "The GitHub token cannot comment on issues: grant Issues read and write on this repository"
+    )
 
     def __init__(self, config, secrets, transport=None):
         provider = {"url": "https://api.github.com", **config.provider}
@@ -429,6 +452,11 @@ class GitHubAdapter(HTTPTracker):
             raise FactoryError("issue_create_error", "Issues are disabled on this repository")
         return self.normalize_records([created], strict=True)[0]
 
+    async def comment_issue(self, issue, body):
+        number = quote(str(issue.native_ref["number"]), safe="")
+        created = await self.comment(f"{self.root}/issues/{number}/comments", json={"body": body})
+        return {"url": created.get("html_url") or issue.url}
+
     async def check_write(self):
         repository = await self.scope()
         if repository.get("has_issues") is False:
@@ -517,6 +545,7 @@ class AzureAdapter(HTTPTracker):
     WRITE_DENIED = (
         "The Azure DevOps token cannot create work items: it needs Work items read and write (vso.work_write)"
     )
+    COMMENT_DENIED = "The Azure DevOps token cannot comment on work items: it needs Work items read and write (vso.work_write)"
 
     def __init__(self, config, secrets, transport=None):
         super().__init__(config, secrets, transport)
@@ -618,6 +647,15 @@ class AzureAdapter(HTTPTracker):
         if not issue:
             raise FactoryError("issue_out_of_scope", "The work item was created outside the team's board")
         return issue[0]
+
+    async def comment_issue(self, issue, body):
+        native_id = quote(str(issue.native_ref["work_item_id"]), safe="")
+        await self.comment(
+            f"{self.root}/_apis/wit/workItems/{native_id}/comments",
+            params={"api-version": "7.1-preview.4"},
+            json={"text": markdown_html(body)},
+        )
+        return {"url": issue.url}
 
     async def check_write(self):
         await self.scope()
@@ -739,6 +777,7 @@ class DemoAdapter:
     can_create = True
 
     def __init__(self):
+        self.comments: dict[str, list[str]] = {}
         self.issues = [
             Issue(
                 id=f"demo:{i}",
@@ -792,6 +831,10 @@ class DemoAdapter:
         )
         self.issues.append(issue)
         return issue
+
+    async def comment_issue(self, issue, body):
+        self.comments.setdefault(issue.id, []).append(body)
+        return {"url": issue.url}
 
     async def fetch_issues_by_states(self, states):
         return [issue for issue in self.issues if issue.state.lower() in normalize(states)]

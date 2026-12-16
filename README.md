@@ -194,7 +194,10 @@ Depuis la fiche d’un ticket, **Générer un plan** confie le ticket à l’age
 
 - relire le plan, le **modifier** à la main (éditeur Markdown avec aperçu) ou **demander une révision** à l’agent avec vos commentaires ;
 - comparer les versions dans **Historique** ;
-- **valider** le plan, puis **Implémenter avec ce plan** (aussi depuis la fiche du ticket).
+- **valider** le plan, puis **Implémenter avec ce plan** (aussi depuis la fiche du ticket) ;
+- **publier** le plan en commentaire sur le ticket, pour que l’équipe le lise dans le tracker.
+
+Chaque étape a son modèle : « Modèle du plan » pour la génération et les révisions, « Modèle d’implémentation » pour l’exécution, par exemple un modèle fort pour planifier et un modèle rapide pour coder.
 
 Le plan validé est transmis à l’agent dans le prompt (variable `{{ plan }}` du workflow, ou ajouté à la fin). Modifier le plan après le lancement rend l’exécution caduque ; modifier le titre ou la description du ticket rend le plan obsolète. Une génération occupe une place d’agent, comme une exécution.
 

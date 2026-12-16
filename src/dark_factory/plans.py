@@ -53,6 +53,16 @@ def plan_prompt(workflow, issue: Issue, previous: str, comment: str) -> str:
     return "\n\n".join(parts)
 
 
+def publication(version, validated: bool) -> str:
+    """The comment that publishes a plan version on its ticket."""
+    state = "validée" if validated else "brouillon, pas encore validée"
+    return (
+        "## Plan d'implémentation\n\n"
+        + version["content"]
+        + f"\n\n---\n_Version {version['number']} ({state}), publiée depuis Dark Factory._"
+    )
+
+
 class Planner:
     """Plan generation and decisions. Shares the orchestrator's lock, store and agent slots."""
 
@@ -135,13 +145,15 @@ class Planner:
 
     # Operator actions: each takes the orchestration lock.
 
-    async def generate(self, issue_id: str) -> dict:
-        """A new plan for a ticket."""
+    async def generate(self, issue_id: str, model: str | None = None) -> dict:
+        """A new plan for a ticket, written by `model` or the profile's default one."""
+        await self.orchestrator.discover_before_launch(issue_id, model)
         async with self.orchestrator.lock:
             item = self.store.get("issues", issue_id)
             if not item:
                 raise FactoryError("issue_not_found", "Unknown issue")
             snapshot = await self.snapshot(item)
+            snapshot["model"] = self.choose_model(snapshot["profile"], model)
             issue = snapshot["issue"]
             plan = {
                 "id": uuid.uuid4().hex,
@@ -150,23 +162,29 @@ class Planner:
                 "identifier": issue.identifier,
                 "title": issue.title,
                 "status": "generating",
+                "model": None,
                 "versions": [],
                 "validated_version": None,
                 "validated_at": None,
                 "issue_fingerprint": issue.plan_fingerprint(),
                 "generation": None,
                 "error": None,
+                "published": None,
                 "created_at": now(),
                 "updated_at": now(),
             }
             await self.start(plan, snapshot, comment="")
             return plan
 
-    async def revise(self, plan_id: str, comment: str) -> dict:
-        """A new version written by the agent from the operator's comments."""
+    async def revise(self, plan_id: str, comment: str, model: str | None = None) -> dict:
+        """A new version written by the agent from the operator's comments.
+
+        Without a model, the agent keeps the one that wrote the plan.
+        """
         comment = comment.strip()[:COMMENT_LIMIT]
         if not comment:
             raise FactoryError("comment_required", "Say what the agent should change")
+        await self.orchestrator.discover_before_launch(self.get(plan_id)["issue_id"], model)
         async with self.orchestrator.lock:
             plan = self.get(plan_id)
             if plan["status"] == "generating":
@@ -176,7 +194,9 @@ class Planner:
             item = self.store.get("issues", plan["issue_id"])
             if not item:
                 raise FactoryError("issue_not_found", "Unknown issue")
-            await self.start(plan, await self.snapshot(item), comment=comment)
+            snapshot = await self.snapshot(item)
+            snapshot["model"] = self.choose_model(snapshot["profile"], model, plan.get("model"))
+            await self.start(plan, snapshot, comment=comment)
             return plan
 
     async def edit(self, plan_id: str, content: str) -> dict:
@@ -216,7 +236,46 @@ class Planner:
                 await task
         return self.get(plan_id)
 
+    async def publish(self, plan_id: str) -> dict:
+        """Posts the plan as a comment on its ticket: the validated version, otherwise the latest."""
+        async with self.orchestrator.lock:
+            plan = self.get(plan_id)
+            if plan["status"] == "generating":
+                raise FactoryError("plan_busy", "The agent is already working on this plan")
+            validated = plan["status"] == "validated"
+            number = plan["validated_version"] if validated else None
+            version = next((v for v in plan["versions"] if v["number"] == number), latest(plan))
+            if not version:
+                raise FactoryError("plan_empty", "There is no plan to publish yet")
+            item = self.store.get("issues", plan["issue_id"])
+            entry = self.orchestrator.sources.get(plan["source_id"])
+            if not item or not entry:
+                raise FactoryError("source_unavailable", "Source configuration is not available")
+            adapter = entry["adapter"]
+            if not getattr(adapter, "comment_issue", None):
+                raise FactoryError("comment_unsupported", "This source cannot comment on tickets")
+            issue = Issue.model_validate(item["issue"])
+        # The tracker call runs outside the lock: it can take a while and changes nothing here.
+        posted = await adapter.comment_issue(issue, publication(version, validated))
+        async with self.orchestrator.lock:
+            plan = self.get(plan_id)
+            plan["published"] = {
+                "version": version["number"],
+                "validated": validated,
+                "url": (posted or {}).get("url") or issue.url,
+                "published_at": now(),
+            }
+            await self.changed(plan)
+            return plan
+
     # Generation.
+
+    def choose_model(self, profile, model, previous=None):
+        """The model a generation asks for, checked the way a launch checks it; None: the agent's."""
+        model = (model or "").strip() or previous or profile.default_model
+        if model:
+            self.orchestrator.check_model(profile, model)
+        return model or None
 
     async def snapshot(self, item) -> dict:
         """Current ticket and configuration, checked the way a launch checks them."""
@@ -242,16 +301,29 @@ class Planner:
         orchestrator = self.orchestrator
         if len(orchestrator.running) + len(self.tasks) >= orchestrator.settings.max_concurrent_agents:
             raise FactoryError("agents_busy", "Every agent slot is in use: wait for a run to finish")
-        plan.update(status="generating", error=None, generation={"comment": comment, "started_at": now()})
+        model = snapshot.get("model")
+        plan.update(
+            status="generating",
+            model=model,
+            error=None,
+            generation={"comment": comment, "model": model, "started_at": now()},
+        )
         await self.changed(plan)
         self.tasks[plan["id"]] = asyncio.create_task(self.work(plan["id"], snapshot, comment))
         # Start the task before allowing cancellation: an unstarted coroutine has no finally block.
         await asyncio.sleep(0)
 
-    def add_version(self, plan, content, *, author, comment, issue):
+    def add_version(self, plan, content, *, author, comment, issue, model=None):
         number = (latest(plan) or {"number": 0})["number"] + 1
         plan["versions"].append(
-            {"number": number, "content": content, "author": author, "comment": comment, "created_at": now()}
+            {
+                "number": number,
+                "content": content,
+                "author": author,
+                "comment": comment,
+                "model": model,
+                "created_at": now(),
+            }
         )
         plan["status"] = "draft"
         plan["error"] = None
@@ -262,6 +334,7 @@ class Planner:
         orchestrator = self.orchestrator
         backend = orchestrator.backend
         workflow, source, profile, issue = (snapshot[k] for k in ("workflow", "source", "profile", "issue"))
+        model = snapshot.get("model")
         previous = latest(self.get(plan_id))
         name = "df-plan-" + uuid.uuid4().hex
         key = workspace_key(f"plan-{plan_id}-{uuid.uuid4().hex[:8]}")
@@ -275,7 +348,7 @@ class Planner:
             self.store.add_run_event(plan_id, value)
             await orchestrator.emit({"plan_id": plan_id, "issue_id": issue.id, **value})
 
-        await event({"event": "generation_started", "revision": bool(comment)})
+        await event({"event": "generation_started", "revision": bool(comment), "model": model})
         try:
             async with orchestrator.runtime_lock:
                 if not orchestrator.reaped:
@@ -294,9 +367,21 @@ class Planner:
             await backend.start(name, workspace, profile, env)
             started = True
             session = orchestrator.session_factory(
-                backend, name, profile, workflow.config.agent, event, mcp_servers, read_only=True
+                backend,
+                name,
+                profile,
+                workflow.config.agent,
+                event,
+                mcp_servers,
+                read_only=True,
+                **({"model": model} if model else {}),
             )
-            await session.start()
+            try:
+                await session.start()
+            finally:
+                # Even a refused model teaches which models the agent offers.
+                if getattr(session, "discovered", False):
+                    orchestrator.remember_models(profile, session.announced)
             text = await session.turn(
                 plan_prompt(workflow, issue, previous["content"] if previous else "", comment)
             )
@@ -332,7 +417,12 @@ class Planner:
                     plan["error"] = error
                 else:
                     self.add_version(
-                        plan, content, author="agent", comment=comment, issue=issue.model_dump(mode="json")
+                        plan,
+                        content,
+                        author="agent",
+                        comment=comment,
+                        issue=issue.model_dump(mode="json"),
+                        model=model,
                     )
                     # The ticket may have changed while the agent worked: compare with the current one.
                     item = self.store.get("issues", plan["issue_id"])
