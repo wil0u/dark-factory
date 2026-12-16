@@ -47,5 +47,5 @@ export function safeUrl(url?: string | null): string | undefined {
   }
 }
 
-/** A server-sent event: global feed entries, run activity included (those carry run_id). */
-export type FeedEvent = RunEvent & { id: number; run_id?: string; issue_id?: string };
+/** A server-sent event: global feed entries, run and plan activity included (those carry run_id or plan_id). */
+export type FeedEvent = RunEvent & { id: number; run_id?: string; plan_id?: string; issue_id?: string };

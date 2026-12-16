@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
-import type { Plan, PlanVersion, Ticket } from '../../types/factory';
-import { formatTime } from '../../utils/formatters';
+import { useEffect, useMemo, useState } from 'react';
+import { api } from '../../api';
+import type { Plan, PlanVersion, RunEvent, Ticket } from '../../types/factory';
+import { activityEntries, formatTime } from '../../utils/formatters';
 import { lineDiff } from '../../utils/lineDiff';
 import { Markdown } from '../../utils/markdown';
 import { Icon } from '../Icon';
 import { StatusBadge } from '../StatusBadge';
 import { primaryButton, secondaryButton } from '../ticket/buttons';
+import { ActivityLog } from '../ticket/tabs';
 
 /** What the operator can do with plans; each call reports whether the backend accepted it. */
 export interface PlanHandlers {
@@ -18,13 +20,31 @@ export interface PlanHandlers {
   open: (planId: string) => void;
 }
 
-type PlanTab = 'plan' | 'modifier' | 'historique';
+type PlanTab = 'plan' | 'modifier' | 'historique' | 'journal';
 
 const TABS: { id: PlanTab; label: string }[] = [
   { id: 'plan', label: 'Plan' },
   { id: 'modifier', label: 'Modifier' },
   { id: 'historique', label: 'Historique' },
+  { id: 'journal', label: 'Journal' },
 ];
+
+/** The activity of a plan's generations, reloaded when the feed reports a change. */
+function usePlanEvents(planId: string | undefined, tick: number, status: string | undefined) {
+  const [events, setEvents] = useState<RunEvent[] | null>(null);
+  useEffect(() => setEvents(null), [planId]);
+  useEffect(() => {
+    if (!planId) return;
+    let alive = true;
+    api<Plan>(`/plans/${encodeURIComponent(planId)}`)
+      .then((value) => alive && setEvents(value.events ?? []))
+      .catch(() => alive && setEvents((prev) => prev ?? []));
+    return () => {
+      alive = false;
+    };
+  }, [planId, tick, status]);
+  return events;
+}
 
 /** A run can be launched from these ticket statuses (the others are active or already done). */
 export const LAUNCHABLE_STATUSES = ['detected', 'stale', 'ignored', 'failed', 'interrupted'];
@@ -41,11 +61,14 @@ interface PlanDetailPanelProps {
   ticket?: Ticket;
   busy: boolean;
   handlers: PlanHandlers;
+  /** Changes when the feed reports new activity for this plan. */
+  tick?: number;
   onOpenTicket: (issueId: string) => void;
 }
 
-export function PlanDetailPanel({ plan, ticket, busy, handlers, onOpenTicket }: PlanDetailPanelProps) {
+export function PlanDetailPanel({ plan, ticket, busy, handlers, tick = 0, onOpenTicket }: PlanDetailPanelProps) {
   const [tab, setTab] = useState<PlanTab>('plan');
+  const events = usePlanEvents(plan?.id, tick, plan?.status);
 
   if (!plan) {
     return (
@@ -111,25 +134,67 @@ export function PlanDetailPanel({ plan, ticket, busy, handlers, onOpenTicket }: 
         </div>
 
         <div role="tabpanel" id={`plan-panel-${tab}`} aria-labelledby={`plan-tab-${tab}`} tabIndex={0} className="py-gutter-lg flex flex-col gap-gutter-md">
-          {tab === 'plan' &&
-            (current ? (
-              <Markdown text={current.content} />
-            ) : (
-              <p className="font-body text-body-sm text-light-on-surface-variant">
-                {generating ? 'Le plan apparaîtra ici quand l’agent aura terminé.' : 'Aucun plan n’a été produit.'}
-              </p>
-            ))}
+          {tab === 'plan' && (
+            <>
+              {generating && <GenerationProgress plan={plan} events={events} />}
+              {current ? (
+                <Markdown text={current.content} />
+              ) : (
+                !generating && <p className="font-body text-body-sm text-light-on-surface-variant">Aucun plan n’a été produit.</p>
+              )}
+            </>
+          )}
           {tab === 'modifier' && (
             // Remounted on each new version, so a draft edit never mixes with another version.
             <PlanEditor key={`${plan.id}-${current?.number ?? 0}`} plan={plan} busy={busy || generating} onSave={(content) => handlers.edit(plan, content)} />
           )}
           {tab === 'historique' && <PlanHistory key={plan.id} plan={plan} />}
+          {tab === 'journal' && <PlanJournal events={events} />}
         </div>
       </div>
 
       <PlanActions key={plan.id} plan={plan} ticket={ticket} busy={busy} handlers={handlers} />
     </div>
   );
+}
+
+/** Shown while the agent works: a visible sign of progress and its latest actions. */
+function GenerationProgress({ plan, events }: { plan: Plan; events: RunEvent[] | null }) {
+  // Only the current generation: the log keeps the earlier ones too.
+  const entries = useMemo(() => {
+    const all = events ?? [];
+    const start = all.map((e) => e.event).lastIndexOf('generation_started');
+    return activityEntries(start >= 0 ? all.slice(start) : all);
+  }, [events]);
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex flex-col gap-gutter-md p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low"
+    >
+      <div className="flex items-center gap-gutter-sm">
+        <Icon name="refresh" size={18} className="animate-spin text-light-primary" />
+        <span className="font-title text-title-sm text-light-on-surface">
+          {plan.generation?.comment ? 'L’agent révise le plan…' : 'L’agent rédige le plan…'}
+        </span>
+      </div>
+      {entries.length === 0 ? (
+        <p className="font-body text-body-sm text-light-on-surface-variant">
+          {events ? 'En attente des premières actions de l’agent.' : 'Chargement du journal…'}
+        </p>
+      ) : (
+        <ActivityLog entries={entries.slice(-12)} />
+      )}
+      <p className="font-body text-body-sm text-light-on-surface-variant">Le plan apparaîtra ici quand l’agent aura terminé.</p>
+    </div>
+  );
+}
+
+function PlanJournal({ events }: { events: RunEvent[] | null }) {
+  const entries = useMemo(() => activityEntries(events ?? []), [events]);
+  if (!events) return <p className="font-body text-body-sm text-light-on-surface-variant">Chargement du journal…</p>;
+  if (!entries.length) return <p className="font-body text-body-sm text-light-on-surface-variant">Aucune activité enregistrée.</p>;
+  return <ActivityLog entries={entries} />;
 }
 
 function PlanNote({ plan }: { plan: Plan }) {

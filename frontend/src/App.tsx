@@ -102,6 +102,7 @@ export default function App() {
         /* heartbeat or malformed entry */
       }
       if (event?.run_id) touched.add(event.run_id);
+      if (event?.plan_id) touched.add(event.plan_id);
       // Streamed agent output only changes the run's activity, not the lists.
       if (event?.event !== 'agent_update') reload = true;
       if (timer === null) timer = window.setTimeout(flush, FEED_FLUSH_MS);
@@ -268,6 +269,7 @@ export default function App() {
             isRefreshing={isRefreshing}
             busy={busy}
             handlers={planHandlers}
+            ticks={runTicks}
           />
         )}
 

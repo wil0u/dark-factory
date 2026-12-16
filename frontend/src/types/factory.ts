@@ -111,6 +111,8 @@ export interface Plan {
   error: PublicError | null;
   created_at: string;
   updated_at: string;
+  /** Activity of its generations: served by GET /plans/{id} only. */
+  events?: RunEvent[];
 }
 
 /** GET /sources/{id}/models and /profiles/{id}/models. */

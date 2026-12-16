@@ -201,7 +201,7 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
 
     @app.get("/api/v1/plans/{plan_id}")
     async def plan(plan_id: str):
-        return app.state.orchestrator.planner.get(plan_id)
+        return app.state.orchestrator.planner.with_events(plan_id)
 
     @app.put("/api/v1/plans/{plan_id}")
     async def edit_plan(plan_id: str, value: PlanEdit):

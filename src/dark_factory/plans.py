@@ -67,6 +67,12 @@ class Planner:
             raise FactoryError("plan_not_found", "Unknown plan")
         return plan
 
+    def with_events(self, plan_id: str) -> dict:
+        """A plan as the API serves it, with the activity of its generations under `events`."""
+        plan = self.get(plan_id)
+        plan["events"] = self.store.run_events(plan_id)
+        return plan
+
     def list(self, issue_id: str | None = None) -> list[dict]:
         if issue_id:
             return self.store.find("plans", "issue_id", [issue_id])
@@ -265,8 +271,11 @@ class Planner:
         async def event(value):
             if secret_values:
                 value = json.loads(orchestrator.secrets.redact(json.dumps(value), secret_values))
+            # Plan ids are UUIDs like run ids: the plan's activity shares the run activity table.
+            self.store.add_run_event(plan_id, value)
             await orchestrator.emit({"plan_id": plan_id, "issue_id": issue.id, **value})
 
+        await event({"event": "generation_started", "revision": bool(comment)})
         try:
             async with orchestrator.runtime_lock:
                 if not orchestrator.reaped:
@@ -335,5 +344,8 @@ class Planner:
                         plan["status"] = "obsolete"
                 plan["generation"] = None
                 self.tasks.pop(plan_id, None)
+                await event(
+                    {"event": "generation_finished", "status": plan["status"], "error": plan["error"]}
+                )
                 await self.changed(plan)
             orchestrator.wake.set()
