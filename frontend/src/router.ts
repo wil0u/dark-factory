@@ -8,7 +8,7 @@ export interface Route {
   param?: string;
 }
 
-const VIEWS: AppRoute[] = ['tickets', 'executions', 'configuration'];
+const VIEWS: AppRoute[] = ['tickets', 'plans', 'executions', 'configuration'];
 const DEFAULT: Route = { view: 'tickets' };
 
 /** Only `#/…` hashes are routes: the `#token=…` bootstrap link is handled by authenticate(). */

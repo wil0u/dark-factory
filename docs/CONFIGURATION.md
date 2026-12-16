@@ -20,7 +20,7 @@ Les settings sont locaux à SQLite, les politiques et prompts sont versionnés d
 
 ## Workflow
 
-Le front matter est un mapping YAML suivi d’un prompt Liquid strict (`issue` et `attempt`). Une variable ou un filtre inconnu fait échouer la tentative. Les sections prises en charge :
+Le front matter est un mapping YAML suivi d’un prompt Liquid strict (`issue`, `attempt` et `plan`). Une variable ou un filtre inconnu fait échouer la tentative. `plan` contient le plan validé avec lequel l’exécution a été lancée, et vaut `nil` sans plan : `{% if plan %}…{% endif %}` fonctionne. Si le prompt n’utilise pas `plan`, le plan validé est ajouté à la fin du premier tour. Les sections prises en charge :
 
 | Section | Paramètres |
 |---|---|
@@ -98,7 +98,8 @@ Références : `$ENV_NAME` ou `keyring:nom`. Les valeurs littérales sont refus�
 Toutes les routes `/api/v1` nécessitent le cookie de session ou `Authorization: Bearer <jeton local>`.
 
 - `GET /state`, `/issues`, `/issues/{id}`, `/runs`, `/runs/{id}`, `/settings`.
-- `POST /issues/{id}/decision` : `{action, message?}` ; actions `approve`, `ignore`, `cancel`, `resume`, `correct`, `review`.
+- `POST /issues/{id}/decision` : `{action, message?, plan_id?}` ; actions `approve`, `ignore`, `cancel`, `resume`, `correct`, `review`. `plan_id` (avec `approve`) lance l’implémentation avec ce plan, qui doit être validé et appartenir au ticket.
+- Plans : `GET /plans` (filtre `?issue_id=`), `GET /plans/{id}` ; `POST /issues/{id}/plans` génère un nouveau plan ; `PUT /plans/{id}` `{content}` enregistre une version écrite à la main ; `POST /plans/{id}/revise` `{comment}` demande une nouvelle version à l’agent ; `POST /plans/{id}/validate` valide la dernière version d’un brouillon ; `POST /plans/{id}/cancel` arrête une génération. Statuts : `generating`, `draft`, `validated`, `obsolete`, `failed`. Une génération occupe une place d’agent (`max_concurrent_agents`) : sans place libre, l’erreur `agents_busy` est renvoyée.
 - `POST /refresh` : déclencheur asynchrone coalescé ; `GET /events` : SSE avec reprise par `Last-Event-ID`.
 - `GET /runs/{id}/diff`, `/runs/{id}/artifacts/{filename}` : diff et exports limités aux noms connus.
 - `PUT /settings`, `POST /secrets` (écriture seule), `POST /doctor`.

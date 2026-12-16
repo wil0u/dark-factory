@@ -182,6 +182,16 @@ git apply /path/to/changes.patch
 
 La revue locale ne ferme pas le ticket. L’agent ne reçoit jamais les credentials du board et ne publie rien ; seule l’action **Créer la PR** de l’opérateur publie une branche, pour les sources GitHub en mode local (voir [Publier une pull request](#publier-une-pull-request)). GitLab et Azure DevOps : exports uniquement.
 
+### Planifier avant d’implémenter
+
+Depuis la fiche d’un ticket, **Générer un plan** confie le ticket à l’agent sans lui laisser modifier le code : il l’analyse, en lecture seule, dans un worktree jetable supprimé ensuite, et rend un plan en Markdown. L’onglet **Plans** permet ensuite de :
+
+- relire le plan, le **modifier** à la main (éditeur Markdown avec aperçu) ou **demander une révision** à l’agent avec vos commentaires ;
+- comparer les versions dans **Historique** ;
+- **valider** le plan, puis **Implémenter avec ce plan** (aussi depuis la fiche du ticket).
+
+Le plan validé est transmis à l’agent dans le prompt (variable `{{ plan }}` du workflow, ou ajouté à la fin). Modifier le plan après le lancement rend l’exécution caduque ; modifier le titre ou la description du ticket rend le plan obsolète. Une génération occupe une place d’agent, comme une exécution.
+
 ### Après l’exécution : relire, corriger, publier
 
 Le détail du ticket (onglets Résultat et Diff) regroupe les actions de fin d’exécution :

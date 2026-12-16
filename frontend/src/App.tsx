@@ -1,18 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type FeedEvent } from './api';
 import { Icon } from './components/Icon';
 import { MobileNav, Sidebar } from './components/Sidebar';
 import { StatusBanner } from './components/StatusBanner';
+import type { PlanHandlers } from './components/plan/PlanDetailPanel';
 import type { Decision } from './components/TicketDetailPanel';
 import { navigate, useRoute } from './router';
-import type { AppRoute, FactoryState, Run, Ticket } from './types/factory';
+import type { AppRoute, FactoryState, Plan, Run, Ticket } from './types/factory';
 import { ACTIVE_STATUSES } from './utils/formatters';
 import { ConfigurationView } from './views/configuration/ConfigurationView';
 import { ExecutionsView } from './views/ExecutionsView';
+import { PlansView } from './views/PlansView';
 import { TicketsView } from './views/TicketsView';
 
 const TITLES: Record<AppRoute, string> = {
   tickets: 'Mes tickets — Dark Factory',
+  plans: 'Plans — Dark Factory',
   executions: 'Exécutions — Dark Factory',
   configuration: 'Configuration — Dark Factory',
 };
@@ -34,6 +37,7 @@ export default function App() {
   const activeRoute = route.view;
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [runs, setRuns] = useState<Record<string, Run>>({});
+  const [plans, setPlans] = useState<Plan[]>([]);
   const [state, setState] = useState<FactoryState | null>(null);
   const [runTicks, setRunTicks] = useState<Record<string, number>>({});
   // The last launched ticket is the default selection in Exécutions.
@@ -52,12 +56,14 @@ export default function App() {
 
   const load = useCallback(async () => {
     try {
-      const [issues, snapshot, runList] = await Promise.all([
+      const [issues, snapshot, runList, planList] = await Promise.all([
         api<Ticket[]>('/issues'),
         api<FactoryState>('/state'),
         api<Run[]>('/runs'),
+        api<Plan[]>('/plans'),
       ]);
       setTickets(issues);
+      setPlans(planList);
       setState(snapshot);
       // Events are loaded per run by the detail panel; the list only needs the summary.
       setRuns(Object.fromEntries(runList.map(({ events: _events, ...run }) => [run.id, run as Run])));
@@ -122,14 +128,14 @@ export default function App() {
   }, [load, showToast]);
 
   const handleDecision = useCallback(
-    async (ticket: Ticket, action: Decision, message = '') => {
+    async (ticket: Ticket, action: Decision, message = '', planId?: string) => {
       setBusy(true);
       setError('');
       try {
-        await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', { action, message });
+        await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', { action, message, plan_id: planId ?? null });
         await load();
         if (['approve', 'resume', 'correct'].includes(action)) setLastLaunchedId(ticket.id);
-        showToast(`${ticket.issue.identifier} : ${DECISION_DONE[action]}`);
+        showToast(`${ticket.issue.identifier} : ${planId ? 'Implémentation lancée avec le plan' : DECISION_DONE[action]}`);
         return true;
       } catch (e) {
         setError(`${ticket.issue.identifier} : ${e instanceof Error ? e.message : String(e)}`);
@@ -140,6 +146,42 @@ export default function App() {
     },
     [load, showToast]
   );
+
+  /** One plan call: reload, confirm, or show the backend's refusal. */
+  const planCall = useCallback(
+    async (label: string, path: string, method: string, body: unknown, done: string): Promise<Plan | null> => {
+      setBusy(true);
+      setError('');
+      try {
+        const plan = await api<Plan>(path, method, body);
+        await load();
+        showToast(`${label} : ${done}`);
+        return plan;
+      } catch (e) {
+        setError(`${label} : ${e instanceof Error ? e.message : String(e)}`);
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, showToast]
+  );
+
+  const planHandlers: PlanHandlers = useMemo(() => {
+    const at = (plan: Plan, action = '') => `/plans/${encodeURIComponent(plan.id)}${action}`;
+    return {
+      generate: async (ticket) => {
+        const plan = await planCall(ticket.issue.identifier, `/issues/${encodeURIComponent(ticket.id)}/plans`, 'POST', undefined, 'génération du plan lancée');
+        if (plan) navigate({ view: 'plans', param: plan.id });
+      },
+      edit: async (plan, content) => Boolean(await planCall(plan.identifier, at(plan), 'PUT', { content }, 'nouvelle version enregistrée')),
+      revise: async (plan, comment) => Boolean(await planCall(plan.identifier, at(plan, '/revise'), 'POST', { comment }, 'révision demandée à l’agent')),
+      validate: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/validate'), 'POST', undefined, 'plan validé')),
+      cancel: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/cancel'), 'POST', undefined, 'génération arrêtée')),
+      implement: (ticket, plan) => handleDecision(ticket, 'approve', '', plan.id),
+      open: (planId) => navigate({ view: 'plans', param: planId }),
+    };
+  }, [planCall, handleDecision]);
 
   const runningCount = tickets.filter((t) => ACTIVE_STATUSES.includes(t.status)).length;
   const globalExecutionMode = state?.execution_mode || 'local';
@@ -163,6 +205,7 @@ export default function App() {
         activeRoute={activeRoute}
         onNavigate={goTo}
         ticketCount={tickets.length}
+        planCount={plans.filter((p) => p.status === 'draft').length}
         runningCount={runningCount}
         demo={Boolean(state?.demo)}
       />
@@ -188,6 +231,23 @@ export default function App() {
             selectedTicketId={route.param}
             onSelectTicket={select('tickets')}
             onGoToConfiguration={() => goTo('configuration')}
+            plans={plans}
+            planHandlers={planHandlers}
+          />
+        )}
+
+        {activeRoute === 'plans' && (
+          <PlansView
+            plans={plans}
+            tickets={tickets}
+            selectedPlanId={route.param}
+            onSelectPlan={select('plans')}
+            onOpenTicket={(issueId) => navigate({ view: 'tickets', param: issueId })}
+            onGoToTickets={() => goTo('tickets')}
+            onRefresh={handleRefresh}
+            isRefreshing={isRefreshing}
+            busy={busy}
+            handlers={planHandlers}
           />
         )}
 
