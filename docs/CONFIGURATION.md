@@ -6,7 +6,7 @@ L’éditeur Configuration utilise le schéma `Settings` :
 
 - `execution_mode` : `local` (défaut, y compris si absent dans une ancienne configuration) ou `podman`. Le sélecteur visuel et l’éditeur JSON modifient le même champ. Enregistrer avant le diagnostic.
 - `sources[]` : `id` unique, `workflow` chemin absolu, `repository` chemin du dépôt, `base_ref` (défaut `HEAD`), `profile` (défaut `dcode`).
-- `profiles[]` : `id` unique, `image`, `command` tableau d’arguments sans shell, `secret_env` mapping variable du modèle → référence de secret, `memory_mb` (4096), `cpus` (2), `pids` (512), `models` (modèles proposés dans l’interface), `default_model` (modèle utilisé quand aucun n’est choisi au lancement), `model_arg` (arguments qui choisissent le modèle, par exemple `["--model", "{model}"]`). Voir « Choix du modèle ».
+- `profiles[]` : `id` unique, `image`, `command` tableau d’arguments sans shell, `secret_env` mapping variable du modèle → référence de secret, `memory_mb` (4096), `cpus` (2), `pids` (512), `mcp_servers` (voir ci-dessous), `models` (modèles proposés dans l’interface), `default_model` (modèle utilisé quand aucun n’est choisi au lancement), `model_arg` (arguments qui choisissent le modèle, par exemple `["--model", "{model}"]`). Voir « Choix du modèle ».
 - `max_concurrent_agents` : plafond global, défaut 2.
 - `distribution` : nom de la distribution WSL, défaut `DarkFactory`.
 
@@ -15,6 +15,38 @@ En mode local, `command` désigne un exécutable installé sur le poste ; `image
 Chaque tâche locale utilise une branche `dark-factory/<namespace>/<clé-unique>` et un worktree sous `<data-dir>/worktrees/<identité-dépôt>/<clé-unique>`. Les fichiers sont séparés, l’historique Git est partagé. Les reprises et corrections gardent leur worktree, leur branche et leur baseline. À la clôture du ticket, le worktree est retiré après actualisation des exports ; branche et exports restent disponibles. La validation locale seule ne déclenche pas ce nettoyage.
 
 Chaque exécution conserve son `execution_mode`. Les anciennes exécutions réelles sans ce champ appartiennent à Podman ; elles ne sont pas converties en worktrees. Après changement de mode, utiliser « Nouveau lancement dans le mode actuel » : les résultats historiques restent accessibles. Les accords en file devenus incompatibles sont invalidés avant lancement.
+
+### Serveurs MCP des agents
+
+`profiles[].mcp_servers[]` déclare les serveurs MCP (stdio) donnés à l’agent à chaque session ACP (`session/new`). L’onglet Configuration › MCP les édite.
+
+- `name` : unique dans le profil, lettres, chiffres, `.`, `-`, `_`.
+- `command` : l’exécutable seul. En local, il est cherché dans le `PATH` de l’agent puis transmis en chemin absolu, comme ACP le demande ; introuvable, le serveur est écarté et l’événement `mcp_servers_skipped` l’indique dans l’activité de l’exécution. En Podman, la commande doit exister dans l’image du profil (chemin absolu conseillé) : elle est transmise telle quelle.
+- `args` : tableau d’arguments.
+- `env` : valeurs en clair, jamais de token.
+- `secret_env` : variable → référence `keyring:nom` ou `$VARIABLE`, résolue au lancement ; la valeur est masquée dans l’activité et le rapport final, comme les secrets du profil.
+
+```json
+{"id": "claude", "command": ["claude-agent-acp"], "mcp_servers": [
+  {"name": "sentry", "command": "npx", "args": ["-y", "@sentry/mcp-server"],
+   "secret_env": {"SENTRY_ACCESS_TOKEN": "keyring:sentry"}}
+]}
+```
+
+Les sessions de planification reçoivent aussi ces serveurs ; leur client en lecture seule refuse les appels qui demandent une autre permission que la lecture. Les serveurs font partie du profil capturé à l’acceptation : les modifier invalide les tickets acceptés pas encore lancés. Pi (`pi-acp`) ne transmet pas les serveurs MCP au modèle : l’interface, le diagnostic et l’activité de l’exécution le signalent. Seul le transport stdio est proposé ; HTTP et SSE dépendent des capacités annoncées par chaque agent.
+
+### Serveur MCP de Dark Factory
+
+`dark-factory mcp [--data-dir <dossier>]` expose le journal local en MCP sur stdio, en lecture seule (connexion SQLite `mode=ro`, aucun fichier créé ni log écrit) :
+
+| Outil | Résultat |
+|---|---|
+| `list_tickets` | Tickets suivis et visibles, filtrables par `status`, `source`, `query` ; `limit` (50) |
+| `get_ticket` | Un ticket par ID ou identifiant (`#12`, `PROJ-4`) : description, labels, bloqueurs, plans, exécutions |
+| `get_plan` | Le plan d’un ticket (`ticket`) ou un plan précis (`plan_id`, `version`) : par défaut la version validée, sinon le dernier brouillon, avec son statut |
+| `get_run` | Une exécution : statut, erreur, correction, rapport final, validations, fichiers modifiés, dernières activités |
+
+Il peut tourner à côté de l’application ouverte. Claude Code : `claude mcp add dark-factory -- dark-factory mcp`. Claude Desktop : `{"mcpServers": {"dark-factory": {"command": "dark-factory", "args": ["mcp"]}}}`. En local, un profil peut aussi le déclarer dans `mcp_servers` pour qu’un agent consulte les tickets liés et ses exécutions précédentes. La création de tickets (après le lot 2) et la lecture des logs viendront avec leurs lots ; l’écriture devra être activée explicitement.
 
 ### Choix du modèle
 
@@ -35,7 +67,7 @@ Les settings sont locaux à SQLite, les politiques et prompts sont versionnés d
 
 ## Workflow
 
-Le front matter est un mapping YAML suivi d’un prompt Liquid strict (`issue` et `attempt`). Une variable ou un filtre inconnu fait échouer la tentative. Les sections prises en charge :
+Le front matter est un mapping YAML suivi d’un prompt Liquid strict (`issue`, `attempt` et `plan`). Une variable ou un filtre inconnu fait échouer la tentative. `plan` contient le plan validé avec lequel l’exécution a été lancée, et vaut `nil` sans plan : `{% if plan %}…{% endif %}` fonctionne. Si le prompt n’utilise pas `plan`, le plan validé est ajouté à la fin du premier tour. Les sections prises en charge :
 
 | Section | Paramètres |
 |---|---|
@@ -119,7 +151,8 @@ Références : `$ENV_NAME` ou `keyring:nom`. Les valeurs littérales sont refus�
 Toutes les routes `/api/v1` nécessitent le cookie de session ou `Authorization: Bearer <jeton local>`.
 
 - `GET /state`, `/issues`, `/issues/{id}`, `/runs`, `/runs/{id}`, `/settings`.
-- `POST /issues/{id}/decision` : `{action, message?, model?}` ; actions `approve`, `ignore`, `cancel`, `resume`, `correct`, `review`. `model` vide : modèle par défaut (voir « Choix du modèle »).
+- `POST /issues/{id}/decision` : `{action, message?, model?, plan_id?}` ; actions `approve`, `ignore`, `cancel`, `resume`, `correct`, `review`. `model` vide : modèle par défaut (voir « Choix du modèle »). `plan_id` (avec `approve`) lance l’implémentation avec ce plan, qui doit être validé et appartenir au ticket.
+- Plans : `GET /plans` (filtre `?issue_id=`), `GET /plans/{id}` ; `POST /issues/{id}/plans` génère un nouveau plan ; `PUT /plans/{id}` `{content}` enregistre une version écrite à la main ; `POST /plans/{id}/revise` `{comment}` demande une nouvelle version à l’agent ; `POST /plans/{id}/validate` valide la dernière version d’un brouillon ; `POST /plans/{id}/cancel` arrête une génération. Statuts : `generating`, `draft`, `validated`, `obsolete`, `failed`. Une génération occupe une place d’agent (`max_concurrent_agents`) : sans place libre, l’erreur `agents_busy` est renvoyée.
 - `GET /profiles/{id}/models` et `GET /sources/{id}/models` (profil de la source), `?refresh=true` pour redemander à l’agent : `models` (`id`, `name`, `declared`, `announced`), `default_model`, `agent_default`, `selection` (`argument`, `acp`, `none` ou `unknown` tant que l’agent n’a pas été découvert), `discovered_at`, `error`.
 - `POST /refresh` : déclencheur asynchrone coalescé ; `GET /events` : SSE avec reprise par `Last-Event-ID`.
 - `GET /runs/{id}/diff`, `/runs/{id}/artifacts/{filename}` : diff et exports limités aux noms connus.

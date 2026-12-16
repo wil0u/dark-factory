@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type FeedEvent } from './api';
 import { CreateTicketForm, creatableSources } from './components/CreateTicketForm';
 import { Icon } from './components/Icon';
-import { Sidebar } from './components/Sidebar';
+import { MobileNav, Sidebar } from './components/Sidebar';
 import { StatusBanner } from './components/StatusBanner';
+import type { PlanHandlers } from './components/plan/PlanDetailPanel';
 import type { Decision } from './components/TicketDetailPanel';
-import type { AppRoute, CreatedTicket, FactoryState, Run, Ticket } from './types/factory';
+import { navigate, useRoute } from './router';
+import type { AppRoute, CreatedTicket, FactoryState, Plan, Run, Ticket } from './types/factory';
 import { ACTIVE_STATUSES } from './utils/formatters';
-import { ConfigurationView } from './views/ConfigurationView';
+import { ConfigurationView } from './views/configuration/ConfigurationView';
 import { ExecutionsView } from './views/ExecutionsView';
+import { PlansView } from './views/PlansView';
 import { TicketsView } from './views/TicketsView';
 
 const TITLES: Record<AppRoute, string> = {
   tickets: 'Mes tickets — Dark Factory',
+  plans: 'Plans — Dark Factory',
   executions: 'Exécutions — Dark Factory',
   configuration: 'Configuration — Dark Factory',
 };
@@ -30,14 +34,15 @@ const DECISION_DONE: Record<Decision, string> = {
 const FEED_FLUSH_MS = 500;
 
 export default function App() {
-  const [activeRoute, setActiveRoute] = useState<AppRoute>('tickets');
+  const route = useRoute();
+  const activeRoute = route.view;
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [runs, setRuns] = useState<Record<string, Run>>({});
+  const [plans, setPlans] = useState<Plan[]>([]);
   const [state, setState] = useState<FactoryState | null>(null);
   const [runTicks, setRunTicks] = useState<Record<string, number>>({});
-  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  // The last launched ticket is the default selection in Exécutions.
+  const [lastLaunchedId, setLastLaunchedId] = useState<string | null>(null);
   const [creatingTicket, setCreatingTicket] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -53,12 +58,14 @@ export default function App() {
 
   const load = useCallback(async () => {
     try {
-      const [issues, snapshot, runList] = await Promise.all([
+      const [issues, snapshot, runList, planList] = await Promise.all([
         api<Ticket[]>('/issues'),
         api<FactoryState>('/state'),
         api<Run[]>('/runs'),
+        api<Plan[]>('/plans'),
       ]);
       setTickets(issues);
+      setPlans(planList);
       setState(snapshot);
       // Events are loaded per run by the detail panel; the list only needs the summary.
       setRuns(Object.fromEntries(runList.map(({ events: _events, ...run }) => [run.id, run as Run])));
@@ -123,14 +130,19 @@ export default function App() {
   }, [load, showToast]);
 
   const handleDecision = useCallback(
-    async (ticket: Ticket, action: Decision, message = '', model?: string) => {
+    async (ticket: Ticket, action: Decision, message = '', model?: string, planId?: string) => {
       setBusy(true);
       setError('');
       try {
-        await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', { action, message, model });
+        await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', {
+          action,
+          message,
+          model,
+          plan_id: planId ?? null,
+        });
         await load();
-        if (['approve', 'resume', 'correct'].includes(action)) setSelectedRunId(ticket.id);
-        showToast(`${ticket.issue.identifier} : ${DECISION_DONE[action]}`);
+        if (['approve', 'resume', 'correct'].includes(action)) setLastLaunchedId(ticket.id);
+        showToast(`${ticket.issue.identifier} : ${planId ? 'Implémentation lancée avec le plan' : DECISION_DONE[action]}`);
         return true;
       } catch (e) {
         setError(`${ticket.issue.identifier} : ${e instanceof Error ? e.message : String(e)}`);
@@ -142,12 +154,32 @@ export default function App() {
     [load, showToast]
   );
 
+  /** One plan call: reload, confirm, or show the backend's refusal. */
+  const planCall = useCallback(
+    async (label: string, path: string, method: string, body: unknown, done: string): Promise<Plan | null> => {
+      setBusy(true);
+      setError('');
+      try {
+        const plan = await api<Plan>(path, method, body);
+        await load();
+        showToast(`${label} : ${done}`);
+        return plan;
+      } catch (e) {
+        setError(`${label} : ${e instanceof Error ? e.message : String(e)}`);
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, showToast]
+  );
+
   const handleTicketCreated = useCallback(
     async ({ ticket, run, warning }: CreatedTicket) => {
       setCreatingTicket(false);
       await load();
-      setSelectedTicketId(ticket.id);
-      if (run) setSelectedRunId(ticket.id);
+      navigate({ view: 'tickets', param: ticket.id });
+      if (run) setLastLaunchedId(ticket.id);
       showToast(`${ticket.issue.identifier} : ${run ? 'ticket créé et lancé' : 'ticket créé'}`);
       // Created, but not launchable yet: say why rather than letting it look ready.
       setError(warning ? `${ticket.issue.identifier} : créé, mais pas encore lançable. ${warning}` : '');
@@ -155,6 +187,21 @@ export default function App() {
     [load, showToast]
   );
 
+  const planHandlers: PlanHandlers = useMemo(() => {
+    const at = (plan: Plan, action = '') => `/plans/${encodeURIComponent(plan.id)}${action}`;
+    return {
+      generate: async (ticket) => {
+        const plan = await planCall(ticket.issue.identifier, `/issues/${encodeURIComponent(ticket.id)}/plans`, 'POST', undefined, 'génération du plan lancée');
+        if (plan) navigate({ view: 'plans', param: plan.id });
+      },
+      edit: async (plan, content) => Boolean(await planCall(plan.identifier, at(plan), 'PUT', { content }, 'nouvelle version enregistrée')),
+      revise: async (plan, comment) => Boolean(await planCall(plan.identifier, at(plan, '/revise'), 'POST', { comment }, 'révision demandée à l’agent')),
+      validate: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/validate'), 'POST', undefined, 'plan validé')),
+      cancel: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/cancel'), 'POST', undefined, 'génération arrêtée')),
+      implement: (ticket, plan) => handleDecision(ticket, 'approve', '', undefined, plan.id),
+      open: (planId) => navigate({ view: 'plans', param: planId }),
+    };
+  }, [planCall, handleDecision]);
   const runningCount = tickets.filter((t) => ACTIVE_STATUSES.includes(t.status)).length;
   const globalExecutionMode = state?.execution_mode || 'local';
   const listProps = {
@@ -168,24 +215,22 @@ export default function App() {
     onDecision: handleDecision,
   };
 
+  const goTo = (view: AppRoute) => navigate({ view });
+  const select = (view: AppRoute) => (id: string | null) => navigate({ view, param: id ?? undefined });
+
   return (
     <div className="min-h-screen flex bg-light-surface text-light-on-surface">
       <Sidebar
         activeRoute={activeRoute}
-        onNavigate={setActiveRoute}
+        onNavigate={goTo}
         ticketCount={tickets.length}
+        planCount={plans.filter((p) => p.status === 'draft').length}
         runningCount={runningCount}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
         demo={Boolean(state?.demo)}
       />
 
-      <div className="flex-1 min-w-0 flex flex-col">
-        <StatusBanner
-          state={state}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onGoToConfiguration={() => setActiveRoute('configuration')}
-        />
+      <div className="flex-1 min-w-0 flex flex-col pb-16 md:pb-0">
+        <StatusBanner state={state} onGoToConfiguration={() => goTo('configuration')} />
 
         {error && (
           <div
@@ -202,19 +247,49 @@ export default function App() {
         {activeRoute === 'tickets' && (
           <TicketsView
             {...listProps}
-            selectedTicketId={selectedTicketId}
-            onSelectTicket={setSelectedTicketId}
-            onGoToConfiguration={() => setActiveRoute('configuration')}
+            selectedTicketId={route.param}
+            onSelectTicket={select('tickets')}
+            onGoToConfiguration={() => goTo('configuration')}
             onNewTicket={() => setCreatingTicket(true)}
+            plans={plans}
+            planHandlers={planHandlers}
+          />
+        )}
+
+        {activeRoute === 'plans' && (
+          <PlansView
+            plans={plans}
+            tickets={tickets}
+            selectedPlanId={route.param}
+            onSelectPlan={select('plans')}
+            onOpenTicket={(issueId) => navigate({ view: 'tickets', param: issueId })}
+            onGoToTickets={() => goTo('tickets')}
+            onRefresh={handleRefresh}
+            isRefreshing={isRefreshing}
+            busy={busy}
+            handlers={planHandlers}
           />
         )}
 
         {activeRoute === 'executions' && (
-          <ExecutionsView {...listProps} selectedTicketId={selectedRunId} onSelectTicket={setSelectedRunId} />
+          <ExecutionsView
+            {...listProps}
+            selectedTicketId={route.param}
+            fallbackTicketId={lastLaunchedId}
+            onSelectTicket={select('executions')}
+          />
         )}
 
         {activeRoute === 'configuration' && (
-          <ConfigurationView state={state} tickets={tickets} onSaved={load} onRefresh={handleRefresh} isRefreshing={isRefreshing} />
+          <ConfigurationView
+            section={route.param}
+            onSectionChange={(section) => navigate({ view: 'configuration', param: section }, { replace: true })}
+            state={state}
+            tickets={tickets}
+            onSaved={load}
+            onRefresh={handleRefresh}
+            isRefreshing={isRefreshing}
+          />
         )}
       </div>
 
@@ -230,12 +305,14 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-50 px-gutter-lg py-gutter-sm rounded bg-light-inverse-surface text-light-inverse-on-surface font-label text-label-md border border-light-outline-variant shadow-sm flex items-center gap-gutter-sm"
+          className="fixed bottom-20 md:bottom-4 right-4 left-4 md:left-auto z-50 px-gutter-lg py-gutter-sm rounded bg-light-inverse-surface text-light-inverse-on-surface font-label text-label-md border border-light-outline-variant shadow-sm flex items-center gap-gutter-sm"
         >
           <Icon name="check_circle" size={16} className="text-light-inverse-primary" />
           <span>{toastMessage}</span>
         </div>
       )}
+
+      <MobileNav activeRoute={activeRoute} onNavigate={goTo} runningCount={runningCount} />
     </div>
   );
 }

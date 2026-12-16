@@ -17,6 +17,7 @@ from .agents import ACPSession, discover_models
 from .config import Workflow
 from .domain import FactoryError, Issue, Settings, Workspace, check_model, digest, now, workspace_key
 from .execution import build_backend, source_sha
+from .plans import Planner, validated_content
 from .secrets import Secrets
 from .store import Store
 from .trackers import build_tracker, write_checks
@@ -55,6 +56,7 @@ class Orchestrator:
         self.last_error = None
         self.source_errors = {}
         self.next_source_load = 0
+        self.planner = Planner(self)
 
     @property
     def execution_mode(self):
@@ -261,6 +263,7 @@ class Orchestrator:
                 if item and item.get("run_id") == run["id"]:
                     item["status"] = "interrupted"
                     self.store.put("issues", item["id"], item)
+        self.planner.recover()
         if interrupted:
             try:
                 await asyncio.wait_for(self.backend.reap(), timeout=5)
@@ -281,12 +284,13 @@ class Orchestrator:
                 self.cancel_reasons[run_id] = "host_shutdown"
                 task.cancel()
         await asyncio.gather(*list(self.running.values()), return_exceptions=True)
+        await self.planner.close()
         for item in self.sources.values():
             await item["adapter"].close()
 
     async def save_settings(self, settings: Settings):
         async with self.lock:
-            if self.running:
+            if self.running or self.planner.tasks:
                 raise FactoryError("runs_active", "Stop active runs before changing connections")
             self.settings = settings
             self.store.save_settings(settings)
@@ -424,6 +428,7 @@ class Orchestrator:
                 self.store.put("runs", run["id"], run)
                 item["status"] = "stale"
         self.store.put("issues", issue.id, item)
+        await self.planner.observe(issue)
         if not item["eligible"]:
             await self.cancel_issue(item, "eligibility_changed")
         if workflow.terminal(issue) and item.get("run_id") not in self.running:
@@ -448,9 +453,10 @@ class Orchestrator:
             and run["workflow_hash"] == entry["workflow"].hash
             and run["routing_hash"] == digest(entry["source"].model_dump())
             and run["profile_hash"] == approval_profile_hash(self.profile(entry["source"]), run.get("model"))
+            and self.planner.matches(run)
         )
 
-    async def decide(self, issue_id: str, action: str, message="", model=None):
+    async def decide(self, issue_id: str, action: str, message="", model=None, *, plan_id=None):
         if action in {"approve", "resume", "correct"}:
             await self.discover_before_launch(issue_id, model)
         async with self.lock:
@@ -496,6 +502,22 @@ class Orchestrator:
             )
             sha = await source_sha(source)
             previous = self.store.get("runs", item.get("run_id", ""))
+            # A launch with a plan records which text was approved; a correction/resume keeps it.
+            plan_fields = {}
+            if action == "approve" and plan_id:
+                plan, content = self.planner.approved(plan_id, issue.id)
+                plan_fields = {
+                    "plan_id": plan["id"],
+                    "plan_version": plan["validated_version"],
+                    "plan_hash": digest(content),
+                }
+            elif previous and action in {"resume", "correct"} and previous.get("plan_id"):
+                if not self.planner.matches(previous):
+                    raise FactoryError(
+                        "plan_changed",
+                        "The plan changed since this run: launch again with the validated plan",
+                    )
+                plan_fields = {k: previous[k] for k in ("plan_id", "plan_version", "plan_hash")}
             # A correction/resume keeps its approved baseline and persistent workspace.
             if previous and action in {"resume", "correct"}:
                 if self.run_mode(previous) != self.execution_mode:
@@ -547,6 +569,7 @@ class Orchestrator:
                 "artifacts": None,
                 "workspace": None,
                 "validations": [],
+                **plan_fields,
             }
             self.store.put("runs", run_id, run)
             item.update(
@@ -556,7 +579,9 @@ class Orchestrator:
                 decision_fingerprint=issue.fingerprint(),
             )
             self.store.put("issues", issue_id, item)
-            await self.emit({"event": "approved", "issue_id": issue_id, "run_id": run_id})
+            await self.emit(
+                {"event": "approved", "issue_id": issue_id, "run_id": run_id, "plan_id": run.get("plan_id")}
+            )
         self.wake.set()
         return run
 
@@ -634,7 +659,7 @@ class Orchestrator:
             )
 
         for run in sorted(queued, key=rank):
-            if len(self.running) >= self.settings.max_concurrent_agents:
+            if len(self.running) + len(self.planner.tasks) >= self.settings.max_concurrent_agents:
                 break
             entry = self.sources.get(run["source_id"])
             if not entry or entry["error"] or entry["workflow"].error:
@@ -686,6 +711,7 @@ class Orchestrator:
                 "workflow": copy.deepcopy(workflow),
                 "profile": self.profile(entry["source"]).model_copy(deep=True),
                 "issue": current[0],
+                "plan": self.plan_text(run),
             }
             self.running[run["id"]] = asyncio.create_task(self.worker(run, snapshot))
             # Start the worker before allowing cancellation: an unstarted coroutine has no finally block.
@@ -722,7 +748,8 @@ class Orchestrator:
                     await backend.reap()
                     self.reaped = True
             env = {key: self.secrets.resolve(ref) for key, ref in profile.secret_env.items()}
-            secret_values = list(env.values())
+            mcp_servers, mcp_secrets = self.mcp_servers(profile)
+            secret_values = list(env.values()) + mcp_secrets
             await event({"event": "preparing_workspace"})
             workspace = await backend.prepare(run["workspace_key"], source, run["base_sha"])
             run["workspace"] = workspace.model_dump()
@@ -738,6 +765,7 @@ class Orchestrator:
                 profile,
                 workflow.config.agent,
                 event,
+                mcp_servers=mcp_servers,
                 **({"model": run["model"]} if run.get("model") else {}),
             )
             try:
@@ -749,7 +777,7 @@ class Orchestrator:
             for turn in range(workflow.config.agent.max_turns):
                 run["turn_count"] += 1
                 prompt = (
-                    workflow.render(issue, run["attempt"] or None)
+                    workflow.render(issue, run["attempt"] or None, snapshot.get("plan") or "")
                     if turn == 0
                     else "Continue the approved task, validate your work, and report the handoff status."
                 )
@@ -883,6 +911,20 @@ class Orchestrator:
                 )
             self.wake.set()
 
+    def mcp_servers(self, profile):
+        """The profile's MCP servers with their environment resolved, and the secret values to redact."""
+        servers, secret_values = [], []
+        for server in profile.mcp_servers:
+            secrets = {key: self.secrets.resolve(ref) for key, ref in server.secret_env.items()}
+            servers.append((server, {**server.env, **secrets}))
+            secret_values += secrets.values()
+        return servers, secret_values
+
+    def plan_text(self, run):
+        """The validated plan a run implements; approval_matches has checked it is the approved one."""
+        plan = self.store.get("plans", run["plan_id"]) if run.get("plan_id") else None
+        return (validated_content(plan) or "") if plan else ""
+
     async def cleanup_terminal(self, run):
         try:
             if any(
@@ -930,6 +972,7 @@ class Orchestrator:
             "counts": {
                 "running": len(self.running),
                 "retrying": len(retrying),
+                "planning": len(self.planner.tasks),
             },
             "running": self.store.find("runs", "id", self.running),
             "retrying": retrying,
@@ -953,9 +996,18 @@ class Orchestrator:
         }
 
 
-def approval_profile_hash(profile, model):
+def profile_hash(profile):
+    """Fingerprint of the profile in an approval: a change to the agent's setup invalidates it.
+
+    An empty MCP list is left out so approvals given before MCP support stay valid.
+    """
+    return digest(profile.model_dump(exclude=set() if profile.mcp_servers else {"mcp_servers"}))
+
+
+def approval_profile_hash(profile, model=None):
     # Runs without a model keep the hash they were approved with.
-    return digest(profile.model_dump()) if not model else digest([profile.model_dump(), model])
+    base = profile_hash(profile)
+    return base if not model else digest([base, model])
 
 
 def source_summary(workflow):

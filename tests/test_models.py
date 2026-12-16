@@ -239,13 +239,12 @@ async def test_launch_discovers_the_agent_first_to_refuse_before_starting(tmp_pa
 
 
 async def test_model_is_part_of_the_approval(tmp_path):
-    from dark_factory.domain import digest
-    from dark_factory.orchestrator import approval_profile_hash
+    from dark_factory.orchestrator import approval_profile_hash, profile_hash
 
     store, engine = await setup(tmp_path)
     try:
         profile = engine.settings.profiles[0]
-        assert approval_profile_hash(profile, None) == digest(profile.model_dump())
+        assert approval_profile_hash(profile, None) == profile_hash(profile)
         assert approval_profile_hash(profile, "a") != approval_profile_hash(profile, "b")
         run = await engine.decide("demo:1", "approve", model="demo-rapide")
         issue = engine.sources["demo"]["adapter"].issues[0]

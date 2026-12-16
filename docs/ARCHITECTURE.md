@@ -16,23 +16,29 @@ flowchart LR
   B --> C[Conteneur par tentative]
   C --> D[dcode / Claude / Pi / agent personnalisé]
   O --> K[Coffre de secrets hôte]
+  D -.->|MCP stdio, déclarés par profil| M[Serveurs MCP]
+  X[Claude Code / Desktop] -.->|dark-factory mcp, lecture seule| DB
 ```
 
 L’orchestrateur sérialise les décisions sous un verrou asyncio. Les workers rapportent les événements et terminent leurs tentatives ; le front ne lance jamais directement un agent. SQLite conserve les accords, exclusions, revues et l’historique ; les timers et processus actifs sont éphémères.
 
 Les identifiants de tickets sont qualifiés par fournisseur et instance. Les métadonnées `native_ref` restent opaques pour l’orchestrateur. Ajouter un fournisseur consiste à implémenter `TrackerAdapter` et à appeler `register_tracker` au démarrage d’une application personnalisée, sans modifier la logique de dispatch.
 
-Une acceptation capture : contenu normalisé du ticket, hash du workflow, routage, profil d’agent, mode d’exécution, commit Git et, pour Podman, identifiant résolu de l’image. Les sessions en cours gardent leur prompt, leurs hooks et leur profil capturés ; la réconciliation suit l’éligibilité actuelle du board.
+Une acceptation capture : contenu normalisé du ticket, hash du workflow, routage, profil d’agent, mode d’exécution, commit Git, pour Podman l’identifiant résolu de l’image et, si elle est lancée avec un plan, le hash du plan validé. Modifier ce plan rend l’accord caduc. Les sessions en cours gardent leur prompt, leurs hooks et leur profil capturés ; la réconciliation suit l’éligibilité actuelle du board.
 
 `build_backend` sélectionne le backend partagé par l’orchestrateur et les diagnostics CLI/HTTP. Le backend local crée les worktrees sous `<data-dir>/worktrees/<identité-dépôt>/<clé-unique>`, depuis le SHA accepté, et conserve leurs métadonnées hors du worktree. L’identité repose sur le répertoire Git commun, y compris si la source est déjà un worktree. Un verrou par dépôt sérialise les créations et suppressions ; les agents travaillent simultanément dans des branches distinctes. Les reprises valident propriétaire, chemin, branche, dépôt et baseline.
 
 La session ACP utilise le chemin réel du worktree. Le superviseur stdlib est lancé via Python en développement ou `DarkFactoryCLI.exe --local-process` dans le paquet. Les Job Objects Windows et groupes de processus Linux permettent d’arrêter les descendants ; le superviseur surveille aussi la disparition du service parent. L’environnement est filtré, puis enrichi des secrets du profil. L’acceptation du ticket autorise les permissions ACP ponctuelles en local ; la démonstration continue à les refuser.
+
+Un plan (table `plans`, `src/dark_factory/plans.py`) est produit par un tour d’agent unique, en lecture seule, dans un workspace jetable : worktree et branche supprimés en local, clone supprimé en démo et en Podman, quel que soit le résultat. Les hooks du workflow ne s’exécutent pas. Le client ACP passe l’agent dans son mode « plan » s’il en annonce un (`session/set_mode`), refuse `fs/write_text_file` et toute demande de permission autre que lecture, recherche, réflexion, consultation web ou commande. Une demande de sortie du mode plan est refusée, et le plan qu’elle contient sert de réponse si l’agent n’en donne pas d’autre. En local, l’agent peut écrire sans passer par ACP : le worktree jetable reste le garde-fou. Chaque version est conservée ; une nouvelle version (agent ou opérateur) est un brouillon à valider. Un changement du titre ou de la description du ticket rend ses plans obsolètes ; un déplacement sur le board ou un changement de labels ne les touche pas.
 
 La collecte locale emploie un index temporaire et un bundle limité à la branche de tâche. À la clôture du ticket, après `before_remove`, un nouvel export précède `git worktree remove`. La branche est conservée. Un échec d’export préserve le worktree. Les anciennes exécutions réelles sans mode enregistré sont attribuées à Podman ; un changement de mode exige un nouveau lancement, sans conversion de workspace.
 
 Les workspaces Linux sont sous `~/.local/share/dark-factory/workspaces/<namespace>/<key>`. Le namespace dépend du répertoire de données hôte. Les labels de conteneurs incluent ce propriétaire : un nettoyage de reprise ne vise pas les autres instances. Tous les chemins reçus par les outils ACP sont absolus et résolus dans `/workspace`. Les secrets tracker restent sur l’hôte ; seuls les secrets explicitement attachés au profil d’agent entrent dans le conteneur.
 
 En mode Podman, le dépôt source est transféré par bundle Git et cloné sans remote. Les hooks et les opérations Git de collecte s’exécutent dans le conteneur. Après arrêt de l’agent, ses descendants sont arrêtés avant collecte. Un export hors workspace précède le nettoyage d’un ticket terminal.
+
+Les serveurs MCP d’un profil sont démarrés par l’agent lui-même : Dark Factory les décrit dans `session/new`, avec leurs secrets résolus au dernier moment, et ne voit pas leurs échanges. `dark-factory mcp` est un processus séparé qui lit SQLite en lecture seule à côté de l’application ; le sous-ensemble du protocole utilisé (initialize, ping, tools/list, tools/call) est implémenté directement, sans dépendance supplémentaire dans le paquet gelé.
 
 ## Pourquoi ACP
 

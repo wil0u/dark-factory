@@ -98,7 +98,7 @@ const KINDS: Record<Kind, { label: string; filter: string; filterHint: string; t
   },
 };
 
-const inputClass =
+export const inputClass =
   'rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface focus:border-light-primary focus:outline-none';
 /** Technical values: no automatic capitalization or correction (macOS turns "dev" into "Dev"). */
 export const technicalInput = { autoCapitalize: 'off', autoCorrect: 'off', autoComplete: 'off', spellCheck: false } as const;
@@ -122,7 +122,7 @@ export function sourceId(value: string) {
   return last.replace(/\.git$/, '').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
 }
 
-function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
+export function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-gutter-xs">
       <label htmlFor={id} className="font-label text-label-md text-light-on-surface">

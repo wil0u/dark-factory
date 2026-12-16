@@ -12,6 +12,11 @@ export const statusLabel: Record<string, string> = {
   failed: 'Échec',
   stale: 'À réaccepter',
   completed: 'Terminé',
+  // Plans.
+  generating: 'En préparation',
+  draft: 'Brouillon',
+  validated: 'Validé',
+  obsolete: 'Obsolète',
 };
 
 export const ACTIVE_STATUSES = ['queued', 'running', 'retrying'];
@@ -27,16 +32,20 @@ export function getStatusBadgeStyle(status: string): {
     case 'running':
     case 'queued':
     case 'retrying':
+    case 'generating':
       return { bgClass: 'bg-status-info-bg', fgClass: 'text-status-info-fg', dotClass: 'bg-status-info-fg', pulse: true };
     case 'awaiting_review':
+    case 'draft':
       return { bgClass: 'bg-status-attention-bg', fgClass: 'text-status-attention-fg', pulse: false };
     case 'reviewed':
     case 'completed':
+    case 'validated':
       return { bgClass: 'bg-status-success-bg', fgClass: 'text-status-success-fg', pulse: false };
     case 'failed':
     case 'interrupted':
       return { bgClass: 'bg-status-error-bg', fgClass: 'text-status-error-fg', pulse: false };
     case 'stale':
+    case 'obsolete':
       return { bgClass: 'bg-status-reaccept-bg', fgClass: 'text-status-reaccept-fg', pulse: false };
     default:
       return { bgClass: 'bg-status-neutral-bg', fgClass: 'text-status-neutral-fg', pulse: false };
@@ -98,6 +107,16 @@ export function activityEntries(events: RunEvent[] = []): ActivityEntry[] {
         else text = data.title || null;
       } else if (data.sessionUpdate === 'plan') text = 'Plan mis à jour';
       else text = null;
+    } else if (event.event === 'session_started' && Array.isArray(event.mcp_servers) && event.mcp_servers.length) {
+      text = `Agent démarré avec les serveurs MCP : ${event.mcp_servers.join(', ')}`;
+    } else if (event.event === 'mcp_servers_skipped') {
+      const reasons: Record<string, string> = {
+        command_not_found: 'commande introuvable',
+        agent_ignores_mcp: 'non transmis par l’agent',
+      };
+      const servers = (Array.isArray(event.servers) ? event.servers : []) as { name: string; reason: string }[];
+      text = `Serveurs MCP non utilisés : ${servers.map((s) => `${s.name} (${reasons[s.reason] || s.reason})`).join(', ')}`;
+      tone = 'error';
     } else if (event.event === 'validation_completed' && event.command) {
       const ok = event.exit_code === 0;
       text = `${ok ? '✓' : '✕'} ${([] as string[]).concat(event.command).join(' ')}`;

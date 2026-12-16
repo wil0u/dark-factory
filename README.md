@@ -188,6 +188,16 @@ git apply /path/to/changes.patch
 
 La revue locale ne ferme pas le ticket. L’agent ne reçoit jamais les credentials du board et ne publie rien ; seule l’action **Créer la PR** de l’opérateur publie une branche, pour les sources GitHub en mode local (voir [Publier une pull request](#publier-une-pull-request)). GitLab et Azure DevOps : exports uniquement.
 
+### Planifier avant d’implémenter
+
+Depuis la fiche d’un ticket, **Générer un plan** confie le ticket à l’agent sans lui laisser modifier le code : il l’analyse, en lecture seule, dans un worktree jetable supprimé ensuite, et rend un plan en Markdown. L’onglet **Plans** permet ensuite de :
+
+- relire le plan, le **modifier** à la main (éditeur Markdown avec aperçu) ou **demander une révision** à l’agent avec vos commentaires ;
+- comparer les versions dans **Historique** ;
+- **valider** le plan, puis **Implémenter avec ce plan** (aussi depuis la fiche du ticket).
+
+Le plan validé est transmis à l’agent dans le prompt (variable `{{ plan }}` du workflow, ou ajouté à la fin). Modifier le plan après le lancement rend l’exécution caduque ; modifier le titre ou la description du ticket rend le plan obsolète. Une génération occupe une place d’agent, comme une exécution.
+
 ### Après l’exécution : relire, corriger, publier
 
 Le détail du ticket (onglets Résultat et Diff) regroupe les actions de fin d’exécution :
@@ -229,7 +239,7 @@ Le noyau pilote ACP v1 en stdio, avec le SDK Python `agent-client-protocol==1.1.
 | Pi | `pi-acp` | Expérimental, versions verrouillées dans l’image |
 | Personnalisé | Commande et arguments configurables | Exécutable local ; pour Podman, image Linux avec Python 3, Git et Bash |
 
-Pi ne transmet pas directement les serveurs MCP dans l’adaptateur retenu. Aucun outil tracker MCP n’est donc nécessaire au parcours initial. En mode Podman, l’authentification des profils repose sur des clés API ; les connexions par abonnement du poste Windows ne sont pas copiées dans les conteneurs. En local, les chemins de configuration utilisateur sont disponibles, selon les capacités de l’agent installé.
+Chaque profil peut fournir des serveurs MCP à l’agent (Configuration › MCP, voir [CONFIGURATION.md](docs/CONFIGURATION.md#serveurs-mcp-des-agents)) ; Pi ne les transmet pas au modèle, ce que l’interface signale. Dark Factory est lui-même un serveur MCP en lecture seule : `claude mcp add dark-factory -- dark-factory mcp` permet à Claude Code de consulter les tickets suivis et les exécutions. En mode Podman, l’authentification des profils repose sur des clés API ; les connexions par abonnement du poste Windows ne sont pas copiées dans les conteneurs. En local, les chemins de configuration utilisateur sont disponibles, selon les capacités de l’agent installé.
 
 Le mode local exécute les commandes du profil sur le poste, avec un environnement filtré et les secrets du profil. Les demandes ACP `allow_once` sont accordées et journalisées pour la tâche acceptée. Les accès fichiers délégués sont limités au worktree ; les commandes natives disposent des droits de l’utilisateur. Les worktrees séparent les fichiers et branches, sans constituer une sandbox. Les processus descendants sont arrêtés avant la collecte et lors d’une annulation, avec des Job Objects sous Windows et des groupes de processus sous Linux.
 

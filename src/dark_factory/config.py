@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -9,6 +10,10 @@ from liquid import Environment, StrictUndefined
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .domain import FactoryError, Issue, digest
+
+# A workflow that places the approved plan itself uses `{{ plan }}` (nil without a plan, so
+# `{% if plan %}` works); otherwise the plan is appended to the prompt.
+PLAN_VARIABLE = re.compile(r"\{[{%][^}]*\bplan\b")
 
 
 class TrackerConfig(BaseModel):
@@ -109,14 +114,18 @@ class Workflow:
                 raise error from exc
             return False
 
-    def render(self, issue: Issue, attempt: int | None) -> str:
+    def render(self, issue: Issue, attempt: int | None, plan: str = "") -> str:
+        body = self.body or "You are working on {{ issue.identifier }}: {{ issue.title }}"
         try:
             env = Environment(undefined=StrictUndefined, strict_filters=True)
-            return env.from_string(
-                self.body or "You are working on {{ issue.identifier }}: {{ issue.title }}"
-            ).render(issue=issue.model_dump(mode="json"), attempt=attempt)
+            text = env.from_string(body).render(
+                issue=issue.model_dump(mode="json"), attempt=attempt, plan=plan or None
+            )
         except Exception as exc:
             raise FactoryError("template_render_error", str(exc)) from exc
+        if plan and not PLAN_VARIABLE.search(body):
+            text += "\n\nApproved implementation plan (follow it):\n\n" + plan
+        return text
 
     def eligible(self, issue: Issue) -> bool:
         tracker = self.config.tracker

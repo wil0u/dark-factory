@@ -1,4 +1,4 @@
-export type AppRoute = 'tickets' | 'executions' | 'configuration';
+export type AppRoute = 'tickets' | 'plans' | 'executions' | 'configuration';
 
 export type DetailTab = 'ticket' | 'resultat' | 'diff' | 'activite';
 
@@ -80,7 +80,37 @@ export interface Run {
   workspace: { key: string; path: string; branch?: string | null } | null;
   workspace_removed?: boolean;
   pull_request?: PullRequest | null;
+  /** The validated plan this run implements, if launched with one. */
+  plan_id?: string | null;
+  plan_version?: number | null;
   events?: RunEvent[];
+}
+
+export type PlanStatus = 'generating' | 'draft' | 'validated' | 'obsolete' | 'failed';
+
+export interface PlanVersion {
+  number: number;
+  content: string;
+  author: 'agent' | 'operator';
+  /** The operator's comments the agent answered with this version. */
+  comment: string;
+  created_at: string;
+}
+
+export interface Plan {
+  id: string;
+  issue_id: string;
+  source_id: string;
+  identifier: string;
+  title: string;
+  status: PlanStatus | string;
+  versions: PlanVersion[];
+  validated_version: number | null;
+  validated_at: string | null;
+  generation: { comment: string; started_at: string } | null;
+  error: PublicError | null;
+  created_at: string;
+  updated_at: string;
 }
 
 /** GET /sources/{id}/models and /profiles/{id}/models. */
@@ -107,7 +137,7 @@ export interface PullRequest {
 export interface FactoryState {
   demo: boolean;
   execution_mode: string;
-  counts: { running: number; retrying: number };
+  counts: { running: number; retrying: number; planning?: number };
   last_error: PublicError | null;
   sources: {
     id: string;
@@ -121,6 +151,27 @@ export interface FactoryState {
   }[];
 }
 
+/** An MCP server (stdio) the agent starts for its session. */
+export interface McpServer {
+  name: string;
+  command: string;
+  args?: string[];
+  /** Plain values. */
+  env?: Record<string, string>;
+  /** Variable name -> secret reference (keyring:name or $ENV_NAME). */
+  secret_env?: Record<string, string>;
+}
+
+export interface AgentProfile {
+  id: string;
+  command: string[];
+  mcp_servers?: McpServer[];
+  models?: string[];
+  default_model?: string | null;
+  model_arg?: string[];
+  [key: string]: unknown;
+}
+
 /** Answer of POST /sources/{id}/issues. */
 export interface CreatedTicket {
   ticket: Ticket;
@@ -132,14 +183,7 @@ export interface CreatedTicket {
 export interface Settings {
   execution_mode: ExecutionMode;
   sources: { id: string; workflow: string; repository: string; base_ref?: string; profile?: string }[];
-  profiles: {
-    id: string;
-    command: string[];
-    models?: string[];
-    default_model?: string | null;
-    model_arg?: string[];
-    [key: string]: unknown;
-  }[];
+  profiles: AgentProfile[];
   [key: string]: unknown;
 }
 
