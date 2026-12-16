@@ -197,3 +197,50 @@ async def test_closed_ticket_is_completed_not_back_to_examine(tmp_path):
     finally:
         await engine.close()
         store.close()
+
+
+class ReportingSession(WaitingSession):
+    """Answers each turn with a numbered report and records the prompts it was given."""
+
+    prompts: list = []
+
+    def __init__(self, backend, name, profile, config, emit, mcp_servers=(), **kwargs):
+        self.emit = emit
+
+    async def turn(self, prompt):
+        type(self).prompts.append(prompt)
+        return f"Report {len(type(self).prompts)}: changed greet.py"
+
+
+async def test_correction_gives_the_agent_the_history_of_earlier_runs(tmp_path):
+    ReportingSession.prompts = []
+    store, engine = await setup(tmp_path, ReportingSession)
+    try:
+        first = await engine.decide("demo:1", "approve")
+        await engine.tick()
+        await settled(engine)
+        assert "Previous work" not in ReportingSession.prompts[-1]
+
+        second = await engine.decide("demo:1", "correct", "Rename greet to hello")
+        assert second["previous_run_id"] == first["id"]
+        await engine.tick()
+        await settled(engine)
+        prompt = ReportingSession.prompts[-1]
+        assert "Previous work on this task" in prompt and "Report 1: changed greet.py" in prompt
+        assert prompt.endswith("Operator correction:\nRename greet to hello")
+
+        await engine.decide("demo:1", "correct", "Add a test")
+        await engine.tick()
+        await settled(engine)
+        prompt = ReportingSession.prompts[-1]
+        # Every earlier correction and report, oldest first, then the new correction.
+        history = prompt[prompt.index("Previous work") : prompt.index("Operator correction:\nAdd a test")]
+        assert history.index("Report 1") < history.index("Rename greet to hello") < history.index("Report 2")
+        assert "### Run 1" in history and "### Run 2" in history
+
+        # A new approval starts afresh.
+        fresh = await engine.decide("demo:1", "approve")
+        assert fresh["previous_run_id"] is None
+    finally:
+        await engine.close()
+        store.close()
