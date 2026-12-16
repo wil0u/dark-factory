@@ -569,6 +569,8 @@ class Orchestrator:
                 "artifacts": None,
                 "workspace": None,
                 "validations": [],
+                # A correction/resume continues this run: its history is given back to the agent.
+                "previous_run_id": previous["id"] if previous and action in {"resume", "correct"} else None,
                 **plan_fields,
             }
             self.store.put("runs", run_id, run)
@@ -712,6 +714,7 @@ class Orchestrator:
                 "profile": self.profile(entry["source"]).model_copy(deep=True),
                 "issue": current[0],
                 "plan": self.plan_text(run),
+                "history": self.history_text(run),
             }
             self.running[run["id"]] = asyncio.create_task(self.worker(run, snapshot))
             # Start the worker before allowing cancellation: an unstarted coroutine has no finally block.
@@ -781,6 +784,8 @@ class Orchestrator:
                     if turn == 0
                     else "Continue the approved task, validate your work, and report the handoff status."
                 )
+                if turn == 0 and snapshot.get("history"):
+                    prompt += "\n\n" + snapshot["history"]
                 if turn == 0 and run["correction"]:
                     prompt += "\n\nOperator correction:\n" + run["correction"]
                 run["final_message"] = self.secrets.redact(await session.turn(prompt), secret_values)
@@ -920,6 +925,36 @@ class Orchestrator:
             secret_values += secrets.values()
         return servers, secret_values
 
+    def history_text(self, run) -> str:
+        """What the earlier runs of a correction/resume chain did, oldest first, for the agent's prompt.
+
+        A correction starts a new agent session in the same workspace: without this the agent would
+        not know its own report, the earlier corrections or why the validations failed.
+        """
+        chain, seen, run_id = [], set(), run.get("previous_run_id")
+        while run_id and run_id not in seen and len(chain) < HISTORY_RUNS:
+            seen.add(run_id)
+            previous = self.store.get("runs", run_id)
+            if not previous:
+                break
+            chain.append(previous)
+            run_id = previous.get("previous_run_id")
+        if not chain:
+            return ""
+        sections, budget = [], HISTORY_LIMIT
+        # The most recent runs matter most: they are written first and kept when the budget runs out.
+        for number, previous in zip(range(len(chain), 0, -1), chain, strict=True):
+            section = history_section(number, previous)
+            if len(section) > budget:
+                break
+            sections.insert(0, section)
+            budget -= len(section)
+        return (
+            "Previous work on this task (you are continuing it):\n\n"
+            "The workspace already contains the changes made by the earlier runs below. Build on them "
+            "instead of starting over.\n\n" + "\n\n".join(sections)
+        )
+
     def plan_text(self, run):
         """The validated plan a run implements; approval_matches has checked it is the approved one."""
         plan = self.store.get("plans", run["plan_id"]) if run.get("plan_id") else None
@@ -1027,6 +1062,37 @@ def source_summary(workflow):
 
 # JSON-RPC errors an ACP agent may answer with. Only the standard code is reported: the agent's
 # own message and data may carry prompts, paths or credentials.
+HISTORY_RUNS = 10
+HISTORY_LIMIT = 60_000
+HISTORY_FIELD_LIMIT = 8_000
+
+
+def clip(text: str, limit: int) -> str:
+    """The end of a long text: a report or a test output concludes at its end."""
+    text = (text or "").strip()
+    return text if len(text) <= limit else "[...]\n" + text[-limit:]
+
+
+def history_section(number: int, run) -> str:
+    lines = [f"### Run {number} ({run.get('status', 'unknown')})"]
+    if run.get("correction"):
+        lines.append("Operator correction:\n" + clip(run["correction"], HISTORY_FIELD_LIMIT))
+    if run.get("error"):
+        lines.append(f"Error: {run['error'].get('message', run['error'].get('code', ''))}")
+    if run.get("final_message"):
+        lines.append("Your final report:\n" + clip(run["final_message"], HISTORY_FIELD_LIMIT))
+    files = (run.get("artifacts") or {}).get("files")
+    if files:
+        lines.append("Files changed since the base commit:\n" + clip(files, HISTORY_FIELD_LIMIT // 2))
+    for validation in run.get("validations") or []:
+        command = " ".join(validation.get("command") or [])
+        line = f"Validation `{command}` exited with {validation.get('exit_code')}"
+        if validation.get("exit_code") != 0 and validation.get("output"):
+            line += ":\n" + clip(validation["output"], HISTORY_FIELD_LIMIT // 4)
+        lines.append(line)
+    return "\n\n".join(lines)
+
+
 ACP_ERRORS = {
     -32000: (
         "agent_auth_required",
