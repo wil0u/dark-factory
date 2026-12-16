@@ -1,10 +1,12 @@
-import type { DetailTab, Run, Ticket } from '../types/factory';
+import type { DetailTab, Plan, Run, Ticket } from '../types/factory';
 import { ACTIVE_STATUSES, formatDuration, modeLabel, runDurationSec } from '../utils/formatters';
 import { Icon } from './Icon';
+import type { PlanHandlers } from './plan/PlanDetailPanel';
 import { StatusBadge } from './StatusBadge';
 import { DecisionActions, type Decision } from './ticket/DecisionActions';
 import { ExternalLink } from './ticket/links';
 import { ActivityTab, DiffTab, ResultTab, TicketTab } from './ticket/tabs';
+import { TicketPlanRow } from './ticket/TicketPlanRow';
 import { useNow, useRunDetail } from './ticket/useRunDetail';
 
 export type { Decision };
@@ -21,6 +23,9 @@ interface TicketDetailPanelProps {
   variant: 'tickets' | 'executions';
   busy: boolean;
   onDecision: (ticket: Ticket, action: Decision, message?: string) => Promise<boolean>;
+  /** Plans of every ticket, with their actions: shown in the Tickets view only. */
+  plans?: Plan[];
+  planHandlers?: PlanHandlers;
 }
 
 const TABS: { id: DetailTab; label: string }[] = [
@@ -40,6 +45,8 @@ export function TicketDetailPanel({
   variant,
   busy,
   onDecision,
+  plans = [],
+  planHandlers,
 }: TicketDetailPanelProps) {
   const runId = ticket?.run_id;
   const { run: detail, diff, error: loadError } = useRunDetail(
@@ -147,6 +154,8 @@ export function TicketDetailPanel({
         {activeTab === 'diff' && <DiffTab key={ticket.id} run={run} diff={diff} />}
         {activeTab === 'activite' && <ActivityTab run={run} detail={detail} duration={duration} />}
       </div>
+
+      {planHandlers && !active && <TicketPlanRow ticket={ticket} plans={plans} busy={busy} handlers={planHandlers} />}
 
       <DecisionActions
         key={ticket.id}

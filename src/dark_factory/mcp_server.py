@@ -11,6 +11,7 @@ directly, as newline-delimited JSON-RPC 2.0, rather than through an SDK.
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
@@ -24,7 +25,8 @@ PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "dark-factory", "title": "Dark Factory", "version": "0.1.0"}
 INSTRUCTIONS = (
     "Dark Factory runs coding agents on tickets a person approved. These tools read its local "
-    "journal: the tickets it tracks, their status, and the runs (executions) of agents on them. "
+    "journal: the tickets it tracks, their status, their implementation plans, and the runs "
+    "(executions) of agents on them. "
     "They change nothing."
 )
 # Activity entries returned with a run: the last ones tell where it stopped.
@@ -51,6 +53,14 @@ class ListTickets(Arguments):
 
 class TicketRef(Arguments):
     ticket: str = Field(min_length=1, description="Ticket ID or identifier, as list_tickets gives it")
+
+
+class PlanRef(Arguments):
+    ticket: str | None = Field(
+        default=None, description="Ticket ID or identifier: its validated plan, else its latest one"
+    )
+    plan_id: str | None = Field(default=None, description="A plan ID, as get_ticket gives it")
+    version: int | None = Field(default=None, ge=1, description="A version number; default: see ticket")
 
 
 class RunRef(Arguments):
@@ -115,7 +125,47 @@ class FactoryTools:
             "description": issue.get("description"),
             "blocked_by": issue.get("blocked_by", []),
             "eligible": item.get("eligible"),
+            "plans": [plan_summary(plan) for plan in self.plans_of(item["id"])],
             "runs": [run_summary(run) for run in runs],
+        }
+
+    def plans_of(self, issue_id: str) -> list[dict]:
+        try:
+            return self.store.find("plans", "issue_id", [issue_id])
+        except sqlite3.OperationalError:
+            return []  # A journal written before plans existed.
+
+    def get_plan(self, args: PlanRef) -> dict:
+        if bool(args.ticket) == bool(args.plan_id):
+            raise ToolError("Give either ticket or plan_id")
+        if args.plan_id:
+            try:
+                plan = self.store.get("plans", args.plan_id)
+            except sqlite3.OperationalError:
+                plan = None
+            item = plan and self.store.get("issues", plan["issue_id"])
+            if not plan or not item or not item.get("visible", True):
+                raise ToolError(f"Unknown plan: {args.plan_id}")
+        else:
+            item = self.find_ticket(args.ticket)
+            plans = self.plans_of(item["id"])
+            plan = next((p for p in plans if p["status"] == "validated"), plans[0] if plans else None)
+            if not plan:
+                raise ToolError(f"Ticket {args.ticket} has no plan")
+        versions = plan.get("versions", [])
+        number = (
+            args.version or plan.get("validated_version") or (versions[-1]["number"] if versions else None)
+        )
+        version = next((v for v in versions if v["number"] == number), None)
+        if args.version and not version:
+            raise ToolError(f"Plan {plan['id']} has no version {args.version}")
+        return {
+            **plan_summary(plan),
+            "ticket": (item.get("issue") or {}).get("identifier"),
+            "error": plan.get("error"),
+            "version": number,
+            "author": version and version.get("author"),
+            "content": version and version.get("content"),
         }
 
     def get_run(self, args: RunRef) -> dict:
@@ -152,9 +202,21 @@ def ticket_summary(item: dict) -> dict:
     }
 
 
+def plan_summary(plan: dict) -> dict:
+    return {
+        "plan_id": plan["id"],
+        "status": plan.get("status"),
+        "versions": len(plan.get("versions", [])),
+        "validated_version": plan.get("validated_version"),
+        "updated_at": plan.get("updated_at"),
+    }
+
+
 def run_summary(run: dict) -> dict:
     return {
         "run_id": run["id"],
+        "plan_id": run.get("plan_id"),
+        "plan_version": run.get("plan_version"),
         "status": run.get("status"),
         "attempt": run.get("attempt"),
         "approved_at": run.get("approved_at"),
@@ -192,6 +254,11 @@ TOOLS = {
     "get_ticket": (
         TicketRef,
         "Read one ticket: its description, labels, blockers and every run of an agent on it.",
+    ),
+    "get_plan": (
+        PlanRef,
+        "Read an implementation plan (Markdown) of a ticket: by default its validated version, which "
+        "a run implements, else the latest draft. Also tells whether it is validated or obsolete.",
     ),
     "get_run": (
         RunRef,

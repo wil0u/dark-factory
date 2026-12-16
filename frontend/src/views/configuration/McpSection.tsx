@@ -216,7 +216,7 @@ export function McpSection({ draft, savedSecrets, onDraft }: McpSectionProps) {
       <Section
         id="sec-mcp-factory"
         title="Serveur MCP de Dark Factory"
-        description="Dark Factory est aussi un serveur MCP, en lecture seule : tickets suivis, leur statut et les exécutions des agents (rapport final, validations, fichiers modifiés)."
+        description="Dark Factory est aussi un serveur MCP, en lecture seule : tickets suivis, leur statut, leurs plans et les exécutions des agents (rapport final, validations, fichiers modifiés)."
       >
         <div className="flex flex-col gap-gutter-sm">
           <p className="font-body text-body-sm text-light-on-surface">Depuis Claude Code sur ce poste :</p>
@@ -229,7 +229,7 @@ export function McpSection({ draft, savedSecrets, onDraft }: McpSectionProps) {
           </pre>
           <p className="font-body text-body-sm text-light-on-surface-variant">
             Ajoutez <span className="font-mono">--data-dir</span> si l&apos;application utilise un autre dossier de données. En mode local,
-            un agent peut aussi le recevoir pour consulter les tickets liés et ses exécutions précédentes.
+            un agent peut aussi le recevoir pour consulter le plan validé, les tickets liés et ses exécutions précédentes.
           </p>
         </div>
         {target && !podman && (

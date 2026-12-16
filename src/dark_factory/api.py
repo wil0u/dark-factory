@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from .domain import FactoryError, Settings
 from .instance import InstanceLock
 from .orchestrator import Orchestrator
+from .plans import COMMENT_LIMIT, PLAN_LIMIT
 from .publish import publish_pull_request
 from .sources import SourceDraft, check_source, create_source
 from .store import Store
@@ -26,6 +27,16 @@ SECRET_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
 class Decision(BaseModel):
     action: str
     message: str = Field(default="", max_length=20000)
+    # Launch with this validated plan (approve only).
+    plan_id: str | None = Field(default=None, max_length=64)
+
+
+class PlanEdit(BaseModel):
+    content: str = Field(min_length=1, max_length=PLAN_LIMIT)
+
+
+class PlanComment(BaseModel):
+    comment: str = Field(min_length=1, max_length=COMMENT_LIMIT)
 
 
 class SecretInput(BaseModel):
@@ -110,7 +121,18 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
             if exc.code.endswith("not_found")
             else 409
             if exc.code
-            in {"runs_active", "run_active", "issue_ineligible", "approval_stale", "not_reviewable"}
+            in {
+                "runs_active",
+                "run_active",
+                "issue_ineligible",
+                "approval_stale",
+                "not_reviewable",
+                "agents_busy",
+                "plan_busy",
+                "plan_not_draft",
+                "plan_not_validated",
+                "plan_changed",
+            }
             else 400
         )
         return JSONResponse({"error": exc.public()}, status_code=status)
@@ -142,7 +164,37 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
 
     @app.post("/api/v1/issues/{issue_id}/decision")
     async def decide(issue_id: str, decision: Decision):
-        return await app.state.orchestrator.decide(issue_id, decision.action, decision.message)
+        return await app.state.orchestrator.decide(
+            issue_id, decision.action, decision.message, plan_id=decision.plan_id
+        )
+
+    @app.get("/api/v1/plans")
+    async def plans(issue_id: str | None = None):
+        return app.state.orchestrator.planner.list(issue_id)
+
+    @app.post("/api/v1/issues/{issue_id}/plans", status_code=201)
+    async def generate_plan(issue_id: str):
+        return await app.state.orchestrator.planner.generate(issue_id)
+
+    @app.get("/api/v1/plans/{plan_id}")
+    async def plan(plan_id: str):
+        return app.state.orchestrator.planner.get(plan_id)
+
+    @app.put("/api/v1/plans/{plan_id}")
+    async def edit_plan(plan_id: str, value: PlanEdit):
+        return await app.state.orchestrator.planner.edit(plan_id, value.content)
+
+    @app.post("/api/v1/plans/{plan_id}/revise")
+    async def revise_plan(plan_id: str, value: PlanComment):
+        return await app.state.orchestrator.planner.revise(plan_id, value.comment)
+
+    @app.post("/api/v1/plans/{plan_id}/validate")
+    async def validate_plan(plan_id: str):
+        return await app.state.orchestrator.planner.validate(plan_id)
+
+    @app.post("/api/v1/plans/{plan_id}/cancel")
+    async def cancel_plan(plan_id: str):
+        return await app.state.orchestrator.planner.cancel(plan_id)
 
     @app.get("/api/v1/runs")
     async def runs():

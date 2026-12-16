@@ -6,12 +6,40 @@ from pathlib import Path
 from uuid import uuid4
 
 from acp import Agent, InitializeResponse, NewSessionResponse, PromptResponse, run_agent
-from acp.schema import AgentMessageChunk, TextContentBlock, ToolCallProgress, ToolCallStart
+from acp.schema import (
+    AgentMessageChunk,
+    SessionMode,
+    SessionModeState,
+    SetSessionModeResponse,
+    TextContentBlock,
+    ToolCallProgress,
+    ToolCallStart,
+)
+
+DEMO_PLAN = """## Approche
+
+Ajouter une fonction `greet` dans un nouveau module `greetings.py`, sans toucher au reste du dépôt.
+
+## Fichiers
+
+- `greetings.py` : la fonction `greet(name)`, qui refuse un nom vide.
+- `test_greetings.py` : les tests unitaires.
+
+## Étapes
+
+1. Écrire `greet`, qui retire les espaces autour du nom et renvoie `Hello, <nom>!`.
+2. Lever `ValueError` si le nom est vide.
+3. Ajouter deux tests : un nom valide, un nom vide.
+
+## Risques
+
+Aucun : le module est nouveau. Plan de démonstration, sans modèle distant."""
 
 
 class DemoAgent(Agent):
     def __init__(self, path):
         self.path = Path(path).resolve()
+        self.modes = {}
 
     def on_connect(self, conn):
         self.conn = conn
@@ -20,9 +48,21 @@ class DemoAgent(Agent):
         return InitializeResponse(protocol_version=1)
 
     async def new_session(self, cwd, **kwargs):
-        return NewSessionResponse(session_id=uuid4().hex)
+        session_id = uuid4().hex
+        self.modes[session_id] = "code"
+        modes = SessionModeState(
+            current_mode_id="code",
+            available_modes=[SessionMode(id="code", name="Code"), SessionMode(id="plan", name="Plan")],
+        )
+        return NewSessionResponse(session_id=session_id, modes=modes)
+
+    async def set_session_mode(self, mode_id, session_id, **kwargs):
+        self.modes[session_id] = mode_id
+        return SetSessionModeResponse()
 
     async def prompt(self, session_id, prompt, **kwargs):
+        if self.modes.get(session_id) == "plan":
+            return await self.plan(session_id)
         await self.conn.session_update(
             session_id,
             ToolCallStart(
@@ -55,6 +95,26 @@ class DemoAgent(Agent):
                     "Examinez le diff avant de valider. Aucun modèle distant ni board réel n'a été utilisé."
                 )
             ),
+        )
+        return PromptResponse(stop_reason="end_turn")
+
+    async def plan(self, session_id):
+        """Plan mode: reads, never writes."""
+        await self.conn.session_update(
+            session_id,
+            ToolCallStart(
+                tool_call_id="demo-read",
+                title="Simulation : lire README.md",
+                kind="read",
+                status="in_progress",
+            ),
+        )
+        await asyncio.sleep(0.5)
+        await self.conn.session_update(
+            session_id, ToolCallProgress(tool_call_id="demo-read", status="completed")
+        )
+        await self.conn.session_update(
+            session_id, AgentMessageChunk(content=TextContentBlock(text=DEMO_PLAN))
         )
         return PromptResponse(stop_reason="end_turn")
 

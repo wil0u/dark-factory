@@ -3,7 +3,8 @@ import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../co
 import { StatusBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
 import { TicketDetailPanel, type Decision } from '../components/TicketDetailPanel';
-import type { DetailTab, Run, Ticket } from '../types/factory';
+import type { DetailTab, Plan, Run, Ticket } from '../types/factory';
+import type { PlanHandlers } from '../components/plan/PlanDetailPanel';
 import { ACTIVE_STATUSES, TO_EXAMINE_STATUSES } from '../utils/formatters';
 
 interface TicketsViewProps {
@@ -21,6 +22,8 @@ interface TicketsViewProps {
   busy: boolean;
   onDecision: (ticket: Ticket, action: Decision, message?: string) => Promise<boolean>;
   onGoToConfiguration: () => void;
+  plans?: Plan[];
+  planHandlers?: PlanHandlers;
 }
 
 type TicketFilter = 'all' | 'examiner' | 'revoir';
@@ -38,6 +41,8 @@ export function TicketsView({
   busy,
   onDecision,
   onGoToConfiguration,
+  plans,
+  planHandlers,
 }: TicketsViewProps) {
   const [filter, setFilter] = useState<TicketFilter>('all');
   const [activeTab, setActiveTab] = useState<DetailTab>('ticket');
@@ -172,6 +177,8 @@ export function TicketsView({
             variant="tickets"
             busy={busy}
             onDecision={onDecision}
+            plans={plans}
+            planHandlers={planHandlers}
           />
         }
       />

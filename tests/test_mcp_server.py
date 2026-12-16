@@ -55,6 +55,27 @@ def journal(tmp_path):
         "r1", {"event": "agent_update", "data": {"sessionUpdate": "tool_call", "title": "Edit"}}
     )
     store.put("runs", "r3", {"id": "r3", "issue_id": "3", "status": "completed"})
+    version = {"author": "agent", "comment": "", "created_at": "2026-01-01T00:00:00Z"}
+    store.put(
+        "plans",
+        "p1",
+        {
+            "id": "p1",
+            "issue_id": "1",
+            "status": "validated",
+            "validated_version": 1,
+            "versions": [
+                {**version, "number": 1, "content": "1. Fix the redirect"},
+                {
+                    **version,
+                    "number": 2,
+                    "content": "1. Fix the redirect\n2. Add a test",
+                    "author": "operator",
+                },
+            ],
+        },
+    )
+    store.put("plans", "p3", {"id": "p3", "issue_id": "3", "status": "draft", "versions": []})
     store.close()
 
 
@@ -95,6 +116,39 @@ def test_tools_read_tickets_and_runs(tmp_path):
         tools.close()
 
 
+def test_get_plan_reads_the_validated_version_by_default(tmp_path):
+    journal(tmp_path)
+    tools = FactoryTools(tmp_path)
+    server = Server(tools)
+    try:
+        assert (
+            call(server, "get_ticket", {"ticket": "#1"})["structuredContent"]["plans"][0]["plan_id"] == "p1"
+        )
+        plan = call(server, "get_plan", {"ticket": "#1"})["structuredContent"]
+        assert (plan["status"], plan["version"], plan["content"]) == ("validated", 1, "1. Fix the redirect")
+        latest = call(server, "get_plan", {"plan_id": "p1", "version": 2})["structuredContent"]
+        assert latest["author"] == "operator" and latest["content"].endswith("Add a test")
+        assert call(server, "get_plan", {"plan_id": "p1", "version": 9})["isError"]
+        assert call(server, "get_plan", {"ticket": "#2"})["isError"]  # No plan.
+        assert call(server, "get_plan", {"plan_id": "p3"})["isError"]  # Hidden ticket.
+        assert call(server, "get_plan", {})["isError"]
+    finally:
+        tools.close()
+
+
+def test_journal_from_before_plans_still_serves_tickets(tmp_path):
+    journal(tmp_path)
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "factory.sqlite")
+    db.execute("DROP TABLE plans")
+    db.commit()
+    db.close()
+    server = Server(FactoryTools(tmp_path))
+    assert call(server, "get_ticket", {"ticket": "#1"})["structuredContent"]["plans"] == []
+    assert call(server, "get_plan", {"ticket": "#1"})["isError"]
+
+
 def test_hidden_tickets_bad_arguments_and_missing_data_are_tool_errors(tmp_path):
     journal(tmp_path)
     server = Server(FactoryTools(tmp_path))
@@ -121,7 +175,7 @@ def test_protocol_messages(tmp_path):
     assert server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     assert server.handle({"jsonrpc": "2.0", "id": 2, "method": "ping"})["result"] == {}
     tools = server.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})["result"]["tools"]
-    assert {t["name"] for t in tools} == {"list_tickets", "get_ticket", "get_run"}
+    assert {t["name"] for t in tools} == {"list_tickets", "get_ticket", "get_plan", "get_run"}
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
     assert server.handle({"jsonrpc": "2.0", "id": 4, "method": "resources/list"})["error"]["code"] == -32601
     unknown = server.handle(

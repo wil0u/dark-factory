@@ -438,6 +438,12 @@ class LocalBackend:
             await self.git(workspace.repository, "worktree", "remove", "--force", workspace.path)
             self.metadata_path(key).unlink()
 
+    async def discard(self, key):
+        """Removes a disposable worktree (planning) and its branch: nothing of it is kept."""
+        workspace = self.read_workspace(key)
+        await self.cleanup(key)
+        await self.git(workspace.repository, "branch", "-D", workspace.branch)
+
     async def reap(self):
         # Supervisors terminate their own descendants when the owning service exits.
         return {"removed": 0}

@@ -5,6 +5,8 @@ interface NavigationProps {
   activeRoute: AppRoute;
   onNavigate: (route: AppRoute) => void;
   ticketCount: number;
+  /** Plans the operator has to read: drafts. */
+  planCount: number;
   runningCount: number;
   demo: boolean;
 }
@@ -19,6 +21,7 @@ interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { route: 'tickets', label: 'Mes tickets', short: 'Tickets', icon: 'inbox' },
+  { route: 'plans', label: 'Plans', short: 'Plans', icon: 'description' },
   { route: 'executions', label: 'Exécutions', short: 'Exécutions', icon: 'play_circle' },
   { route: 'configuration', label: 'Configuration', short: 'Réglages', icon: 'tune' },
 ];
@@ -26,8 +29,9 @@ export const NAV_ITEMS: NavItem[] = [
 const neutralCount =
   'inline-flex items-center justify-center px-gutter-sm py-0.5 rounded-full bg-light-surface-container text-light-on-surface-variant font-label text-label-sm tabular-nums';
 
-function Count({ route, ticketCount, runningCount }: { route: AppRoute; ticketCount: number; runningCount: number }) {
+function Count({ route, ticketCount, planCount, runningCount }: Pick<NavigationProps, 'ticketCount' | 'planCount' | 'runningCount'> & { route: AppRoute }) {
   if (route === 'tickets') return <span className={neutralCount}>{ticketCount}</span>;
+  if (route === 'plans') return <span className={neutralCount} title="Brouillons à relire">{planCount}</span>;
   if (route !== 'executions') return null;
   if (!runningCount) return <span className={neutralCount}>0</span>;
   return (
@@ -39,7 +43,7 @@ function Count({ route, ticketCount, runningCount }: { route: AppRoute; ticketCo
 }
 
 /** Side bar on large screens. */
-export function Sidebar({ activeRoute, onNavigate, ticketCount, runningCount, demo }: NavigationProps) {
+export function Sidebar({ activeRoute, onNavigate, ticketCount, planCount, runningCount, demo }: NavigationProps) {
   return (
     <aside className="hidden md:flex w-60 shrink-0 min-h-screen bg-light-surface-container-low border-r border-light-outline-variant flex-col justify-between p-gutter-lg">
       <div className="flex flex-col gap-gutter-xl">
@@ -74,7 +78,7 @@ export function Sidebar({ activeRoute, onNavigate, ticketCount, runningCount, de
                   <Icon name={item.icon} className={active ? 'text-light-primary' : ''} />
                   <span>{item.label}</span>
                 </span>
-                <Count route={item.route} ticketCount={ticketCount} runningCount={runningCount} />
+                <Count route={item.route} ticketCount={ticketCount} planCount={planCount} runningCount={runningCount} />
               </button>
             );
           })}

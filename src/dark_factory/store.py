@@ -9,8 +9,12 @@ from .domain import Settings, now
 # Activity entries kept per run, as when they were stored inside the run itself.
 RUN_EVENT_LIMIT = 250
 
-# Run fields the orchestrator looks up often enough to be indexed (see Store.find).
-RUN_INDEXES = {"id", "status", "issue_id", "workspace_key"}
+# Fields looked up often enough to be indexed (see Store.find), per table.
+INDEXES = {
+    "runs": {"id", "status", "issue_id", "workspace_key"},
+    "plans": {"id", "status", "issue_id"},
+}
+TABLES = {"issues", "runs", "plans"}
 
 
 class Store:
@@ -41,6 +45,9 @@ class Store:
             CREATE INDEX IF NOT EXISTS runs_status ON runs (json_extract(value, '$.status'));
             CREATE INDEX IF NOT EXISTS runs_issue_id ON runs (json_extract(value, '$.issue_id'));
             CREATE INDEX IF NOT EXISTS runs_workspace_key ON runs (json_extract(value, '$.workspace_key'));
+            CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS plans_issue_id ON plans (json_extract(value, '$.issue_id'));
+            CREATE INDEX IF NOT EXISTS plans_status ON plans (json_extract(value, '$.status'));
         """)
         self.db.commit()
 
@@ -65,17 +72,17 @@ class Store:
         self.db.commit()
 
     def put(self, table: str, key: str, value: dict):
-        assert table in {"issues", "runs"}
+        assert table in TABLES
         self.db.execute(f"INSERT OR REPLACE INTO {table} VALUES (?,?)", (key, json.dumps(value)))
         self.db.commit()
 
     def get(self, table: str, key: str) -> dict | None:
-        assert table in {"issues", "runs"}
+        assert table in TABLES
         row = self.db.execute(f"SELECT value FROM {table} WHERE id=?", (key,)).fetchone()
         return json.loads(row[0]) if row else None
 
     def all(self, table: str) -> list[dict]:
-        assert table in {"issues", "runs"}
+        assert table in TABLES
         return [
             json.loads(row[0]) for row in self.db.execute(f"SELECT value FROM {table} ORDER BY rowid DESC")
         ]
@@ -85,7 +92,7 @@ class Store:
 
         Uses the expression indexes above instead of decoding the whole table.
         """
-        assert table == "runs" and field in RUN_INDEXES
+        assert field in INDEXES.get(table, ())
         values = list(values)
         if not values:
             return []

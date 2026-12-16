@@ -6,7 +6,7 @@ import os
 import subprocess
 import time
 
-from acp import Client, connect_to_agent
+from acp import Client, RequestError, connect_to_agent
 from acp.schema import (
     AllowedOutcome,
     ClientCapabilities,
@@ -26,14 +26,21 @@ from acp.schema import (
 
 from .domain import FactoryError
 
+# Tool kinds a read-only (planning) session may still be granted: looking, searching, thinking and
+# running commands in its disposable worktree. Edits, deletions, moves and leaving plan mode are refused.
+READ_ONLY_KINDS = {"read", "search", "think", "fetch", "execute"}
+
 
 class ACPClient(Client):
-    def __init__(self, backend, name, emit):
+    def __init__(self, backend, name, emit, *, read_only=False):
         self.backend, self.name, self.emit = backend, name, emit
+        self.read_only = read_only
         self.last_activity = time.monotonic()
         self.text = ""
         self.last_update = None
         self.terminals = {}
+        # The plan an agent submits when it asks to leave plan mode (Claude's ExitPlanMode).
+        self.proposed_plan = ""
 
     async def session_update(self, session_id, update, **kwargs):
         self.last_activity = time.monotonic()
@@ -59,6 +66,23 @@ class ACPClient(Client):
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
         self.last_activity = time.monotonic()
+        if self.read_only and tool_call.kind not in READ_ONLY_KINDS:
+            plan = tool_call.raw_input.get("plan") if isinstance(tool_call.raw_input, dict) else None
+            if tool_call.kind == "switch_mode" and isinstance(plan, str):
+                self.proposed_plan = plan
+            await self.emit(
+                {
+                    "event": "permission_refused",
+                    "session_id": session_id,
+                    "tool_call_id": tool_call.tool_call_id,
+                    "kind": tool_call.kind,
+                }
+            )
+            # A rejection lets the agent carry on and answer; a cancellation would end its turn.
+            reject = next((o for o in options if o.kind == "reject_once"), None)
+            if reject:
+                return RequestPermissionResponse(outcome=AllowedOutcome(option_id=reject.option_id))
+            return RequestPermissionResponse(outcome=DeniedOutcome())
         option = next((o for o in options if o.kind == "allow_once"), None)
         if (self.backend.isolated or getattr(self.backend, "allow_permissions", False)) and option:
             await self.emit(
@@ -78,6 +102,9 @@ class ACPClient(Client):
         return ReadTextFileResponse(**result)
 
     async def write_text_file(self, session_id, path, content, **kwargs):
+        if self.read_only:
+            await self.emit({"event": "write_refused", "session_id": session_id})
+            raise RequestError.invalid_request({"reason": "This planning session is read-only"})
         await self.backend.file_or_terminal(self.name, {"op": "write", "path": path, "content": content})
         return WriteTextFileResponse()
 
@@ -164,14 +191,15 @@ def stdio_servers(backend, name, servers) -> tuple[list[McpServerStdio], list[di
 
 
 class ACPSession:
-    def __init__(self, backend, name, profile, config, emit, mcp_servers=()):
+    def __init__(self, backend, name, profile, config, emit, mcp_servers=(), *, read_only=False):
         self.backend, self.name, self.profile = backend, name, profile
         self.config, self.emit = config, emit
+        self.read_only = read_only
         # (McpServer, resolved env) pairs: secrets are never stored on the profile.
         self.mcp_servers = list(mcp_servers)
         self.proc = self.conn = None
         self.session_id = None
-        self.client = ACPClient(backend, name, emit)
+        self.client = ACPClient(backend, name, emit, read_only=read_only)
         self.stderr_task = None
 
     async def start(self):
@@ -246,10 +274,36 @@ class ACPSession:
                 await self.emit(
                     {"event": "mcp_servers_skipped", "session_id": self.session_id, "servers": skipped}
                 )
+            if self.read_only:
+                await self.enter_plan_mode(session.modes)
         except FileNotFoundError as exc:
             raise FactoryError("agent_not_found", "Agent executable is missing") from exc
         except TimeoutError as exc:
             raise FactoryError("response_timeout", "ACP startup timed out", retryable=True) from exc
+
+    @property
+    def proposed_plan(self):
+        return self.client.proposed_plan
+
+    async def enter_plan_mode(self, modes):
+        """Switches to the agent's own plan mode when it offers one; the client refuses writes anyway."""
+        mode = next(
+            (m for m in (modes.available_modes if modes else []) if "plan" in (m.id + " " + m.name).lower()),
+            None,
+        )
+        if not mode:
+            await self.emit({"event": "plan_mode_unavailable", "session_id": self.session_id})
+            return
+        if modes.current_mode_id != mode.id:
+            try:
+                await asyncio.wait_for(
+                    self.conn.set_session_mode(session_id=self.session_id, mode_id=mode.id),
+                    self.config.read_timeout_ms / 1000,
+                )
+            except Exception:
+                await self.emit({"event": "plan_mode_unavailable", "session_id": self.session_id})
+                return
+        await self.emit({"event": "plan_mode", "session_id": self.session_id, "mode": mode.id})
 
     async def drain_stderr(self):
         # Drain to prevent deadlock. Harness diagnostics may contain secrets; don't persist raw stderr.
