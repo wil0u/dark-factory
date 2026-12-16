@@ -750,6 +750,27 @@ describe('plans', () => {
     expect(handlers.cancel).toHaveBeenCalledWith(generating);
   });
 
+  it('shows progress and the agent activity while a plan is generated', async () => {
+    const events = [
+      { at: '2026-12-15T10:06:00Z', event: 'generation_started', revision: false },
+      { at: '2026-12-15T10:06:01Z', event: 'preparing_workspace' },
+      { at: '2026-12-15T10:06:05Z', event: 'agent_update', data: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read README.md' } },
+    ];
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ...plan, events }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const generating = { ...plan, versions: [], status: 'generating', generation: { comment: '', started_at: '2026-12-15T10:06:00Z' } };
+      render(<PlanDetailPanel plan={generating} ticket={ticket} busy={false} handlers={planHandlers()} onOpenTicket={() => {}} />);
+      expect(screen.getByRole('status').textContent).toMatch(/L’agent rédige le plan/);
+      expect(await screen.findByText('Read README.md')).toBeTruthy();
+      expect(screen.getByText('Préparation de l’espace de travail')).toBeTruthy();
+      await userEvent.click(screen.getByRole('tab', { name: 'Journal' }));
+      expect(screen.getByText('Génération du plan lancée')).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('generates or implements a plan from the ticket detail', async () => {
     const handlers = planHandlers();
     const { rerender } = renderPanel({ plans: [], planHandlers: handlers });

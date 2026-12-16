@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { Run, Ticket } from '../../types/factory';
+import type { ActivityEntry, Run, Ticket } from '../../types/factory';
 import { activityEntries, formatTime, modeLabel, parseUnifiedDiff } from '../../utils/formatters';
 import { ExportLinks } from './links';
 
@@ -192,25 +192,32 @@ export function ActivityTab({ run, detail, duration }: { run: Run | null; detail
           {detail ? 'Aucune activité pour le moment.' : 'Chargement du journal…'}
         </p>
       ) : (
-        <ol className="flex flex-col gap-gutter-sm border-l border-light-outline-variant pl-gutter-md">
-          {activity.map((entry, index) => {
-            const toneClass =
-              entry.tone === 'success'
-                ? 'font-mono text-mono-xs text-status-success-fg'
-                : entry.tone === 'error'
-                  ? 'font-mono text-mono-xs text-status-error-fg'
-                  : entry.tone === 'info'
-                    ? 'font-body text-body-sm text-status-info-fg'
-                    : 'font-body text-body-sm text-light-on-surface';
-            return (
-              <li key={index} className="flex items-baseline gap-gutter-md">
-                <time className="font-mono text-mono-xs text-light-on-surface-variant tabular-nums shrink-0">{formatTime(entry.at)}</time>
-                <span className={`${toneClass} break-words min-w-0`}>{entry.text}</span>
-              </li>
-            );
-          })}
-        </ol>
+        <ActivityLog entries={activity} />
       )}
     </div>
+  );
+}
+
+/** Readable log lines, oldest first. */
+export function ActivityLog({ entries }: { entries: ActivityEntry[] }) {
+  return (
+    <ol className="flex flex-col gap-gutter-sm border-l border-light-outline-variant pl-gutter-md">
+      {entries.map((entry, index) => {
+        const toneClass =
+          entry.tone === 'success'
+            ? 'font-mono text-mono-xs text-status-success-fg'
+            : entry.tone === 'error'
+              ? 'font-mono text-mono-xs text-status-error-fg'
+              : entry.tone === 'info'
+                ? 'font-body text-body-sm text-status-info-fg'
+                : 'font-body text-body-sm text-light-on-surface';
+        return (
+          <li key={index} className="flex items-baseline gap-gutter-md">
+            <time className="font-mono text-mono-xs text-light-on-surface-variant tabular-nums shrink-0">{formatTime(entry.at)}</time>
+            <span className={`${toneClass} break-words min-w-0`}>{entry.text}</span>
+          </li>
+        );
+      })}
+    </ol>
   );
 }

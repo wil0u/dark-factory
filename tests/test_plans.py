@@ -293,7 +293,13 @@ def test_plan_api(tmp_path):
             ),
         )
         assert plan["status"] == "draft", plan
-        assert [p["id"] for p in client.get("/api/v1/plans", params={"issue_id": key}).json()] == [plan_id]
+        kinds = [e["event"] for e in plan["events"]]
+        assert kinds[0] == "generation_started" and kinds[-1] == "generation_finished", kinds
+        assert "preparing_workspace" in kinds
+        assert plan["events"][-1]["status"] == "draft"
+        listed = client.get("/api/v1/plans", params={"issue_id": key}).json()
+        assert [p["id"] for p in listed] == [plan_id]
+        assert "events" not in listed[0]
         assert client.get("/api/v1/plans", params={"issue_id": "other"}).json() == []
         edited = client.put(f"/api/v1/plans/{plan_id}", json={"content": "# Plan revu"})
         assert edited.json()["versions"][-1]["author"] == "operator"

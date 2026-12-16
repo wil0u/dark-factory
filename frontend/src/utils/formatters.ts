@@ -84,6 +84,15 @@ const eventLabel: Record<string, [string, ActivityEntry['tone']]> = {
   hook_failed: ['Échec d’un hook', 'error'],
   artifact_error: ['Export des changements impossible', 'error'],
   run_finished: ['Exécution terminée', 'success'],
+  // Plan generation.
+  generation_started: ['Génération du plan lancée', 'default'],
+  generation_finished: ['Plan rédigé', 'success'],
+  permission_refused: ['Action refusée : la session est en lecture seule', 'info'],
+  write_refused: ['Écriture refusée : la session est en lecture seule', 'info'],
+  plan_mode: ['Agent passé en mode plan', 'default'],
+  plan_mode_unavailable: ['Mode plan indisponible pour cet agent', 'default'],
+  model_selected: ['Modèle sélectionné', 'default'],
+  cleanup_failed: ['Nettoyage de l’espace de travail impossible', 'error'],
 };
 
 /** Turns raw run events into readable log lines; streamed text and empty progress are left out. */
@@ -121,6 +130,13 @@ export function activityEntries(events: RunEvent[] = []): ActivityEntry[] {
       const ok = event.exit_code === 0;
       text = `${ok ? '✓' : '✕'} ${([] as string[]).concat(event.command).join(' ')}`;
       tone = ok ? 'success' : 'error';
+    } else if (event.event === 'generation_started' && event.revision) {
+      text = 'Révision du plan lancée';
+    } else if (event.event === 'model_selected' && typeof event.model === 'string') {
+      text = `Modèle sélectionné : ${event.model}`;
+    } else if (event.event === 'generation_finished' && event.error) {
+      text = `Génération interrompue : ${event.error.message}`;
+      tone = 'error';
     } else if (event.event === 'run_finished' && event.status && event.status !== 'awaiting_review') {
       text = `Exécution terminée : ${statusLabel[event.status] || event.status}`;
       tone = ['failed', 'interrupted'].includes(event.status) ? 'error' : 'default';

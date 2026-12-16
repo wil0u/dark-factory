@@ -17,6 +17,8 @@ interface PlansViewProps {
   isRefreshing: boolean;
   busy: boolean;
   handlers: PlanHandlers;
+  /** Bumped by the feed when a plan's activity changes, keyed by plan id. */
+  ticks: Record<string, number>;
 }
 
 type PlanFilter = 'all' | 'relire' | 'valides';
@@ -32,6 +34,7 @@ export function PlansView({
   isRefreshing,
   busy,
   handlers,
+  ticks,
 }: PlansViewProps) {
   const [filter, setFilter] = useState<PlanFilter>('all');
   const sorted = useMemo(() => [...plans].sort((a, b) => b.updated_at.localeCompare(a.updated_at)), [plans]);
@@ -137,6 +140,7 @@ export function PlansView({
             ticket={selected ? tickets.find((t) => t.id === selected.issue_id) : undefined}
             busy={busy}
             handlers={handlers}
+            tick={selected ? ticks[selected.id] || 0 : 0}
             onOpenTicket={onOpenTicket}
           />
         }
