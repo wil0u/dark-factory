@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type FeedEvent } from './api';
+import { CreateTicketForm, creatableSources } from './components/CreateTicketForm';
 import { Icon } from './components/Icon';
 import { Sidebar } from './components/Sidebar';
 import { StatusBanner } from './components/StatusBanner';
 import type { Decision } from './components/TicketDetailPanel';
-import type { AppRoute, FactoryState, Run, Ticket } from './types/factory';
+import type { AppRoute, CreatedTicket, FactoryState, Run, Ticket } from './types/factory';
 import { ACTIVE_STATUSES } from './utils/formatters';
 import { ConfigurationView } from './views/ConfigurationView';
 import { ExecutionsView } from './views/ExecutionsView';
@@ -37,6 +38,7 @@ export default function App() {
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [creatingTicket, setCreatingTicket] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -121,11 +123,11 @@ export default function App() {
   }, [load, showToast]);
 
   const handleDecision = useCallback(
-    async (ticket: Ticket, action: Decision, message = '') => {
+    async (ticket: Ticket, action: Decision, message = '', model?: string) => {
       setBusy(true);
       setError('');
       try {
-        await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', { action, message });
+        await api(`/issues/${encodeURIComponent(ticket.id)}/decision`, 'POST', { action, message, model });
         await load();
         if (['approve', 'resume', 'correct'].includes(action)) setSelectedRunId(ticket.id);
         showToast(`${ticket.issue.identifier} : ${DECISION_DONE[action]}`);
@@ -136,6 +138,19 @@ export default function App() {
       } finally {
         setBusy(false);
       }
+    },
+    [load, showToast]
+  );
+
+  const handleTicketCreated = useCallback(
+    async ({ ticket, run, warning }: CreatedTicket) => {
+      setCreatingTicket(false);
+      await load();
+      setSelectedTicketId(ticket.id);
+      if (run) setSelectedRunId(ticket.id);
+      showToast(`${ticket.issue.identifier} : ${run ? 'ticket créé et lancé' : 'ticket créé'}`);
+      // Created, but not launchable yet: say why rather than letting it look ready.
+      setError(warning ? `${ticket.issue.identifier} : créé, mais pas encore lançable. ${warning}` : '');
     },
     [load, showToast]
   );
@@ -190,6 +205,7 @@ export default function App() {
             selectedTicketId={selectedTicketId}
             onSelectTicket={setSelectedTicketId}
             onGoToConfiguration={() => setActiveRoute('configuration')}
+            onNewTicket={() => setCreatingTicket(true)}
           />
         )}
 
@@ -201,6 +217,14 @@ export default function App() {
           <ConfigurationView state={state} tickets={tickets} onSaved={load} onRefresh={handleRefresh} isRefreshing={isRefreshing} />
         )}
       </div>
+
+      {creatingTicket && (
+        <CreateTicketForm
+          sources={creatableSources(state)}
+          onCreated={handleTicketCreated}
+          onClose={() => setCreatingTicket(false)}
+        />
+      )}
 
       {toastMessage && (
         <div

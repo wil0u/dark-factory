@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { AddSourceForm, BUILTIN_AGENTS, technicalInput, type BuiltInAgentId } from '../components/AddSourceForm';
 import { Icon } from '../components/Icon';
+import { useSourceModels } from '../components/ModelPicker';
 import { PageHeader } from '../components/common';
 import type { ExecutionMode, FactoryState, SavedSecret, Settings, Ticket } from '../types/factory';
 
@@ -23,7 +24,7 @@ type Verification =
 interface DoctorResult {
   ready: boolean;
   execution_mode?: string;
-  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean }[];
+  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean; message?: string }[];
   error?: { message: string };
   [key: string]: unknown;
 }
@@ -229,6 +230,25 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
       items.push({ id: current, label: current });
     }
     return items;
+  };
+
+  /** The default model belongs to the agent profile, shared by every source that uses it. */
+  const changeDefaultModel = async (profileId: string, model: string) => {
+    if (!settings) return;
+    setSourcesFeedback(null);
+    try {
+      const profiles = settings.profiles.map((profile) =>
+        profile.id === profileId ? { ...profile, default_model: model || null } : profile
+      );
+      show(await api<Settings>('/settings', 'PUT', { ...settings, profiles }));
+      setSourcesFeedback({
+        type: 'success',
+        message: model ? `Modèle par défaut de ${profileId} : ${model}.` : `${profileId} utilise son propre modèle par défaut.`,
+      });
+      onSaved();
+    } catch (e) {
+      setSourcesFeedback({ type: 'error', message: message(e) });
+    }
   };
 
   const removeSource = async (sourceId: string) => {
@@ -483,6 +503,12 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
                               );
                             })()}
                           </dd>
+                          <DefaultModel
+                            sourceId={source.id}
+                            current={settings.profiles.find((p) => p.id === (source.profile || 'dcode'))?.default_model ?? ''}
+                            disabled={dirty}
+                            onChange={(model) => changeDefaultModel(source.profile || 'dcode', model)}
+                          />
                           <dt>Workflow</dt>
                           <dd className="font-mono text-mono-xs break-all">{source.workflow}</dd>
                         </dl>
@@ -681,8 +707,11 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
                       }`}
                     >
                       {item.ready ? '✓' : item.optional ? '–' : '✕'} {item.name}
-                      {item.optional && !item.ready && ' (profil non utilisé par une source)'}
+                      {item.optional && !item.ready && !item.message && ' (profil non utilisé par une source)'}
                     </span>
+                    {item.message && (
+                      <span className="font-body text-body-sm text-light-on-surface-variant break-words">{item.message}</span>
+                    )}
                     {item.command && (
                       <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{item.command.join(' ')}</span>
                     )}
@@ -706,5 +735,47 @@ export function ConfigurationView({ state, tickets = [], onSaved, onRefresh, isR
         </p>
       </section>
     </main>
+  );
+}
+
+/** Row of a source card: the model its agent starts with when none is chosen at launch. */
+function DefaultModel({
+  sourceId,
+  current,
+  disabled,
+  onChange,
+}: {
+  sourceId: string;
+  current: string;
+  disabled: boolean;
+  onChange: (model: string) => void;
+}) {
+  const { value: models } = useSourceModels(sourceId);
+  if (!models || models.selection === 'none' || (!models.models.length && !current)) return null;
+  const ids = models.models.map((model) => model.id);
+  return (
+    <>
+      <dt>
+        <label htmlFor={`default-model-${sourceId}`}>Modèle par défaut</label>
+      </dt>
+      <dd>
+        <select
+          id={`default-model-${sourceId}`}
+          value={current}
+          disabled={disabled}
+          title={disabled ? "Enregistrez ou annulez d'abord les modifications du JSON." : undefined}
+          onChange={(e) => onChange(e.target.value)}
+          className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-sm py-0.5 font-mono text-mono-xs text-light-on-surface focus:border-light-primary focus:outline-none disabled:opacity-60"
+        >
+          <option value="">{models.agent_default ? `Celui de l’agent (${models.agent_default})` : 'Celui de l’agent'}</option>
+          {current && !ids.includes(current) && <option value={current}>{current}</option>}
+          {models.models.map((model) => (
+            <option key={model.id} value={model.id}>
+              {model.name === model.id ? model.id : `${model.name} (${model.id})`}
+            </option>
+          ))}
+        </select>
+      </dd>
+    </>
   );
 }

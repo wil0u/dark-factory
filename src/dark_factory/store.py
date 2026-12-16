@@ -57,6 +57,17 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO metadata VALUES ('secret_names',?)", (json.dumps(names),))
         self.db.commit()
 
+    def agent_models(self, profile_id: str) -> dict | None:
+        """Models an agent announced over ACP, as last discovered."""
+        row = self.db.execute("SELECT value FROM metadata WHERE key=?", ("models:" + profile_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_agent_models(self, profile_id: str, value: dict):
+        self.db.execute(
+            "INSERT OR REPLACE INTO metadata VALUES (?,?)", ("models:" + profile_id, json.dumps(value))
+        )
+        self.db.commit()
+
     def put(self, table: str, key: str, value: dict):
         assert table in {"issues", "runs"}
         self.db.execute(f"INSERT OR REPLACE INTO {table} VALUES (?,?)", (key, json.dumps(value)))
