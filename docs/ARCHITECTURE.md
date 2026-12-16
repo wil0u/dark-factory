@@ -16,6 +16,8 @@ flowchart LR
   B --> C[Conteneur par tentative]
   C --> D[dcode / Claude / Pi / agent personnalisé]
   O --> K[Coffre de secrets hôte]
+  D -.->|MCP stdio, déclarés par profil| M[Serveurs MCP]
+  X[Claude Code / Desktop] -.->|dark-factory mcp, lecture seule| DB
 ```
 
 L’orchestrateur sérialise les décisions sous un verrou asyncio. Les workers rapportent les événements et terminent leurs tentatives ; le front ne lance jamais directement un agent. SQLite conserve les accords, exclusions, revues et l’historique ; les timers et processus actifs sont éphémères.
@@ -35,6 +37,8 @@ La collecte locale emploie un index temporaire et un bundle limité à la branch
 Les workspaces Linux sont sous `~/.local/share/dark-factory/workspaces/<namespace>/<key>`. Le namespace dépend du répertoire de données hôte. Les labels de conteneurs incluent ce propriétaire : un nettoyage de reprise ne vise pas les autres instances. Tous les chemins reçus par les outils ACP sont absolus et résolus dans `/workspace`. Les secrets tracker restent sur l’hôte ; seuls les secrets explicitement attachés au profil d’agent entrent dans le conteneur.
 
 En mode Podman, le dépôt source est transféré par bundle Git et cloné sans remote. Les hooks et les opérations Git de collecte s’exécutent dans le conteneur. Après arrêt de l’agent, ses descendants sont arrêtés avant collecte. Un export hors workspace précède le nettoyage d’un ticket terminal.
+
+Les serveurs MCP d’un profil sont démarrés par l’agent lui-même : Dark Factory les décrit dans `session/new`, avec leurs secrets résolus au dernier moment, et ne voit pas leurs échanges. `dark-factory mcp` est un processus séparé qui lit SQLite en lecture seule à côté de l’application ; le sous-ensemble du protocole utilisé (initialize, ping, tools/list, tools/call) est implémenté directement, sans dépendance supplémentaire dans le paquet gelé.
 
 ## Pourquoi ACP
 

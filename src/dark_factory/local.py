@@ -188,6 +188,18 @@ class LocalBackend:
             if used and profile.id not in used:
                 check["optional"] = True
             checks.append(check)
+            for server in profile.mcp_servers:
+                # A missing MCP server is left out of the session, it does not block the run.
+                checks.append(
+                    {
+                        "name": f"{profile.id} · MCP {server.name}",
+                        "kind": "mcp",
+                        "command": [server.command, *server.args],
+                        "ready": bool(shutil.which(server.command)) and profile.forwards_mcp,
+                        "optional": True,
+                        **({} if profile.forwards_mcp else {"detail": "agent_ignores_mcp"}),
+                    }
+                )
         for source in self.settings.sources:
             try:
                 await self.git(source.repository, "rev-parse", "--git-common-dir")
@@ -219,6 +231,10 @@ class LocalBackend:
 
     def workspace_path(self, name):
         return self.names[name]["workspace"].path
+
+    def mcp_command(self, name, command):
+        """Absolute path of an MCP server command, searched in the agent's PATH; None if missing."""
+        return shutil.which(command, path=self.names[name]["env"].get("PATH"))
 
     async def spawn(self, name, command, **kwargs):
         state = self.names[name]

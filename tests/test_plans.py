@@ -29,7 +29,7 @@ class RecordingSession:
     read_only: list = []
     answer = PLAN
 
-    def __init__(self, backend, name, profile, config, emit, *, read_only=False):
+    def __init__(self, backend, name, profile, config, emit, mcp_servers=(), *, read_only=False):
         self.emit = emit
         type(self).read_only.append(read_only)
 
@@ -307,3 +307,38 @@ def test_plan_api(tmp_path):
         run = client.post(f"/api/v1/issues/{key}/decision", json={"action": "approve", "plan_id": plan_id})
         assert run.status_code == 200 and run.json()["plan_id"] == plan_id
         assert client.get("/api/v1/plans/unknown").status_code == 404
+
+
+async def test_planning_session_gets_the_profile_mcp_servers_and_redacts_their_secrets(tmp_path, monkeypatch):
+    from dark_factory.domain import AgentProfile, McpServer, Settings
+
+    monkeypatch.setenv("PLAN_DOCS_TOKEN", "plan-secret-value")
+    received = {}
+
+    class Session(RecordingSession):
+        answer = "Use plan-secret-value carefully"
+
+        def __init__(self, backend, name, profile, config, emit, mcp_servers=(), *, read_only=False):
+            super().__init__(backend, name, profile, config, emit, mcp_servers, read_only=read_only)
+            received["servers"] = mcp_servers
+
+    store = Store(tmp_path)
+    backend = await configure_demo(store)
+    server = McpServer(name="docs", command="docs-mcp", secret_env={"TOKEN": "$PLAN_DOCS_TOKEN"})
+    settings = store.settings()
+    store.save_settings(
+        Settings.model_validate(
+            {**settings.model_dump(), "profiles": [AgentProfile(mcp_servers=[server]).model_dump()]}
+        )
+    )
+    engine = Orchestrator(store, demo=True, backend=backend, session_factory=Session)
+    try:
+        await engine.configure_sources()
+        await engine.tick(force=True)
+        plan = await generated(engine, await engine.planner.generate("demo:1"))
+        assert [(s.name, env) for s, env in received["servers"]] == [("docs", {"TOKEN": "plan-secret-value"})]
+        assert Session.read_only == [True]
+        assert plan["versions"][-1]["content"] == "Use [REDACTED] carefully"
+    finally:
+        await engine.close()
+        store.close()

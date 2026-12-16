@@ -6,7 +6,7 @@ L’éditeur Configuration utilise le schéma `Settings` :
 
 - `execution_mode` : `local` (défaut, y compris si absent dans une ancienne configuration) ou `podman`. Le sélecteur visuel et l’éditeur JSON modifient le même champ. Enregistrer avant le diagnostic.
 - `sources[]` : `id` unique, `workflow` chemin absolu, `repository` chemin du dépôt, `base_ref` (défaut `HEAD`), `profile` (défaut `dcode`).
-- `profiles[]` : `id` unique, `image`, `command` tableau d’arguments sans shell, `secret_env` mapping variable du modèle → référence de secret, `memory_mb` (4096), `cpus` (2), `pids` (512).
+- `profiles[]` : `id` unique, `image`, `command` tableau d’arguments sans shell, `secret_env` mapping variable du modèle → référence de secret, `memory_mb` (4096), `cpus` (2), `pids` (512), `mcp_servers` (voir ci-dessous).
 - `max_concurrent_agents` : plafond global, défaut 2.
 - `distribution` : nom de la distribution WSL, défaut `DarkFactory`.
 
@@ -15,6 +15,38 @@ En mode local, `command` désigne un exécutable installé sur le poste ; `image
 Chaque tâche locale utilise une branche `dark-factory/<namespace>/<clé-unique>` et un worktree sous `<data-dir>/worktrees/<identité-dépôt>/<clé-unique>`. Les fichiers sont séparés, l’historique Git est partagé. Les reprises et corrections gardent leur worktree, leur branche et leur baseline. À la clôture du ticket, le worktree est retiré après actualisation des exports ; branche et exports restent disponibles. La validation locale seule ne déclenche pas ce nettoyage.
 
 Chaque exécution conserve son `execution_mode`. Les anciennes exécutions réelles sans ce champ appartiennent à Podman ; elles ne sont pas converties en worktrees. Après changement de mode, utiliser « Nouveau lancement dans le mode actuel » : les résultats historiques restent accessibles. Les accords en file devenus incompatibles sont invalidés avant lancement.
+
+### Serveurs MCP des agents
+
+`profiles[].mcp_servers[]` déclare les serveurs MCP (stdio) donnés à l’agent à chaque session ACP (`session/new`). L’onglet Configuration › MCP les édite.
+
+- `name` : unique dans le profil, lettres, chiffres, `.`, `-`, `_`.
+- `command` : l’exécutable seul. En local, il est cherché dans le `PATH` de l’agent puis transmis en chemin absolu, comme ACP le demande ; introuvable, le serveur est écarté et l’événement `mcp_servers_skipped` l’indique dans l’activité de l’exécution. En Podman, la commande doit exister dans l’image du profil (chemin absolu conseillé) : elle est transmise telle quelle.
+- `args` : tableau d’arguments.
+- `env` : valeurs en clair, jamais de token.
+- `secret_env` : variable → référence `keyring:nom` ou `$VARIABLE`, résolue au lancement ; la valeur est masquée dans l’activité et le rapport final, comme les secrets du profil.
+
+```json
+{"id": "claude", "command": ["claude-agent-acp"], "mcp_servers": [
+  {"name": "sentry", "command": "npx", "args": ["-y", "@sentry/mcp-server"],
+   "secret_env": {"SENTRY_ACCESS_TOKEN": "keyring:sentry"}}
+]}
+```
+
+Les sessions de planification reçoivent aussi ces serveurs ; leur client en lecture seule refuse les appels qui demandent une autre permission que la lecture. Les serveurs font partie du profil capturé à l’acceptation : les modifier invalide les tickets acceptés pas encore lancés. Pi (`pi-acp`) ne transmet pas les serveurs MCP au modèle : l’interface, le diagnostic et l’activité de l’exécution le signalent. Seul le transport stdio est proposé ; HTTP et SSE dépendent des capacités annoncées par chaque agent.
+
+### Serveur MCP de Dark Factory
+
+`dark-factory mcp [--data-dir <dossier>]` expose le journal local en MCP sur stdio, en lecture seule (connexion SQLite `mode=ro`, aucun fichier créé ni log écrit) :
+
+| Outil | Résultat |
+|---|---|
+| `list_tickets` | Tickets suivis et visibles, filtrables par `status`, `source`, `query` ; `limit` (50) |
+| `get_ticket` | Un ticket par ID ou identifiant (`#12`, `PROJ-4`) : description, labels, bloqueurs, plans, exécutions |
+| `get_plan` | Le plan d’un ticket (`ticket`) ou un plan précis (`plan_id`, `version`) : par défaut la version validée, sinon le dernier brouillon, avec son statut |
+| `get_run` | Une exécution : statut, erreur, correction, rapport final, validations, fichiers modifiés, dernières activités |
+
+Il peut tourner à côté de l’application ouverte. Claude Code : `claude mcp add dark-factory -- dark-factory mcp`. Claude Desktop : `{"mcpServers": {"dark-factory": {"command": "dark-factory", "args": ["mcp"]}}}`. En local, un profil peut aussi le déclarer dans `mcp_servers` pour qu’un agent consulte les tickets liés et ses exécutions précédentes. La création de tickets (après le lot 2) et la lecture des logs viendront avec leurs lots ; l’écriture devra être activée explicitement.
 
 Les settings sont locaux à SQLite, les politiques et prompts sont versionnés dans `WORKFLOW.md`. Un workflow invalide expose une erreur et bloque le dispatch concerné sans arrêter les autres sources. Le rechargement est vérifié à chaque tick (0,5 s) et avant acceptation. Les changements de connexions via l’interface exigent l’arrêt des runs actifs.
 

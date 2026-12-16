@@ -275,14 +275,17 @@ class Planner:
             if hasattr(backend, "resolve_image"):
                 profile.image = await backend.resolve_image(profile.image)
             env = {k: orchestrator.secrets.resolve(ref) for k, ref in profile.secret_env.items()}
-            secret_values = list(env.values())
+            # The profile's MCP servers help the analysis; the read-only client still refuses their
+            # calls that ask for a permission other than reading.
+            mcp_servers, mcp_secrets = orchestrator.mcp_servers(profile)
+            secret_values = list(env.values()) + mcp_secrets
             await event({"event": "preparing_workspace"})
             workspace = await backend.prepare(key, source, await source_sha(source))
             prepared = True
             await backend.start(name, workspace, profile, env)
             started = True
             session = orchestrator.session_factory(
-                backend, name, profile, workflow.config.agent, event, read_only=True
+                backend, name, profile, workflow.config.agent, event, mcp_servers, read_only=True
             )
             await session.start()
             text = await session.turn(

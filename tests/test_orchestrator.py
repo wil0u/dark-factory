@@ -8,7 +8,7 @@ from dark_factory.store import Store
 
 
 class WaitingSession:
-    def __init__(self, backend, name, profile, config, emit):
+    def __init__(self, backend, name, profile, config, emit, mcp_servers=()):
         self.emit = emit
 
     async def start(self):

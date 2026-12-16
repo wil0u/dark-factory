@@ -103,6 +103,46 @@ class Workspace(BaseModel):
     repository: str | None = None
 
 
+SECRET_REFERENCE = r"^(keyring:[A-Za-z0-9_.-]{1,100}|\$[A-Za-z_][A-Za-z0-9_]*)$"
+ENV_NAME = r"^[A-Za-z_][A-Za-z0-9_]*$"
+
+# Agents whose ACP adapter does not hand the session's MCP servers to the model.
+MCP_UNSUPPORTED_COMMANDS = {"pi-acp"}
+
+
+class McpServer(BaseModel):
+    """An MCP server (stdio) the agent starts for its session, declared in the agent profile."""
+
+    name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    command: str = Field(min_length=1)
+    args: list[str] = Field(default_factory=list)
+    # Plain values, saved as they are: never put a token here.
+    env: dict[str, str] = Field(default_factory=dict)
+    # Variable name -> secret reference (keyring:name or $ENV_NAME), resolved at launch.
+    secret_env: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("command")
+    @classmethod
+    def command_required(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("MCP server command is required")
+        return value.strip()
+
+    @field_validator("env", "secret_env")
+    @classmethod
+    def valid_names(cls, value: dict[str, str]) -> dict[str, str]:
+        if any(not re.fullmatch(ENV_NAME, key) for key in value):
+            raise ValueError("invalid environment variable name")
+        return value
+
+    @field_validator("secret_env")
+    @classmethod
+    def references_only(cls, value: dict[str, str]) -> dict[str, str]:
+        if any(not re.fullmatch(SECRET_REFERENCE, ref) for ref in value.values()):
+            raise ValueError("secret_env values must be keyring:name or $ENV_NAME references")
+        return value
+
+
 class AgentProfile(BaseModel):
     id: str = "dcode"
     image: str = "localhost/dark-factory-dcode:0.1.0"
@@ -111,6 +151,7 @@ class AgentProfile(BaseModel):
     memory_mb: int = Field(default=4096, ge=256)
     cpus: float = Field(default=2, gt=0)
     pids: int = Field(default=512, ge=32)
+    mcp_servers: list[McpServer] = Field(default_factory=list)
 
     @field_validator("command")
     @classmethod
@@ -118,6 +159,18 @@ class AgentProfile(BaseModel):
         if not value or not value[0].strip():
             raise ValueError("agent command is required")
         return value
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def unique_mcp_names(cls, values: list[McpServer]) -> list[McpServer]:
+        if len({v.name for v in values}) != len(values):
+            raise ValueError("duplicate MCP server name")
+        return values
+
+    @property
+    def forwards_mcp(self) -> bool:
+        """False for agents known to ignore the MCP servers of their session."""
+        return re.split(r"[\\/]", self.command[0])[-1].removesuffix(".exe") not in MCP_UNSUPPORTED_COMMANDS
 
 
 class Source(BaseModel):

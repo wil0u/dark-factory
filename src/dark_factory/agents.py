@@ -12,8 +12,10 @@ from acp.schema import (
     ClientCapabilities,
     CreateTerminalResponse,
     DeniedOutcome,
+    EnvVariable,
     FileSystemCapabilities,
     Implementation,
+    McpServerStdio,
     ReadTextFileResponse,
     RequestPermissionResponse,
     TerminalOutputResponse,
@@ -163,11 +165,38 @@ class ACPClient(Client):
         pass
 
 
+def stdio_servers(backend, name, servers) -> tuple[list[McpServerStdio], list[dict]]:
+    """ACP descriptions of the profile's MCP servers, and those left out with the reason.
+
+    `servers` pairs each declared McpServer with its environment, secrets already resolved.
+    ACP asks for an absolute command: the backend resolves it where the agent runs.
+    """
+    kept, skipped = [], []
+    for server, env in servers:
+        command = (
+            backend.mcp_command(name, server.command) if hasattr(backend, "mcp_command") else server.command
+        )
+        if not command:
+            skipped.append({"name": server.name, "reason": "command_not_found"})
+            continue
+        kept.append(
+            McpServerStdio(
+                name=server.name,
+                command=command,
+                args=list(server.args),
+                env=[EnvVariable(name=key, value=value) for key, value in env.items()],
+            )
+        )
+    return kept, skipped
+
+
 class ACPSession:
-    def __init__(self, backend, name, profile, config, emit, *, read_only=False):
+    def __init__(self, backend, name, profile, config, emit, mcp_servers=(), *, read_only=False):
         self.backend, self.name, self.profile = backend, name, profile
         self.config, self.emit = config, emit
         self.read_only = read_only
+        # (McpServer, resolved env) pairs: secrets are never stored on the profile.
+        self.mcp_servers = list(mcp_servers)
         self.proc = self.conn = None
         self.session_id = None
         self.client = ACPClient(backend, name, emit, read_only=read_only)
@@ -226,11 +255,25 @@ class ACPSession:
                 if hasattr(self.backend, "workspace_path")
                 else "/workspace"
             )
+            servers, skipped = stdio_servers(self.backend, self.name, self.mcp_servers)
+            if servers and not self.profile.forwards_mcp:
+                # Sent anyway (harmless), but the operator must know the agent will not use them.
+                skipped += [{"name": s.name, "reason": "agent_ignores_mcp"} for s in servers]
             session = await asyncio.wait_for(
-                self.conn.new_session(cwd=cwd, mcp_servers=[]), self.config.read_timeout_ms / 1000
+                self.conn.new_session(cwd=cwd, mcp_servers=servers), self.config.read_timeout_ms / 1000
             )
             self.session_id = session.session_id
-            await self.emit({"event": "session_started", "session_id": self.session_id})
+            await self.emit(
+                {
+                    "event": "session_started",
+                    "session_id": self.session_id,
+                    **({"mcp_servers": [s.name for s in servers]} if servers else {}),
+                }
+            )
+            if skipped:
+                await self.emit(
+                    {"event": "mcp_servers_skipped", "session_id": self.session_id, "servers": skipped}
+                )
             if self.read_only:
                 await self.enter_plan_mode(session.modes)
         except FileNotFoundError as exc:
