@@ -228,7 +228,7 @@ export default function App() {
   const select = (view: AppRoute) => (id: string | null) => navigate({ view, param: id ?? undefined });
 
   return (
-    <div className="min-h-screen flex bg-light-surface text-light-on-surface">
+    <div className="app-shell min-h-screen flex bg-light-surface text-light-on-surface">
       <Sidebar
         activeRoute={activeRoute}
         onNavigate={goTo}
