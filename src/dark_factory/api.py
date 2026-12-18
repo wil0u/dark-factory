@@ -347,6 +347,18 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
         except FactoryError as exc:
             return {"ready": False, "error": exc.public()}
 
+    @app.get("/api/v1/profiles/{profile_id}/authentication")
+    async def profile_authentication(profile_id: str):
+        return await app.state.orchestrator.authentication(profile_id)
+
+    @app.get("/api/v1/sources/{source_id}/authentication")
+    async def source_authentication(source_id: str):
+        orchestrator = app.state.orchestrator
+        source = next((s for s in orchestrator.settings.sources if s.id == source_id), None)
+        if source is None:
+            raise FactoryError("source_not_found", "Unknown source")
+        return await orchestrator.authentication(source.profile)
+
     @app.get("/api/v1/connections/{source_id}/boards")
     async def boards(source_id: str):
         entry = app.state.orchestrator.sources.get(source_id)

@@ -6,6 +6,7 @@ import { lineDiff } from '../../utils/lineDiff';
 import { Markdown } from '../../utils/markdown';
 import { Icon } from '../Icon';
 import { ModelPicker } from '../ModelPicker';
+import { AgentError } from '../AgentError';
 import { StatusBadge } from '../StatusBadge';
 import { primaryButton, secondaryButton } from '../ticket/buttons';
 import { ActivityLog, AgentPlanSteps } from '../ticket/tabs';
@@ -222,9 +223,7 @@ function PlanNote({ plan }: { plan: Plan }) {
   return (
     <>
       {plan.error && (
-        <p role="alert" className="px-gutter-md py-gutter-sm rounded bg-light-error-container text-light-on-error-container font-body text-body-sm break-words">
-          {plan.error.message}
-        </p>
+        <AgentError error={plan.error} sourceId={plan.source_id} />
       )}
       {text && (
         <div role="note" className="flex items-start gap-gutter-md px-gutter-md py-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-low">

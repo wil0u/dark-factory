@@ -1034,6 +1034,39 @@ describe('model choice', () => {
   });
 });
 
+describe('agent connection recovery', () => {
+  const error = { code: 'agent_auth_required', message: 'Upstream authentication error' };
+  const connection = {
+    profile_id: 'claude', status: 'required', message: 'Claude n’est pas connecté.',
+    checked_at: '2026-12-18T10:00:00Z', login_command: 'claude-agent-acp --cli auth login', shell: 'PowerShell',
+  };
+
+  it('offers connection help in a failed ticket without resuming automatically', async () => {
+    const failed = { ...run, status: 'failed', error };
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path) =>
+      path.endsWith('/authentication') ? connection : { ...failed, events: [] }
+    );
+    const { onDecision } = renderPanel({
+      ticket: { ...ticket, status: 'failed', run_id: run.id }, runSummary: failed,
+    });
+    expect(await screen.findByText(connection.login_command)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Vérifier la connexion' })).toBeTruthy();
+    expect(onDecision).not.toHaveBeenCalled();
+  });
+
+  it('offers the same help in a failed plan without generating another plan automatically', async () => {
+    const failed = { ...plan, status: 'failed', error, versions: [] };
+    vi.spyOn(apiModule, 'api').mockImplementation(async (path) =>
+      path.endsWith('/authentication') ? connection : failed
+    );
+    const handlers = planHandlers();
+    render(<PlanDetailPanel plan={failed} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
+    expect(await screen.findByText(connection.login_command)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Vérifier la connexion' })).toBeTruthy();
+    expect(handlers.generate).not.toHaveBeenCalled();
+  });
+});
+
 describe('new ticket', () => {
   const sources = [
     { id: 'app', user: { id: '9' }, error: null, kind: 'github', remote: 'octo/app', secret: null, can_create: true },

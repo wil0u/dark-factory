@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Run, Ticket } from '../../types/factory';
 import { ModelPicker } from '../ModelPicker';
+import { AgentError } from '../AgentError';
 import { ExportLinks } from './links';
 import { PullRequestAction } from './PullRequestAction';
 import { primaryButton, secondaryButton } from './buttons';
@@ -54,9 +55,7 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
       className="px-gutter-lg sm:px-gutter-xl py-gutter-md border-t border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-md"
     >
       {run?.error && !active && (
-        <div role="alert" className="p-gutter-md rounded bg-light-error-container text-light-on-error-container font-body text-body-sm break-words">
-          {run.error.message}
-        </div>
+        <AgentError error={run.error} sourceId={ticket.source_id} />
       )}
 
       {['detected', 'stale', 'ignored'].includes(ticket.status) && (

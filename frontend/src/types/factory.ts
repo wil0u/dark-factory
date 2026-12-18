@@ -25,6 +25,15 @@ export interface PublicError {
   message: string;
 }
 
+export interface AgentAuthentication {
+  profile_id: string;
+  status: 'authenticated' | 'required' | 'unknown' | 'missing_secret';
+  message: string;
+  checked_at: string;
+  login_command: string | null;
+  shell: string;
+}
+
 export interface Ticket {
   id: string;
   source_id: string;

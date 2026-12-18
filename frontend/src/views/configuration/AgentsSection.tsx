@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { Icon } from '../../components/Icon';
-import type { ExecutionMode, Settings } from '../../types/factory';
+import { AuthenticationHelp } from '../../components/AgentError';
+import type { AgentAuthentication, ExecutionMode, Settings } from '../../types/factory';
 import { FeedbackLine, ModeCard, Section, message, secondaryButton } from './shared';
 
 interface DoctorResult {
   ready: boolean;
   execution_mode?: string;
-  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean; kind?: string; detail?: string; message?: string }[];
+  authentication_verified?: boolean;
+  checks?: { name: string; ready: boolean; command?: string[]; optional?: boolean; kind?: string; detail?: string; message?: string; authentication?: AgentAuthentication }[];
   error?: { message: string };
   [key: string]: unknown;
 }
@@ -50,6 +52,25 @@ export function AgentsSection({ settings, draftMode, canEdit, dirty, onModeSelec
 
   const usedBy = (profileId: string) =>
     (settings?.sources ?? []).filter((source) => (source.profile || 'dcode') === profileId).map((source) => source.id);
+
+  const connectionChecked = (value: AgentAuthentication) => setDoctor((current) => {
+    if (!current?.checks) return current;
+    const checks = current.checks.map((item) => item.authentication?.profile_id === value.profile_id ? {
+      ...item,
+      ready: value.status === 'authenticated',
+      optional: value.status === 'unknown' || (!!settings?.sources.length && !usedBy(value.profile_id).length),
+      message: value.message,
+      authentication: value,
+    } : item);
+    return {
+      ...current,
+      checks,
+      ready: checks.every((item) => item.optional || item.ready),
+      authentication_verified: checks.filter((item) => item.authentication && (
+        !settings?.sources.length || usedBy(item.authentication.profile_id).length
+      )).every((item) => item.ready),
+    };
+  });
 
   return (
     <>
@@ -132,7 +153,9 @@ export function AgentsSection({ settings, draftMode, canEdit, dirty, onModeSelec
             <FeedbackLine
               feedback={
                 doctor.ready
-                  ? { type: 'success', message: 'Environnement prêt.' }
+                  ? { type: 'success', message: doctor.authentication_verified === false
+                    ? 'Prérequis disponibles ; certaines connexions restent à vérifier.'
+                    : 'Environnement prêt.' }
                   : { type: 'error', message: doctor.error?.message || 'Environnement incomplet : voir les vérifications ci-dessous.' }
               }
             />
@@ -148,8 +171,17 @@ export function AgentsSection({ settings, draftMode, canEdit, dirty, onModeSelec
                       {item.ready ? '✓' : item.optional ? '–' : '✕'} {item.name}
                       {item.optional && !item.ready && !item.message && optionalHint(item)}
                     </span>
-                    {item.message && (
+                    {item.message && !item.authentication && (
                       <span className="font-body text-body-sm text-light-on-surface-variant break-words">{item.message}</span>
+                    )}
+                    {item.authentication && (
+                      <div className="w-full">
+                        {item.authentication.status === 'authenticated' ? (
+                          <span className="font-body text-body-sm">{item.message}</span>
+                        ) : (
+                          <AuthenticationHelp profileId={item.authentication.profile_id} initial={item.authentication} onChecked={connectionChecked} />
+                        )}
+                      </div>
                     )}
                     {item.command && (
                       <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{item.command.join(' ')}</span>
