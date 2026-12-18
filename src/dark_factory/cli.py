@@ -75,11 +75,13 @@ def _desktop_smoke_test(window, output: Path):
 
 async def doctor(settings, directory):
     """Runtime checks, then whether each source's token can create tickets (never blocking)."""
+    from .agent_auth import authentication_checks
     from .config import Workflow
     from .secrets import Secrets
     from .trackers import build_tracker, write_checks
 
     result = await build_backend(settings, directory).doctor()
+    result = await authentication_checks(result, settings)
     adapters, failed = {}, []
     for source in settings.sources:
         try:

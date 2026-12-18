@@ -12,6 +12,35 @@ L’éditeur Configuration utilise le schéma `Settings` :
 
 En mode local, `command` désigne un exécutable installé sur le poste ; `image`, `memory_mb`, `cpus`, `pids` et `distribution` ne sont utilisés que par Podman. Le diagnostic local vérifie Git, les commandes des profils, les dépôts et Bash si un workflow utilise des hooks. Il ne lance jamais WSL/Podman. Les commandes reçoivent un environnement filtré, les chemins de configuration utilisateur et les secrets explicitement attachés au profil.
 
+### Connexion des agents
+
+Le diagnostic distingue la présence de l’exécutable et la connexion de l’agent.
+Pour Claude ACP local, il interroge le CLI fourni avec l’adaptateur via
+`--cli auth status --json`, avec le même environnement et les mêmes secrets que
+les exécutions. Aucun prompt ni appel au modèle n’est envoyé. Un profil utilisé
+dont la connexion manque rend le diagnostic non prêt ; un profil inutilisé ne
+bloque pas les autres sources. Une vérification indisponible ou un autre agent
+est explicitement indiqué comme « connexion non vérifiée », sans certifier sa connexion.
+Le statut du CLI ne garantit pas les droits, le quota ou la disponibilité du service distant.
+
+Lorsqu’un ticket ou un plan échoue avec `agent_auth_required`, l’interface affiche
+une aide en français. Pour une commande Claude ACP reconnue, elle propose la
+commande de connexion correspondant au profil (y compris les chemins Windows),
+un bouton pour la copier et **Vérifier la connexion**. L’utilisateur effectue
+la connexion dans son terminal et son navigateur, puis relance explicitement
+le ticket ou le plan. L’application ne collecte pas ses identifiants et ne lance
+pas une connexion ou une tâche automatiquement.
+
+Les vérifications sont accessibles via `GET /api/v1/profiles/{id}/authentication`
+et `GET /api/v1/sources/{id}/authentication`, avec la session locale habituelle.
+Elles renvoient uniquement le statut (`authenticated`, `required`, `unknown`,
+`missing_secret`), le profil, un message, la date de vérification et, si connue,
+la commande de connexion ; aucune sortie brute du CLI ni donnée de compte.
+En mode Podman, le diagnostic de connexion sur l’hôte n’est pas utilisé : il
+faut vérifier les identifiants dans l’environnement isolé.
+
+### Espaces de travail et changements de mode
+
 Chaque tâche locale utilise une branche `dark-factory/<namespace>/<clé-unique>` et un worktree sous `<data-dir>/worktrees/<identité-dépôt>/<clé-unique>`. Les fichiers sont séparés, l’historique Git est partagé. Les reprises et corrections gardent leur worktree, leur branche et leur baseline. À la clôture du ticket, le worktree est retiré après actualisation des exports ; branche et exports restent disponibles. La validation locale seule ne déclenche pas ce nettoyage.
 
 Chaque exécution conserve son `execution_mode`. Les anciennes exécutions réelles sans ce champ appartiennent à Podman ; elles ne sont pas converties en worktrees. Après changement de mode, utiliser « Nouveau lancement dans le mode actuel » : les résultats historiques restent accessibles. Les accords en file devenus incompatibles sont invalidés avant lancement.

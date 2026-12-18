@@ -82,6 +82,10 @@ def test_frozen_backend_agent_and_artifact(tmp_path):
                     break
                 time.sleep(0.2)
             assert tickets
+            authentication = client.get("/api/v1/sources/demo/authentication")
+            assert authentication.status_code == 200
+            assert authentication.json()["status"] == "unknown"
+            assert authentication.json()["login_command"] is None
             result = client.post(f"/api/v1/issues/{tickets[0]['id']}/decision", json={"action": "approve"})
             assert result.status_code == 200, result.text
             run_id = result.json()["id"]
