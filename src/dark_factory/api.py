@@ -74,6 +74,15 @@ class SecretInput(BaseModel):
     value: str = Field(min_length=1, max_length=16000)
 
 
+class LayoutUpdate(BaseModel, extra="forbid"):
+    """Widths are the list's percentage of the available split view."""
+
+    sidebar_closed: bool | None = None
+    tickets: int | None = Field(default=None, ge=25, le=70)
+    plans: int | None = Field(default=None, ge=25, le=70)
+    executions: int | None = Field(default=None, ge=25, le=70)
+
+
 def create_app(directory: Path, *, demo=False, token=None, factory=None, start_loop=True):
     access_token = token or secrets.token_urlsafe(32)
     store = Store(directory)
@@ -179,7 +188,11 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
 
     @app.get("/api/v1/state")
     async def state():
-        return app.state.orchestrator.state()
+        return {**app.state.orchestrator.state(), "layout": store.layout()}
+
+    @app.patch("/api/v1/layout")
+    async def update_layout(value: LayoutUpdate):
+        return store.update_layout(value.model_dump(exclude_none=True))
 
     @app.get("/api/v1/issues")
     async def issues():

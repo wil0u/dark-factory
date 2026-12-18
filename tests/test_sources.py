@@ -108,6 +108,7 @@ def test_create_writes_workflow_saves_token_and_adds_claude_profile(client, repo
     assert workflow.config.agent.handoff == "local_review"
 
     state = client.get("/api/v1/state").json()["sources"]
+    assert state[0]["repository"] == str(repo.resolve())
     assert [(x["id"], x["kind"], x["remote"], x["secret"]) for x in state] == [
         ("app", "github", "octo/app", "keyring:github-personal")
     ]
@@ -118,6 +119,15 @@ def test_create_writes_workflow_saves_token_and_adds_claude_profile(client, repo
 
     again = client.post("/api/v1/sources", json=draft(repo))
     assert again.status_code == 400 and again.json()["error"]["code"] == "source_exists"
+
+
+def test_state_keeps_local_repository_when_workflow_cannot_load(client, repo):
+    settings = client.post("/api/v1/sources", json=draft(repo)).json()
+    settings["sources"][0]["workflow"] = str(repo / "missing.md")
+    assert client.put("/api/v1/settings", json=settings).status_code == 200
+    source = client.get("/api/v1/state").json()["sources"][0]
+    assert source["error"] and source["kind"] is None
+    assert source["repository"] == str(repo.resolve())
 
 
 def test_create_adds_antigravity_profile_when_selected(client, repo):

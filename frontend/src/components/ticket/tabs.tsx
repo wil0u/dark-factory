@@ -1,19 +1,26 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import type { ActivityEntry, AgentPlanStep, Run, Ticket } from '../../types/factory';
 import { activityEntries, agentPlan, formatTime, modeLabel, parseUnifiedDiff } from '../../utils/formatters';
 import { Markdown } from '../../utils/markdown';
 import { ExportLinks } from './links';
 
+const AzureDescription = lazy(() => import('./AzureDescription'));
+
 const panelClass = 'py-gutter-lg flex flex-col';
 
-export function TicketTab({ ticket }: { ticket: Ticket }) {
+export function TicketTab({ ticket, kind }: { ticket: Ticket; kind?: string | null }) {
+  const description = ticket.issue.description;
   return (
     <div role="tabpanel" id="panel-ticket" aria-labelledby="tab-ticket" tabIndex={0} className={`${panelClass} gap-gutter-lg`}>
       <div className="flex flex-col gap-gutter-sm">
         <h3 className="font-title text-title-sm text-light-on-surface">Description</h3>
-        <p className="font-body text-body-md text-light-on-surface-variant max-w-prose whitespace-pre-line text-pretty break-words">
-          {ticket.issue.description || 'Aucune description.'}
-        </p>
+        <div className="font-body text-body-md text-light-on-surface-variant max-w-prose whitespace-pre-line break-words">
+          {!description?.trim() ? 'Aucune description.' : kind === 'azure_devops' ? (
+            <Suspense fallback="Chargement de la description…">
+              <AzureDescription text={description} />
+            </Suspense>
+          ) : description}
+        </div>
       </div>
       {ticket.issue.labels.length > 0 && (
         <div className="flex flex-col gap-gutter-sm">

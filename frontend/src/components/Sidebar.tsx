@@ -1,5 +1,6 @@
 import type { AppRoute } from '../types/factory';
 import { Icon, type IconName } from './Icon';
+import { useLayout } from './Layout';
 
 interface NavigationProps {
   activeRoute: AppRoute;
@@ -44,8 +45,9 @@ function Count({ route, ticketCount, planCount, runningCount }: Pick<NavigationP
 
 /** Side bar on large screens. */
 export function Sidebar({ activeRoute, onNavigate, ticketCount, planCount, runningCount, demo }: NavigationProps) {
+  const { layout } = useLayout();
   return (
-    <aside className="hidden md:flex w-60 shrink-0 min-h-screen bg-light-surface-container-low border-r border-light-outline-variant flex-col justify-between p-gutter-lg">
+    <aside id="navigation" className={`hidden ${layout.sidebar_closed ? '' : 'md:flex'} w-60 shrink-0 min-h-screen bg-light-surface-container-low border-r border-light-outline-variant flex-col justify-between p-gutter-lg`}>
       <div className="flex flex-col gap-gutter-xl">
         <div className="flex items-center gap-gutter-md px-gutter-xs">
           <div className="w-8 h-8 rounded bg-light-primary text-light-on-primary flex items-center justify-center font-mono text-mono-sm font-medium shrink-0">

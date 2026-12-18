@@ -77,6 +77,24 @@ def test_local_auth_origin_and_script_urls(tmp_path):
         assert client.put("/api/v1/refresh").status_code == 405
 
 
+def test_layout_is_local_and_survives_restart(tmp_path):
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    with TestClient(create_app(tmp_path, token=TOKEN), headers=headers) as client:
+        route = "/api/v1/layout"
+        assert client.get("/api/v1/state").json()["layout"] == {}
+        assert client.patch(route, json={"tickets": 55}, headers={"Authorization": ""}).status_code == 401
+        assert client.patch(route, json={"tickets": 55, "sidebar_closed": True}).status_code == 200
+        assert client.patch(route, json={"plans": 30}).status_code == 200
+        for invalid in ({"plans": 1}, {"executions": 71}, {"sources": []}):
+            assert client.patch(route, json=invalid).status_code == 422
+    with TestClient(create_app(tmp_path, token=TOKEN), headers=headers) as client:
+        assert client.get("/api/v1/state").json()["layout"] == {
+            "tickets": 55,
+            "plans": 30,
+            "sidebar_closed": True,
+        }
+
+
 def test_settings_unknown_profile_is_visible_configuration_error(tmp_path):
     with TestClient(create_app(tmp_path, token=TOKEN)) as client:
         assert client.get("/health").json() == {"ok": True}

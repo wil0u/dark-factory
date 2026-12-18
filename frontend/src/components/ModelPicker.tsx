@@ -59,7 +59,7 @@ export function ModelPicker({
   // An agent that cannot change models, or offers none we know of, gets no selector.
   if (!models || models.selection === 'none' || !models.models.length) return null;
   return (
-    <div className="flex items-center gap-gutter-xs">
+    <div className="flex max-w-full min-w-0 items-center gap-gutter-xs">
       <label htmlFor={id} className="font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
         {label}
       </label>

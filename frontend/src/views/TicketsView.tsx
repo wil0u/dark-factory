@@ -1,15 +1,18 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../components/Icon';
+import { useOpenItem } from '../components/Layout';
 import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../components/common';
 import { StatusBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
 import { TicketDetailPanel, type Decision } from '../components/TicketDetailPanel';
-import type { DetailTab, Plan, Run, Ticket } from '../types/factory';
+import type { DetailTab, FactoryState, Plan, Run, Ticket } from '../types/factory';
 import type { PlanHandlers } from '../components/plan/PlanDetailPanel';
 import { ACTIVE_STATUSES, TO_EXAMINE_STATUSES } from '../utils/formatters';
+import { ticketSources } from '../utils/ticketSources';
 
 interface TicketsViewProps {
   tickets: Ticket[];
+  sources?: FactoryState['sources'];
   runs: Record<string, Run>;
   runTicks: Record<string, number>;
   /** The ticket opened by the route, if any. */
@@ -30,8 +33,18 @@ interface TicketsViewProps {
 
 type TicketFilter = 'all' | 'examiner' | 'revoir';
 
+function matchesStatus(ticket: Ticket, filter: TicketFilter) {
+  if (filter === 'examiner') return TO_EXAMINE_STATUSES.includes(ticket.status);
+  if (filter === 'revoir') return ticket.status === 'awaiting_review';
+  return true;
+}
+
+const initialFilters = { board: '', repository: '', status: 'all' as TicketFilter };
+const selectClass = 'min-w-0 flex-1 w-full px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest font-body text-body-md';
+
 export function TicketsView({
   tickets,
+  sources,
   runs,
   runTicks,
   selectedTicketId,
@@ -47,39 +60,51 @@ export function TicketsView({
   planHandlers,
   onNewTicket,
 }: TicketsViewProps) {
-  const [filter, setFilter] = useState<TicketFilter>('all');
+  const [filters, setFilters] = useState(initialFilters);
+  const openItem = useOpenItem(onSelectTicket);
+  const { board, repository, status: filter } = filters;
   const [activeTab, setActiveTab] = useState<DetailTab>('ticket');
+  const catalog = useMemo(() => ticketSources(tickets, sources), [tickets, sources]);
+  const scoped = useMemo(() => tickets.filter((t) => catalog.matches(t, board, repository)), [tickets, catalog, board, repository]);
 
   const counts = useMemo(
     () => ({
-      total: tickets.length,
-      examiner: tickets.filter((t) => TO_EXAMINE_STATUSES.includes(t.status)).length,
-      running: tickets.filter((t) => ACTIVE_STATUSES.includes(t.status)).length,
-      revoir: tickets.filter((t) => t.status === 'awaiting_review').length,
+      total: scoped.length,
+      examiner: scoped.filter((t) => matchesStatus(t, 'examiner')).length,
+      running: scoped.filter((t) => ACTIVE_STATUSES.includes(t.status)).length,
+      revoir: scoped.filter((t) => matchesStatus(t, 'revoir')).length,
     }),
-    [tickets]
+    [scoped]
   );
 
-  const filteredTickets = useMemo(() => {
-    if (filter === 'examiner') return tickets.filter((t) => TO_EXAMINE_STATUSES.includes(t.status));
-    if (filter === 'revoir') return tickets.filter((t) => t.status === 'awaiting_review');
-    return tickets;
-  }, [tickets, filter]);
+  const filteredTickets = scoped.filter((t) => matchesStatus(t, filter));
+  function changeFilters(change: Partial<typeof filters>) {
+    const next = { ...filters, ...change };
+    const current = tickets.find((t) => t.id === selectedTicketId);
+    if (current && (!catalog.matches(current, next.board, next.repository) || !matchesStatus(current, next.status))) {
+      onSelectTicket(null);
+    }
+    setFilters(next);
+  }
 
   const selectedTicket =
-    tickets.find((t) => t.id === selectedTicketId) ??
+    filteredTickets.find((t) => t.id === selectedTicketId) ??
     filteredTickets.find((t) => t.id === fallbackTicketId) ??
     filteredTickets[0] ??
     null;
   const opened = Boolean(selectedTicketId && selectedTicket?.id === selectedTicketId);
+  // A new route (e.g. after creating a ticket) may point outside the current filters.
+  const previousId = useRef(selectedTicketId);
+  useEffect(() => {
+    if (previousId.current !== selectedTicketId && selectedTicketId && !opened) setFilters(initialFilters);
+    previousId.current = selectedTicketId;
+  }, [selectedTicketId, opened]);
 
   return (
     <main className="flex-1 px-page-margin py-gutter-xl flex flex-col gap-gutter-lg">
-      <div className={opened ? 'hidden lg:contents' : 'contents'}>
+      <div className={opened ? 'hidden md:contents' : 'contents'}>
         <PageHeader
-          eyebrow="DU TICKET AU CHANGEMENT REVU"
-          title="Le prochain changement commence ici."
-          subtitle="Examinez vos tickets. Lancez ceux qui sont prêts. Gardez la main sur le résultat."
+          title="Mes tickets"
           onRefresh={onRefresh}
           isRefreshing={isRefreshing}
           actions={
@@ -112,17 +137,32 @@ export function TicketsView({
         backLabel="Tous les tickets"
         list={
           <div className={listCardClass}>
-            <div className="px-gutter-lg py-gutter-md border-b border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-gutter-sm">
+            <div className="px-gutter-lg py-gutter-md border-b border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-sm">
+              <div className="flex items-center gap-gutter-sm">
+                <select aria-label="Source" className={selectClass} value={board} onChange={(event) => changeFilters({ board: event.target.value })}>
+                  <option value="">Toutes les sources</option>
+                  {catalog.boards.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                </select>
+                <select aria-label="Dépôt" className={selectClass} value={repository} onChange={(event) => changeFilters({ repository: event.target.value })}>
+                  <option value="">Tous les dépôts</option>
+                  {catalog.repositories.map(({ path, label }) => <option key={path} value={path}>{label}</option>)}
+                </select>
+              </div>
               <div role="group" aria-label="Filtrer les tickets" className="flex flex-wrap items-center gap-gutter-xs">
-                <FilterButton selected={filter === 'all'} onClick={() => setFilter('all')}>
+                <FilterButton selected={filter === 'all'} onClick={() => changeFilters({ status: 'all' })}>
                   Tous ({counts.total})
                 </FilterButton>
-                <FilterButton selected={filter === 'examiner'} onClick={() => setFilter('examiner')}>
+                <FilterButton selected={filter === 'examiner'} onClick={() => changeFilters({ status: 'examiner' })}>
                   À examiner ({counts.examiner})
                 </FilterButton>
-                <FilterButton selected={filter === 'revoir'} onClick={() => setFilter('revoir')}>
+                <FilterButton selected={filter === 'revoir'} onClick={() => changeFilters({ status: 'revoir' })}>
                   À revoir ({counts.revoir})
                 </FilterButton>
+                {(board || repository || filter !== 'all') && (
+                  <button type="button" className="ml-auto font-label text-label-md text-light-primary hover:underline" onClick={() => changeFilters(initialFilters)}>
+                    Réinitialiser
+                  </button>
+                )}
               </div>
             </div>
 
@@ -154,7 +194,7 @@ export function TicketsView({
                     <button
                       key={ticket.id}
                       type="button"
-                      onClick={() => onSelectTicket(ticket.id)}
+                      onClick={() => openItem(ticket.id)}
                       aria-current={isSelected ? 'true' : undefined}
                       className={`w-full text-left px-gutter-lg py-gutter-md flex flex-col gap-gutter-xs transition-colors duration-100 ${
                         isSelected && opened
@@ -169,10 +209,8 @@ export function TicketsView({
                         <StatusBadge status={ticket.status} />
                       </div>
                       <p className="font-title text-title-sm text-light-on-surface break-words">{ticket.issue.title}</p>
-                      <div className="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
-                        <span className="font-mono text-mono-xs">{ticket.source_id}</span>
-                        <span>·</span>
-                        <span>{ticket.issue.state}</span>
+                      <div className="font-body text-body-sm text-light-on-surface-variant [overflow-wrap:anywhere]">
+                        {catalog.describe(ticket)} · {ticket.issue.state}
                       </div>
                     </button>
                   );
@@ -184,6 +222,8 @@ export function TicketsView({
         detail={
           <TicketDetailPanel
             ticket={selectedTicket}
+            sourceKind={sources?.find((source) => source.id === selectedTicket?.source_id)?.kind}
+            sourceLabel={selectedTicket ? catalog.describe(selectedTicket) : undefined}
             runSummary={selectedTicket?.run_id ? runs[selectedTicket.run_id] : undefined}
             runTick={selectedTicket?.run_id ? runTicks[selectedTicket.run_id] : 0}
             activeTab={activeTab}

@@ -23,7 +23,7 @@ export function ExportLinks({ run, compact = false }: { run: Run; compact?: bool
   const size = compact ? 'py-gutter-xs text-label-md' : 'py-gutter-sm text-label-md';
   const className = `inline-flex items-center justify-center px-gutter-md ${size} rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100`;
   return (
-    <div className="flex items-center gap-gutter-sm">
+    <div className="flex flex-wrap items-center gap-gutter-sm">
       <a
         className={className}
         href={`/api/v1/runs/${run.id}/artifacts/changes.patch`}

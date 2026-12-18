@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as apiModule from './api';
 import { safeUrl } from './api';
 import { TicketDetailPanel } from './components/TicketDetailPanel';
+import { LayoutProvider } from './components/Layout';
 import type { DetailTab, Run, Ticket } from './types/factory';
 import { activityEntries, agentPlan, parseUnifiedDiff } from './utils/formatters';
 import { githubRepository, sourceId } from './components/AddSourceForm';
@@ -98,6 +99,34 @@ describe('human decision surface', () => {
     renderPanel({ ticket: { ...ticket, eligible: false } });
     expect((screen.getByRole('button', { name: /Accepter et lancer/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/ne remplit pas les conditions/)).toBeTruthy();
+  });
+
+  it('renders structured Azure descriptions and keeps links to HTTP(S) only', async () => {
+    const description = '<div><h4>Objectif</h4><p>Un <strong>exemple</strong> &amp; du code<br></p>' +
+      '<ul><li>Fichier<ol><li><code>tests.py</code></li></ol></li></ul>' +
+      '<table><tr><th>État</th><td>OK</td></tr></table><pre>x &lt; 2</pre>' +
+      '<a href="https://example.com/doc">Documentation</a></div>';
+    renderPanel({ sourceKind: 'azure_devops', ticket: { ...ticket, issue: { ...ticket.issue, description } } });
+    expect(await screen.findByRole('heading', { name: 'Objectif' })).toBeTruthy();
+    expect(screen.getByText('exemple').tagName).toBe('STRONG');
+    expect(screen.getByText('tests.py').closest('ul li ol li code')).toBeTruthy();
+    expect(screen.getByRole('cell', { name: 'OK' })).toBeTruthy();
+    expect(screen.getByText('x < 2').tagName).toBe('PRE');
+    expect(screen.getByRole('link', { name: 'Documentation' }).getAttribute('rel')).toContain('noopener');
+  });
+
+  it('never mounts untrusted Azure markup, handlers, styles or embedded resources', async () => {
+    const description = '<script>alert(1)</script><style>body{display:none}</style><img src="/leak">' +
+      '<iframe src="/leak"></iframe><svg onload="bad()"><script>bad()</script></svg>' +
+      '<p id="bad" style="color:red" onclick="bad()">Texte</p>' +
+      '<a href="jav&#x61;script:bad()">danger</a><a href="data:text/html,test">données</a>';
+    renderPanel({ sourceKind: 'azure_devops', ticket: { ...ticket, issue: { ...ticket.issue, description } } });
+    await screen.findByText('Texte');
+    const panel = screen.getByRole('tabpanel', { name: 'Ticket' });
+    expect(panel.querySelector('a,script,style,svg,img,iframe,[onclick],[style],#bad')).toBeNull();
+    expect(panel.textContent).toContain('Texte');
+    expect(panel.textContent).toContain('danger');
+    expect(panel.textContent).not.toContain('bad()');
   });
 
   it('requires a correction message and provides a separate review action', async () => {
@@ -695,6 +724,102 @@ describe('ticket list and detail', () => {
     expect(screen.getByRole('heading', { name: 'Une autre demande' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: /Tous les tickets/ }));
     expect(onSelect).toHaveBeenLastCalledWith(null);
+  });
+
+  it('combines source, repository and status without matching different routes of the same ticket', async () => {
+    const sources = [
+      { id: 'demo', kind: 'github', repository: '/one/app', user: null, error: null },
+      { id: 'team', kind: 'azure_devops', repository: 'C:\\two\\app', user: null, error: null },
+      { id: 'ops', kind: 'gitlab', repository: '/one/app', user: null, error: null },
+    ];
+    const shared = { ...second, source_ids: ['demo', 'team'], status: 'awaiting_review', routing_conflict: true, eligible: false };
+    const other = { ...ticket, id: '3', source_id: 'ops', status: 'running' };
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(<TicketsView {...props} tickets={[ticket, shared, other]} sources={sources} selectedTicketId={ticket.id} onSelectTicket={onSelect} />);
+    const board = screen.getByRole('combobox', { name: 'Source' });
+    const repo = screen.getByRole('combobox', { name: 'Dépôt' });
+    expect(within(repo).getAllByRole('option')).toHaveLength(3);
+    expect(within(repo).getByRole('option', { name: '/one/app' })).toBeTruthy();
+    expect(within(repo).getByRole('option', { name: 'C:\\two\\app' })).toBeTruthy();
+    await user.selectOptions(board, 'team');
+    expect(onSelect).toHaveBeenCalledWith(null);
+    expect(screen.getByRole('button', { name: /DEMO-2.*Azure DevOps · team/ })).toBeTruthy();
+    expect(screen.getByText('Tous (1)')).toBeTruthy();
+    expect(screen.getByText('À examiner (0)')).toBeTruthy();
+    expect(screen.getByText('0 en cours')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'À revoir (1)' }));
+    await user.selectOptions(repo, '/one/app');
+    expect(screen.getByText('Aucun ticket dans ce filtre')).toBeTruthy();
+    expect(screen.getByText('Aucun élément sélectionné')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Réinitialiser' }));
+    expect(screen.getByText('Tous (3)')).toBeTruthy();
+    expect(screen.getByText('1 en cours')).toBeTruthy();
+  });
+
+  it('displays missing and new trackers even without a repository', async () => {
+    const sources = [{ id: 'demo', kind: 'future', user: null, error: null }];
+    const options = { ...props, tickets: [ticket, { ...second, source_id: 'old' }], sources, onSelectTicket: vi.fn() };
+    const { rerender } = render(<TicketsView {...options} />);
+    expect(screen.getByRole('button', { name: /DEMO-1.*future · demo/ })).toBeTruthy();
+    await userEvent.selectOptions(screen.getByLabelText('Source'), 'old');
+    expect(screen.getByRole('button', { name: /DEMO-2.*Source inconnue · old/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /DEMO-1/ })).toBeNull();
+    rerender(<TicketsView {...options} selectedTicketId={ticket.id} />);
+    expect(screen.getByRole('heading', { name: 'Une demande' })).toBeTruthy();
+  });
+
+  it('restores the list width after maximizing either panel and keeps the selected item reachable', async () => {
+    const api = vi.spyOn(apiModule, 'api').mockResolvedValue({});
+    const user = userEvent.setup();
+    const select = vi.fn();
+    render(
+      <LayoutProvider view="tickets" saved={{ tickets: 38, plans: 60, sidebar_closed: true }} onError={vi.fn()}>
+        <TicketsView {...props} onSelectTicket={select} />
+      </LayoutProvider>
+    );
+    const separator = () => screen.getByRole('separator');
+    const button = (name: string) => screen.getByRole('button', { name });
+    expect(separator().getAttribute('aria-valuenow')).toBe('38');
+    await user.click(button('Afficher le menu'));
+    expect(button('Masquer le menu').getAttribute('aria-expanded')).toBe('true');
+    expect(api).toHaveBeenCalledWith('/layout', 'PATCH', { sidebar_closed: false });
+    separator().focus();
+    await user.keyboard('{ArrowRight}{Enter}');
+    expect(button('Détail seul').getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(button('Vue partagée'));
+    await user.keyboard('{Enter}');
+    expect(separator().getAttribute('aria-valuenow')).toBe('40');
+    expect(api).toHaveBeenCalledWith('/layout', 'PATCH', { tickets: 40 });
+    await user.click(button('Liste seule'));
+    expect(screen.queryByRole('separator')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /DEMO-2/ }));
+    expect(select).toHaveBeenCalledWith('demo:2');
+    expect(button('Détail seul').getAttribute('aria-pressed')).toBe('true');
+    await user.click(button('Vue partagée'));
+    expect(separator().getAttribute('aria-valuenow')).toBe('40');
+  });
+
+  it('limits pointer resizing and only saves the final position', async () => {
+    const api = vi.spyOn(apiModule, 'api').mockResolvedValue({});
+    render(
+      <LayoutProvider view="tickets" onError={vi.fn()}>
+        <TicketsView {...props} onSelectTicket={vi.fn()} />
+      </LayoutProvider>
+    );
+    const separator = screen.getByRole('separator');
+    const container = screen.getByRole('region', { name: 'Espace de revue des tickets' });
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 0, 1020, 500));
+    separator.setPointerCapture = vi.fn();
+    separator.hasPointerCapture = () => true;
+    fireEvent.pointerDown(separator, { pointerId: 1, isPrimary: true, button: 0 });
+    expect(separator.setPointerCapture).toHaveBeenCalledWith(1);
+    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 1200 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('70');
+    expect(api).not.toHaveBeenCalledWith('/layout', 'PATCH', expect.anything());
+    fireEvent.pointerUp(separator, { pointerId: 1, clientX: 610 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('50');
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/layout', 'PATCH', { tickets: 50 }));
   });
 });
 

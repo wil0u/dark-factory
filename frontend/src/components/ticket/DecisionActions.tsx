@@ -155,8 +155,8 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
 
       {/* Après validation, on ne relance pas de zéro (#12) : seule une correction repart du travail fait. */}
       {(ticket.status === 'awaiting_review' || (ticket.status === 'reviewed' && !freshRun)) && (
-        <div className="flex flex-col sm:flex-row sm:items-end gap-gutter-md">
-          <div className="flex-1 flex flex-col gap-gutter-xs">
+        <div className="flex flex-col @3xl:flex-row @3xl:items-end gap-gutter-md">
+          <div className="flex-1 @3xl:min-w-48 flex flex-col gap-gutter-xs">
             <label htmlFor="correction-input" className="font-label text-label-sm text-light-on-surface-variant">
               Correction souhaitée
             </label>
