@@ -86,6 +86,18 @@ function serveRun(value: Run, diff = '') {
 }
 
 describe('human decision surface', () => {
+  it('shows a plan handoff without misreporting its rejection as a failed tool', () => {
+    const failed = (toolCallId: string): SessionUpdate => ({
+      sessionUpdate: 'tool_call_update', toolCallId, status: 'failed',
+    });
+    const entries = activityEntries([
+      { at: '', event: 'plan_submitted', tool_call_id: 'exit' },
+      { at: '', event: 'agent_update', data: failed('exit') },
+      { at: '', event: 'agent_update', data: failed('another') },
+    ]);
+    expect(entries.map(entry => entry.text)).toEqual(['Plan reçu, en attente de validation', '✕ Action']);
+  });
+
   it('only launches after an explicit click and renders descriptions as text', async () => {
     const { onDecision } = renderPanel();
     expect(onDecision).not.toHaveBeenCalled();
