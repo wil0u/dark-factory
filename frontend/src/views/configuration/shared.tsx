@@ -8,7 +8,7 @@ export const message = (e: unknown) => (e instanceof Error ? e.message : String(
 
 export const DIRTY_HINT = "Enregistrez ou annulez d'abord les modifications en cours.";
 
-export const KIND_LABELS: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab', azure_devops: 'Azure DevOps', demo: 'Démo' };
+export { KIND_LABELS } from '../../utils/ticketSources';
 
 export function FeedbackLine({ feedback }: { feedback: Feedback }) {
   if (!feedback) return null;

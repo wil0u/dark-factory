@@ -724,6 +724,49 @@ describe('ticket list and detail', () => {
     await user.click(screen.getByRole('button', { name: /Tous les tickets/ }));
     expect(onSelect).toHaveBeenLastCalledWith(null);
   });
+
+  it('combines source, repository and status without matching different routes of the same ticket', async () => {
+    const sources = [
+      { id: 'demo', kind: 'github', repository: '/one/app', user: null, error: null },
+      { id: 'team', kind: 'azure_devops', repository: 'C:\\two\\app', user: null, error: null },
+      { id: 'ops', kind: 'gitlab', repository: '/one/app', user: null, error: null },
+    ];
+    const shared = { ...second, source_ids: ['demo', 'team'], status: 'awaiting_review', routing_conflict: true, eligible: false };
+    const other = { ...ticket, id: '3', source_id: 'ops', status: 'running' };
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(<TicketsView {...props} tickets={[ticket, shared, other]} sources={sources} selectedTicketId={ticket.id} onSelectTicket={onSelect} />);
+    const board = screen.getByRole('combobox', { name: 'Source' });
+    const repo = screen.getByRole('combobox', { name: 'Dépôt' });
+    expect(within(repo).getAllByRole('option')).toHaveLength(3);
+    expect(within(repo).getByRole('option', { name: '/one/app' })).toBeTruthy();
+    expect(within(repo).getByRole('option', { name: 'C:\\two\\app' })).toBeTruthy();
+    await user.selectOptions(board, 'team');
+    expect(onSelect).toHaveBeenCalledWith(null);
+    expect(screen.getByRole('button', { name: /DEMO-2.*Azure DevOps · team/ })).toBeTruthy();
+    expect(screen.getByText('Tous (1)')).toBeTruthy();
+    expect(screen.getByText('À examiner (0)')).toBeTruthy();
+    expect(screen.getByText('0 en cours')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'À revoir (1)' }));
+    await user.selectOptions(repo, '/one/app');
+    expect(screen.getByText('Aucun ticket dans ce filtre')).toBeTruthy();
+    expect(screen.getByText('Aucun élément sélectionné')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Réinitialiser' }));
+    expect(screen.getByText('Tous (3)')).toBeTruthy();
+    expect(screen.getByText('1 en cours')).toBeTruthy();
+  });
+
+  it('displays missing and new trackers even without a repository', async () => {
+    const sources = [{ id: 'demo', kind: 'future', user: null, error: null }];
+    const view = <TicketsView {...props} tickets={[ticket, { ...second, source_id: 'old' }]} sources={sources} onSelectTicket={vi.fn()} />;
+    const { rerender } = render(view);
+    expect(screen.getByRole('button', { name: /DEMO-1.*future · demo/ })).toBeTruthy();
+    await userEvent.selectOptions(screen.getByLabelText('Source'), 'old');
+    expect(screen.getByRole('button', { name: /DEMO-2.*Source inconnue · old/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /DEMO-1/ })).toBeNull();
+    rerender(<TicketsView {...view.props} selectedTicketId={ticket.id} />);
+    expect(screen.getByRole('heading', { name: 'Une demande' })).toBeTruthy();
+  });
 });
 
 describe('unsaved configuration', () => {

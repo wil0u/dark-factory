@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import type { CreatedTicket, FactoryState } from '../types/factory';
+import { KIND_LABELS } from '../utils/ticketSources';
 import { Icon } from './Icon';
 
 type SourceState = FactoryState['sources'][number];
-
-const KIND_LABELS: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab', azure_devops: 'Azure DevOps', demo: 'Démo' };
 
 const inputClass =
   'w-full rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface focus:border-light-primary focus:outline-none';

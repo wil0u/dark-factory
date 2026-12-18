@@ -37,6 +37,7 @@ export interface AgentAuthentication {
 export interface Ticket {
   id: string;
   source_id: string;
+  source_ids?: string[];
   status: TicketStatus | string;
   run_id: string | null;
   eligible: boolean;
@@ -165,6 +166,8 @@ export interface FactoryState {
     error: PublicError | null;
     kind?: string | null;
     remote?: string | null;
+    /** Local checkout, independent of the remote board or project. */
+    repository?: string | null;
     secret?: string | null;
     /** The tracker accepts tickets created from the interface. */
     can_create?: boolean;

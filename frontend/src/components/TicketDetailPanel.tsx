@@ -14,6 +14,7 @@ export type { Decision };
 interface TicketDetailPanelProps {
   ticket: Ticket | null;
   sourceKind?: string | null;
+  sourceLabel?: string;
   /** The ticket's run as listed by /runs; the panel loads its details and events itself. */
   runSummary?: Run;
   /** Bumped when the backend reports activity for this run. */
@@ -40,6 +41,7 @@ const TABS: { id: DetailTab; label: string }[] = [
 export function TicketDetailPanel({
   ticket,
   sourceKind,
+  sourceLabel,
   runSummary,
   runTick = 0,
   activeTab,
@@ -81,7 +83,7 @@ export function TicketDetailPanel({
   const metaLine =
     variant === 'executions' && run
       ? `${ticket.source_id} · ${ticket.issue.state}${priority} · Mode ${modeLabel(effectiveMode)}${run.model ? ` · Modèle ${run.model}` : ''} · ${duration}`
-      : `${ticket.source_id} · ${ticket.issue.state}${priority}`;
+      : `${sourceLabel || ticket.source_id} · ${ticket.issue.state}${priority}`;
   const modeBannerText =
     effectiveMode === 'podman'
       ? "Mode Podman : l'agent s'exécute dans un conteneur isolé sur le worktree dédié."
@@ -99,7 +101,7 @@ export function TicketDetailPanel({
               <StatusBadge status={ticket.status} />
             </div>
             <h2 className="font-headline text-headline-md text-light-on-surface break-words">{ticket.issue.title}</h2>
-            <p className="font-body text-body-sm text-light-on-surface-variant tabular-nums">{metaLine}</p>
+            <p className="font-body text-body-sm text-light-on-surface-variant tabular-nums break-all">{metaLine}</p>
           </div>
           <div className="flex flex-wrap items-center gap-gutter-sm">
             <ExternalLink url={ticket.issue.url}>Ouvrir le ticket</ExternalLink>

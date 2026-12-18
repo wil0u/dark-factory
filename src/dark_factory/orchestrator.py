@@ -1007,6 +1007,7 @@ class Orchestrator:
 
     def state(self):
         retrying = self.store.find("runs", "status", ["retrying"])
+        repositories = {source.id: source.repository or None for source in self.settings.sources}
         return {
             "generated_at": now(),
             "demo": self.demo,
@@ -1024,6 +1025,7 @@ class Orchestrator:
             "sources": [
                 {
                     "id": key,
+                    "repository": repositories.get(key),
                     "user": entry["user"],
                     "error": entry["error"] or entry["workflow"].error,
                     "can_create": bool(getattr(entry["adapter"], "can_create", False)),
@@ -1032,7 +1034,15 @@ class Orchestrator:
                 for key, entry in self.sources.items()
             ]
             + [
-                {"id": key, "user": None, "error": error, "kind": None, "remote": None, "secret": None}
+                {
+                    "id": key,
+                    "repository": repositories.get(key),
+                    "user": None,
+                    "error": error,
+                    "kind": None,
+                    "remote": None,
+                    "secret": None,
+                }
                 for key, error in self.source_errors.items()
             ],
         }

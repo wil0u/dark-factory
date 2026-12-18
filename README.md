@@ -84,6 +84,12 @@ Pour aller plus loin (hooks, commandes de validation, prompt), modifier le `WORK
 
 **7. Traiter un premier ticket.** Assigner-vous un ticket dans une colonne active du board (pour GitHub : une issue ouverte du dépôt, portant un des labels lançables), attendre le rafraîchissement (30 s par défaut) ou cliquer sur **Actualiser**, l’examiner puis l’accepter. À la fin, relire le diff, puis demander une correction, valider localement ou, pour GitHub, **Créer la PR** (voir [Publier une pull request](#publier-une-pull-request)). L’agent ne publie jamais rien lui-même et ne modifie aucun ticket.
 
+### Retrouver un ticket
+
+Dans **Mes tickets**, combinez le statut avec **Source** (le board configuré) et **Dépôt** (le dossier Git local).
+Les compteurs suivent la source et le dépôt choisis. Si deux dépôts ont le même nom, leur chemin permet de les distinguer.
+Un ticket suivi par plusieurs sources apparaît une seule fois. **Réinitialiser** rétablit toute la liste.
+
 ### Choisir les tickets confiés à l’agent
 
 Sans filtre, tout ticket actif qui vous est assigné devient lançable, y compris une décision d’architecture ou une tâche trop large. Trois garde-fous se cumulent :
