@@ -215,6 +215,7 @@ export default function App() {
   const globalExecutionMode = state?.execution_mode || 'local';
   const listProps = {
     tickets,
+    sources: state?.sources,
     runs,
     runTicks,
     globalExecutionMode,

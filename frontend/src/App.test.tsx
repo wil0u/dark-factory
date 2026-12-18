@@ -100,6 +100,34 @@ describe('human decision surface', () => {
     expect(screen.getByText(/ne remplit pas les conditions/)).toBeTruthy();
   });
 
+  it('renders structured Azure descriptions and keeps links to HTTP(S) only', async () => {
+    const description = '<div><h4>Objectif</h4><p>Un <strong>exemple</strong> &amp; du code<br></p>' +
+      '<ul><li>Fichier<ol><li><code>tests.py</code></li></ol></li></ul>' +
+      '<table><tr><th>État</th><td>OK</td></tr></table><pre>x &lt; 2</pre>' +
+      '<a href="https://example.com/doc">Documentation</a></div>';
+    renderPanel({ sourceKind: 'azure_devops', ticket: { ...ticket, issue: { ...ticket.issue, description } } });
+    expect(await screen.findByRole('heading', { name: 'Objectif' })).toBeTruthy();
+    expect(screen.getByText('exemple').tagName).toBe('STRONG');
+    expect(screen.getByText('tests.py').closest('ul li ol li code')).toBeTruthy();
+    expect(screen.getByRole('cell', { name: 'OK' })).toBeTruthy();
+    expect(screen.getByText('x < 2').tagName).toBe('PRE');
+    expect(screen.getByRole('link', { name: 'Documentation' }).getAttribute('rel')).toContain('noopener');
+  });
+
+  it('never mounts untrusted Azure markup, handlers, styles or embedded resources', async () => {
+    const description = '<script>alert(1)</script><style>body{display:none}</style><img src="/leak">' +
+      '<iframe src="/leak"></iframe><svg onload="bad()"><script>bad()</script></svg>' +
+      '<p id="bad" style="color:red" onclick="bad()">Texte</p>' +
+      '<a href="jav&#x61;script:bad()">danger</a><a href="data:text/html,test">données</a>';
+    renderPanel({ sourceKind: 'azure_devops', ticket: { ...ticket, issue: { ...ticket.issue, description } } });
+    await screen.findByText('Texte');
+    const panel = screen.getByRole('tabpanel', { name: 'Ticket' });
+    expect(panel.querySelector('a,script,style,svg,img,iframe,[onclick],[style],#bad')).toBeNull();
+    expect(panel.textContent).toContain('Texte');
+    expect(panel.textContent).toContain('danger');
+    expect(panel.textContent).not.toContain('bad()');
+  });
+
   it('requires a correction message and provides a separate review action', async () => {
     serveRun(run);
     const reviewing = { ...ticket, status: 'awaiting_review', run_id: 'run1' };

@@ -3,11 +3,12 @@ import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../co
 import { StatusBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
 import { TicketDetailPanel, type Decision } from '../components/TicketDetailPanel';
-import type { DetailTab, Run, Ticket } from '../types/factory';
+import type { DetailTab, FactoryState, Run, Ticket } from '../types/factory';
 import { ACTIVE_STATUSES, formatDuration, modeLabel, runDurationSec } from '../utils/formatters';
 
 interface ExecutionsViewProps {
   tickets: Ticket[];
+  sources?: FactoryState['sources'];
   runs: Record<string, Run>;
   runTicks: Record<string, number>;
   /** The ticket opened by the route, if any. */
@@ -26,6 +27,7 @@ type RunFilter = 'all' | 'running' | 'revoir';
 
 export function ExecutionsView({
   tickets,
+  sources,
   runs,
   runTicks,
   selectedTicketId,
@@ -165,6 +167,7 @@ export function ExecutionsView({
         detail={
           <TicketDetailPanel
             ticket={selectedRun}
+            sourceKind={sources?.find((source) => source.id === selectedRun?.source_id)?.kind}
             runSummary={selectedRun?.run_id ? runs[selectedRun.run_id] : undefined}
             runTick={selectedRun?.run_id ? runTicks[selectedRun.run_id] : 0}
             activeTab={activeTab}

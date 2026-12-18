@@ -157,6 +157,20 @@
   --ease-surface-exit: cubic-bezier(0.3, 0, 1, 1);
 }
 
+.azure-description {
+  overflow-wrap: anywhere;
+  & :is(p, ul, ol, blockquote, pre, table) { margin-block: 0.5em; }
+  & :is(h1, h2, h3, h4, h5, h6) { margin-top: 0.75em; font-weight: 600; color: var(--color-light-on-surface); }
+  & ul { list-style: disc; padding-inline-start: 1.5em; }
+  & ol { list-style: decimal; padding-inline-start: 1.5em; }
+  & a { color: var(--color-light-primary); text-decoration: underline; }
+  & blockquote { border-inline-start: 3px solid var(--color-light-outline-variant); padding-inline-start: 1em; }
+  & :is(code, pre) { font-family: var(--font-mono); background: var(--color-light-surface-container); }
+  & pre { white-space: pre-wrap; padding: 0.5em; }
+  & table { display: block; overflow-x: auto; }
+  & :is(td, th) { padding: 0.3em 0.6em; border: 1px solid var(--color-light-outline-variant); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-pulse {
     animation: none !important;

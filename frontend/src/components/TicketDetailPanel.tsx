@@ -13,6 +13,7 @@ export type { Decision };
 
 interface TicketDetailPanelProps {
   ticket: Ticket | null;
+  sourceKind?: string | null;
   /** The ticket's run as listed by /runs; the panel loads its details and events itself. */
   runSummary?: Run;
   /** Bumped when the backend reports activity for this run. */
@@ -38,6 +39,7 @@ const TABS: { id: DetailTab; label: string }[] = [
 
 export function TicketDetailPanel({
   ticket,
+  sourceKind,
   runSummary,
   runTick = 0,
   activeTab,
@@ -150,7 +152,7 @@ export function TicketDetailPanel({
           </p>
         )}
 
-        {activeTab === 'ticket' && <TicketTab ticket={ticket} />}
+        {activeTab === 'ticket' && <TicketTab ticket={ticket} kind={sourceKind} />}
         {activeTab === 'resultat' && <ResultTab run={run} mode={effectiveMode} branch={branch} />}
         {activeTab === 'diff' && <DiffTab key={ticket.id} run={run} diff={diff} />}
         {activeTab === 'activite' && <ActivityTab run={run} detail={detail} duration={duration} />}

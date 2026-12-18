@@ -4,12 +4,13 @@ import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../co
 import { StatusBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
 import { TicketDetailPanel, type Decision } from '../components/TicketDetailPanel';
-import type { DetailTab, Plan, Run, Ticket } from '../types/factory';
+import type { DetailTab, FactoryState, Plan, Run, Ticket } from '../types/factory';
 import type { PlanHandlers } from '../components/plan/PlanDetailPanel';
 import { ACTIVE_STATUSES, TO_EXAMINE_STATUSES } from '../utils/formatters';
 
 interface TicketsViewProps {
   tickets: Ticket[];
+  sources?: FactoryState['sources'];
   runs: Record<string, Run>;
   runTicks: Record<string, number>;
   /** The ticket opened by the route, if any. */
@@ -32,6 +33,7 @@ type TicketFilter = 'all' | 'examiner' | 'revoir';
 
 export function TicketsView({
   tickets,
+  sources,
   runs,
   runTicks,
   selectedTicketId,
@@ -184,6 +186,7 @@ export function TicketsView({
         detail={
           <TicketDetailPanel
             ticket={selectedTicket}
+            sourceKind={sources?.find((source) => source.id === selectedTicket?.source_id)?.kind}
             runSummary={selectedTicket?.run_id ? runs[selectedTicket.run_id] : undefined}
             runTick={selectedTicket?.run_id ? runTicks[selectedTicket.run_id] : 0}
             activeTab={activeTab}
