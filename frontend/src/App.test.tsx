@@ -85,6 +85,39 @@ function serveRun(value: Run, diff = '') {
   );
 }
 
+describe('local worktree', () => {
+  const local: Run = {
+    ...run, workspace: { key: 'task', path: '/repository with spaces/task' },
+    worktree_targets: ['folder', 'vscode'],
+  };
+  const selected = { ...ticket, run_id: local.id, status: 'awaiting_review' as const };
+
+  it.each(['tickets', 'executions'] as const)('opens a detected target from %s with only the run ID and target', async variant => {
+    const user = userEvent.setup();
+    const request = serveRun(local);
+    renderPanel({ variant, ticket: selected });
+    await user.click(await screen.findByRole('button', { name: 'Ouvrir le worktree' }));
+    expect(request).toHaveBeenLastCalledWith('/runs/run1/open-worktree', 'POST', { target: 'folder' });
+    expect(screen.queryByRole('button', { name: /Zed/ })).toBeNull();
+    request.mockRejectedValueOnce(new Error('Worktree introuvable'));
+    await user.click(screen.getByRole('button', { name: /dans VS Code/ }));
+    expect(request).toHaveBeenLastCalledWith('/runs/run1/open-worktree', 'POST', { target: 'vscode' });
+    expect(await screen.findByText('Worktree introuvable')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Copier le chemin' }));
+    expect(await navigator.clipboard.readText()).toBe(local.workspace!.path);
+    expect(screen.getByText('Chemin copié')).toBeTruthy();
+  });
+
+  it.each([{ workspace_removed: true }, { workspace: null }, { execution_mode: 'podman' }, { execution_mode: 'demo' }])(
+    'hides local actions for %o', async override => {
+      serveRun({ ...local, ...override });
+      renderPanel({ ticket: selected, activeTab: 'resultat' });
+      expect(await screen.findByText('Prêt')).toBeTruthy();
+      expect(screen.queryByRole('group', { name: 'Worktree local' })).toBeNull();
+    },
+  );
+});
+
 describe('human decision surface', () => {
   it('shows a plan handoff without misreporting its rejection as a failed tool', () => {
     const failed = (toolCallId: string): SessionUpdate => ({
