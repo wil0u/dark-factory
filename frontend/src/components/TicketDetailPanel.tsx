@@ -13,6 +13,8 @@ export type { Decision };
 
 interface TicketDetailPanelProps {
   ticket: Ticket | null;
+  sourceKind?: string | null;
+  sourceLabel?: string;
   /** The ticket's run as listed by /runs; the panel loads its details and events itself. */
   runSummary?: Run;
   /** Bumped when the backend reports activity for this run. */
@@ -38,6 +40,8 @@ const TABS: { id: DetailTab; label: string }[] = [
 
 export function TicketDetailPanel({
   ticket,
+  sourceKind,
+  sourceLabel,
   runSummary,
   runTick = 0,
   activeTab,
@@ -79,7 +83,7 @@ export function TicketDetailPanel({
   const metaLine =
     variant === 'executions' && run
       ? `${ticket.source_id} · ${ticket.issue.state}${priority} · Mode ${modeLabel(effectiveMode)}${run.model ? ` · Modèle ${run.model}` : ''} · ${duration}`
-      : `${ticket.source_id} · ${ticket.issue.state}${priority}`;
+      : `${sourceLabel || ticket.source_id} · ${ticket.issue.state}${priority}`;
   const modeBannerText =
     effectiveMode === 'podman'
       ? "Mode Podman : l'agent s'exécute dans un conteneur isolé sur le worktree dédié."
@@ -91,13 +95,13 @@ export function TicketDetailPanel({
     <div className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant flex flex-col overflow-hidden">
       <div className="p-gutter-lg sm:p-gutter-xl border-b border-light-outline-variant flex flex-col gap-gutter-md">
         <div className="flex flex-wrap items-start justify-between gap-gutter-md">
-          <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
-            <div className="flex items-center gap-gutter-sm">
+          <div className="flex flex-col gap-gutter-xs min-w-0 grow basis-48">
+            <div className="flex flex-wrap items-center gap-gutter-sm [overflow-wrap:anywhere]">
               <span className="font-mono text-mono-md text-light-on-surface font-medium">{ticket.issue.identifier}</span>
               <StatusBadge status={ticket.status} />
             </div>
             <h2 className="font-headline text-headline-md text-light-on-surface break-words">{ticket.issue.title}</h2>
-            <p className="font-body text-body-sm text-light-on-surface-variant tabular-nums">{metaLine}</p>
+            <p className="font-body text-body-sm text-light-on-surface-variant tabular-nums [overflow-wrap:anywhere]">{metaLine}</p>
           </div>
           <div className="flex flex-wrap items-center gap-gutter-sm">
             <ExternalLink url={ticket.issue.url}>Ouvrir le ticket</ExternalLink>
@@ -150,7 +154,7 @@ export function TicketDetailPanel({
           </p>
         )}
 
-        {activeTab === 'ticket' && <TicketTab ticket={ticket} />}
+        {activeTab === 'ticket' && <TicketTab ticket={ticket} kind={sourceKind} />}
         {activeTab === 'resultat' && <ResultTab run={run} mode={effectiveMode} branch={branch} />}
         {activeTab === 'diff' && <DiffTab key={ticket.id} run={run} diff={diff} />}
         {activeTab === 'activite' && <ActivityTab run={run} detail={detail} duration={duration} />}

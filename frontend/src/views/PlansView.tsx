@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { FilterButton, PageHeader } from '../components/common';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
+import { useOpenItem } from '../components/Layout';
 import { PlanDetailPanel, type PlanHandlers } from '../components/plan/PlanDetailPanel';
 import { StatusBadge } from '../components/StatusBadge';
 import type { Plan, Ticket } from '../types/factory';
@@ -37,6 +38,7 @@ export function PlansView({
   ticks,
 }: PlansViewProps) {
   const [filter, setFilter] = useState<PlanFilter>('all');
+  const openItem = useOpenItem(onSelectPlan);
   const sorted = useMemo(() => [...plans].sort((a, b) => b.updated_at.localeCompare(a.updated_at)), [plans]);
   const counts = {
     all: plans.length,
@@ -50,11 +52,9 @@ export function PlansView({
 
   return (
     <main className="flex-1 px-page-margin py-gutter-xl flex flex-col gap-gutter-lg">
-      <div className={opened ? 'hidden lg:contents' : 'contents'}>
+      <div className={opened ? 'hidden md:contents' : 'contents'}>
         <PageHeader
-          eyebrow="DU TICKET AU PLAN VALIDÉ"
-          title="Planifier avant de coder."
-          subtitle="Un agent analyse le ticket sans toucher au code. Relisez, corrigez, validez, puis lancez l’implémentation avec ce plan."
+          title="Plans"
           onRefresh={onRefresh}
           isRefreshing={isRefreshing}
         />
@@ -105,7 +105,7 @@ export function PlansView({
                     <button
                       key={plan.id}
                       type="button"
-                      onClick={() => onSelectPlan(plan.id)}
+                      onClick={() => openItem(plan.id)}
                       aria-current={isSelected ? 'true' : undefined}
                       className={`w-full text-left px-gutter-lg py-gutter-md flex flex-col gap-gutter-xs transition-colors duration-100 ${
                         isSelected && opened

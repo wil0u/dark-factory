@@ -13,6 +13,7 @@ from pathlib import Path
 
 from acp import RequestError
 
+from .agent_auth import authentication, authentication_checks
 from .agents import ACPSession, discover_models
 from .config import Workflow
 from .domain import FactoryError, Issue, Settings, Workspace, check_model, digest, now, workspace_key
@@ -627,10 +628,16 @@ class Orchestrator:
     async def doctor(self):
         """Runtime checks, plus whether each source's token can create tickets."""
         result = await self.backend.doctor()
+        result = await authentication_checks(result, self.settings, self.secrets)
         checks = await write_checks({key: entry["adapter"] for key, entry in self.sources.items()})
         if checks and isinstance(result.get("checks"), list):
             result = {**result, "checks": [*result["checks"], *checks]}
         return result
+
+    async def authentication(self, profile_id):
+        return await authentication(
+            self.profile_by_id(profile_id), mode=self.execution_mode, secrets=self.secrets
+        )
 
     async def cancel_issue(self, item, reason):
         run_id = item.get("run_id")
@@ -1000,6 +1007,7 @@ class Orchestrator:
 
     def state(self):
         retrying = self.store.find("runs", "status", ["retrying"])
+        repositories = {source.id: source.repository or None for source in self.settings.sources}
         return {
             "generated_at": now(),
             "demo": self.demo,
@@ -1017,6 +1025,7 @@ class Orchestrator:
             "sources": [
                 {
                     "id": key,
+                    "repository": repositories.get(key),
                     "user": entry["user"],
                     "error": entry["error"] or entry["workflow"].error,
                     "can_create": bool(getattr(entry["adapter"], "can_create", False)),
@@ -1025,7 +1034,15 @@ class Orchestrator:
                 for key, entry in self.sources.items()
             ]
             + [
-                {"id": key, "user": None, "error": error, "kind": None, "remote": None, "secret": None}
+                {
+                    "id": key,
+                    "repository": repositories.get(key),
+                    "user": None,
+                    "error": error,
+                    "kind": None,
+                    "remote": None,
+                    "secret": None,
+                }
                 for key, error in self.source_errors.items()
             ],
         }

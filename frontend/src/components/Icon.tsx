@@ -1,5 +1,8 @@
 // Material icon paths, inlined: the app is served offline under a self-only CSP.
 const PATHS = {
+  panel_left: 'M2 4h20v16H2zm2 2v12h16V6zm1 1h8v10H5z',
+  panel_split: 'M2 4h20v16H2zm2 2v12h7V6zm9 0v12h7V6z',
+  panel_right: 'M2 4h20v16H2zm2 2v12h16V6zm7 1h8v10h-8z',
   inbox:
     'M19 3H4.99c-1.11 0-1.98.89-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.11-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10z',
   play_circle: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z',

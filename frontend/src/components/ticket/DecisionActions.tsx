@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Run, Ticket } from '../../types/factory';
 import { ModelPicker } from '../ModelPicker';
+import { AgentError } from '../AgentError';
 import { ExportLinks } from './links';
 import { PullRequestAction } from './PullRequestAction';
 import { primaryButton, secondaryButton } from './buttons';
@@ -54,9 +55,7 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
       className="px-gutter-lg sm:px-gutter-xl py-gutter-md border-t border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-md"
     >
       {run?.error && !active && (
-        <div role="alert" className="p-gutter-md rounded bg-light-error-container text-light-on-error-container font-body text-body-sm break-words">
-          {run.error.message}
-        </div>
+        <AgentError error={run.error} sourceId={ticket.source_id} />
       )}
 
       {['detected', 'stale', 'ignored'].includes(ticket.status) && (
@@ -156,8 +155,8 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
 
       {/* Après validation, on ne relance pas de zéro (#12) : seule une correction repart du travail fait. */}
       {(ticket.status === 'awaiting_review' || (ticket.status === 'reviewed' && !freshRun)) && (
-        <div className="flex flex-col sm:flex-row sm:items-end gap-gutter-md">
-          <div className="flex-1 flex flex-col gap-gutter-xs">
+        <div className="flex flex-col @3xl:flex-row @3xl:items-end gap-gutter-md">
+          <div className="flex-1 @3xl:min-w-48 flex flex-col gap-gutter-xs">
             <label htmlFor="correction-input" className="font-label text-label-sm text-light-on-surface-variant">
               Correction souhaitée
             </label>

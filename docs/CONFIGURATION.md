@@ -12,6 +12,35 @@ L’éditeur Configuration utilise le schéma `Settings` :
 
 En mode local, `command` désigne un exécutable installé sur le poste ; `image`, `memory_mb`, `cpus`, `pids` et `distribution` ne sont utilisés que par Podman. Le diagnostic local vérifie Git, les commandes des profils, les dépôts et Bash si un workflow utilise des hooks. Il ne lance jamais WSL/Podman. Les commandes reçoivent un environnement filtré, les chemins de configuration utilisateur et les secrets explicitement attachés au profil.
 
+### Connexion des agents
+
+Le diagnostic distingue la présence de l’exécutable et la connexion de l’agent.
+Pour Claude ACP local, il interroge le CLI fourni avec l’adaptateur via
+`--cli auth status --json`, avec le même environnement et les mêmes secrets que
+les exécutions. Aucun prompt ni appel au modèle n’est envoyé. Un profil utilisé
+dont la connexion manque rend le diagnostic non prêt ; un profil inutilisé ne
+bloque pas les autres sources. Une vérification indisponible ou un autre agent
+est explicitement indiqué comme « connexion non vérifiée », sans certifier sa connexion.
+Le statut du CLI ne garantit pas les droits, le quota ou la disponibilité du service distant.
+
+Lorsqu’un ticket ou un plan échoue avec `agent_auth_required`, l’interface affiche
+une aide en français. Pour une commande Claude ACP reconnue, elle propose la
+commande de connexion correspondant au profil (y compris les chemins Windows),
+un bouton pour la copier et **Vérifier la connexion**. L’utilisateur effectue
+la connexion dans son terminal et son navigateur, puis relance explicitement
+le ticket ou le plan. L’application ne collecte pas ses identifiants et ne lance
+pas une connexion ou une tâche automatiquement.
+
+Les vérifications sont accessibles via `GET /api/v1/profiles/{id}/authentication`
+et `GET /api/v1/sources/{id}/authentication`, avec la session locale habituelle.
+Elles renvoient uniquement le statut (`authenticated`, `required`, `unknown`,
+`missing_secret`), le profil, un message, la date de vérification et, si connue,
+la commande de connexion ; aucune sortie brute du CLI ni donnée de compte.
+En mode Podman, le diagnostic de connexion sur l’hôte n’est pas utilisé : il
+faut vérifier les identifiants dans l’environnement isolé.
+
+### Espaces de travail et changements de mode
+
 Chaque tâche locale utilise une branche `dark-factory/<namespace>/<clé-unique>` et un worktree sous `<data-dir>/worktrees/<identité-dépôt>/<clé-unique>`. Les fichiers sont séparés, l’historique Git est partagé. Les reprises et corrections gardent leur worktree, leur branche et leur baseline. À la clôture du ticket, le worktree est retiré après actualisation des exports ; branche et exports restent disponibles. La validation locale seule ne déclenche pas ce nettoyage.
 
 Chaque exécution conserve son `execution_mode`. Les anciennes exécutions réelles sans ce champ appartiennent à Podman ; elles ne sont pas converties en worktrees. Après changement de mode, utiliser « Nouveau lancement dans le mode actuel » : les résultats historiques restent accessibles. Les accords en file devenus incompatibles sont invalidés avant lancement.
@@ -45,8 +74,9 @@ Les sessions de planification reçoivent aussi ces serveurs ; leur client en lec
 | `get_ticket` | Un ticket par ID ou identifiant (`#12`, `PROJ-4`) : description, labels, bloqueurs, plans, exécutions |
 | `get_plan` | Le plan d’un ticket (`ticket`) ou un plan précis (`plan_id`, `version`) : par défaut la version validée, sinon le dernier brouillon, avec son statut |
 | `get_run` | Une exécution : statut, erreur, correction, rapport final, validations, fichiers modifiés, dernières activités |
+| `create_ticket` | Avec `--allow-write` seulement : ouvre un ticket (`title`, `description` en Markdown, `labels`, `source`, facultative s’il n’y a qu’une source) sur le tracker de la source |
 
-Il peut tourner à côté de l’application ouverte. Claude Code : `claude mcp add dark-factory -- dark-factory mcp`. Claude Desktop : `{"mcpServers": {"dark-factory": {"command": "dark-factory", "args": ["mcp"]}}}`. En local, un profil peut aussi le déclarer dans `mcp_servers` pour qu’un agent consulte les tickets liés et ses exécutions précédentes. La création de tickets (après le lot 2) et la lecture des logs viendront avec leurs lots ; l’écriture devra être activée explicitement.
+Il peut tourner à côté de l’application ouverte. Claude Code : `claude mcp add dark-factory -- dark-factory mcp`. Claude Desktop : `{"mcpServers": {"dark-factory": {"command": "dark-factory", "args": ["mcp"]}}}`. En local, un profil peut aussi le déclarer dans `mcp_servers` pour qu’un agent consulte les tickets liés et ses exécutions précédentes. L’écriture s’active explicitement : `dark-factory mcp --allow-write` ajoute `create_ticket` (sans ce drapeau, l’outil n’est pas proposé et un appel est refusé). Le ticket est créé directement sur le tracker (GitHub, GitLab, Azure DevOps) avec le jeton de la source et, comme depuis l’interface, avec le label ou la colonne qui le rend lançable ; le journal n’est pas modifié et l’application l’affiche à sa prochaine actualisation. L’outil ne lance jamais d’agent : le lancement reste une approbation dans l’application. Les sources de démo ne créent des tickets que depuis l’application. Claude Code : `claude mcp add dark-factory -- dark-factory mcp --allow-write`.
 
 ### Choix du modèle
 
@@ -153,6 +183,8 @@ Références : `$ENV_NAME` ou `keyring:nom`. Les valeurs littérales sont refus�
 Toutes les routes `/api/v1` nécessitent le cookie de session ou `Authorization: Bearer <jeton local>`.
 
 - `GET /state`, `/issues`, `/issues/{id}`, `/runs`, `/runs/{id}`, `/settings`.
+- `GET /state` fournit le chemin du dépôt local dans `sources[].repository` quand il est connu. Le champ `remote` identifie le projet ou board distant. Les tickets peuvent appartenir à plusieurs sources (`source_ids`).
+- `PATCH /layout` enregistre localement les préférences d’affichage dans SQLite, indépendamment des paramètres des agents. Chaque champ est facultatif. `sidebar_closed` masque le menu et `tickets`, `plans`, `executions` indiquent la largeur de la liste en pourcentage (25 à 70). `GET /state` renvoie les valeurs enregistrées dans `layout`.
 - `POST /issues/{id}/decision` : `{action, message?, model?, plan_id?}` ; actions `approve`, `ignore`, `cancel`, `resume`, `correct`, `review`. `model` vide : modèle par défaut (voir « Choix du modèle »). `plan_id` (avec `approve`) lance l’implémentation avec ce plan, qui doit être validé et appartenir au ticket.
 - Plans : `GET /plans` (filtre `?issue_id=`), `GET /plans/{id}` ; `POST /issues/{id}/plans` `{model?}` génère un nouveau plan (sans `model` : `default_model` du profil) ; `PUT /plans/{id}` `{content}` enregistre une version écrite à la main ; `POST /plans/{id}/revise` `{comment, model?}` demande une nouvelle version à l’agent (sans `model` : celui de la génération précédente) ; `POST /plans/{id}/validate` valide la dernière version d’un brouillon ; `POST /plans/{id}/publish` publie le plan en commentaire sur le ticket (la version validée, sinon la dernière) et l’enregistre dans `published` (`version`, `validated`, `url`, `published_at`) ; `POST /plans/{id}/cancel` arrête une génération. La publication demande le droit d’écrire sur le tracker (GitHub : Issues read and write ; GitLab : scope `api` ; Azure DevOps : Work items read and write) ; un refus renvoie `tracker_write_denied`, `comment_error` ou, pour une source sans commentaires, `comment_unsupported`. Le modèle de chaque génération est vérifié comme au lancement (`invalid_model`, `model_unsupported`). Statuts : `generating`, `draft`, `validated`, `obsolete`, `failed`. Une génération occupe une place d’agent (`max_concurrent_agents`) : sans place libre, l’erreur `agents_busy` est renvoyée.
 - `GET /profiles/{id}/models` et `GET /sources/{id}/models` (profil de la source), `?refresh=true` pour redemander à l’agent : `models` (`id`, `name`, `declared`, `announced`), `default_model`, `agent_default`, `selection` (`argument`, `acp`, `none` ou `unknown` tant que l’agent n’a pas été découvert), `discovered_at`, `error`.

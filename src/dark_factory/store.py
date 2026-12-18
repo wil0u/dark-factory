@@ -61,6 +61,17 @@ class Store:
         )
         self.db.commit()
 
+    def layout(self) -> dict:
+        """The desktop webview has a private session and a new origin on every launch."""
+        row = self.db.execute("SELECT value FROM metadata WHERE key='layout'").fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def update_layout(self, changes: dict) -> dict:
+        layout = self.layout() | changes
+        self.db.execute("INSERT OR REPLACE INTO metadata VALUES ('layout',?)", (json.dumps(layout),))
+        self.db.commit()
+        return layout
+
     def secret_names(self) -> list[str]:
         """Names of the secrets saved through the app: the vault cannot list them itself."""
         row = self.db.execute("SELECT value FROM metadata WHERE key='secret_names'").fetchone()

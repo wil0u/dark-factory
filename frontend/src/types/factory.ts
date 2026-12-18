@@ -25,9 +25,19 @@ export interface PublicError {
   message: string;
 }
 
+export interface AgentAuthentication {
+  profile_id: string;
+  status: 'authenticated' | 'required' | 'unknown' | 'missing_secret';
+  message: string;
+  checked_at: string;
+  login_command: string | null;
+  shell: string;
+}
+
 export interface Ticket {
   id: string;
   source_id: string;
+  source_ids?: string[];
   status: TicketStatus | string;
   run_id: string | null;
   eligible: boolean;
@@ -145,7 +155,10 @@ export interface PullRequest {
   published_at: string;
 }
 
+export type Layout = Partial<Record<Exclude<AppRoute, 'configuration'>, number>> & { sidebar_closed?: boolean };
+
 export interface FactoryState {
+  layout?: Layout;
   demo: boolean;
   execution_mode: string;
   counts: { running: number; retrying: number; planning?: number };
@@ -156,6 +169,8 @@ export interface FactoryState {
     error: PublicError | null;
     kind?: string | null;
     remote?: string | null;
+    /** Local checkout, independent of the remote board or project. */
+    repository?: string | null;
     secret?: string | null;
     /** The tracker accepts tickets created from the interface. */
     can_create?: boolean;

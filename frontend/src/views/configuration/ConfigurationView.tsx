@@ -118,9 +118,7 @@ export function ConfigurationView({
   return (
     <main className="flex-1 px-page-margin py-gutter-xl flex flex-col gap-gutter-xl max-w-5xl">
       <PageHeader
-        eyebrow="PARAMÈTRES DE L'ATELIER"
-        title="Votre environnement"
-        subtitle="Connectez vos boards, choisissez vos agents et votre mode d'exécution."
+        title="Configuration"
         onRefresh={onRefresh}
         isRefreshing={isRefreshing}
       />

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type FeedEvent } from './api';
 import { CreateTicketForm, creatableSources } from './components/CreateTicketForm';
 import { Icon } from './components/Icon';
+import { LayoutProvider } from './components/Layout';
 import { MobileNav, Sidebar } from './components/Sidebar';
 import { StatusBanner } from './components/StatusBanner';
 import type { PlanHandlers } from './components/plan/PlanDetailPanel';
@@ -215,6 +216,7 @@ export default function App() {
   const globalExecutionMode = state?.execution_mode || 'local';
   const listProps = {
     tickets,
+    sources: state?.sources,
     runs,
     runTicks,
     globalExecutionMode,
@@ -227,7 +229,7 @@ export default function App() {
   const goTo = (view: AppRoute) => navigate({ view });
   const select = (view: AppRoute) => (id: string | null) => navigate({ view, param: id ?? undefined });
 
-  return (
+  const shell = (
     <div className="app-shell min-h-screen flex bg-light-surface text-light-on-surface">
       <Sidebar
         activeRoute={activeRoute}
@@ -325,4 +327,5 @@ export default function App() {
       <MobileNav activeRoute={activeRoute} onNavigate={goTo} runningCount={runningCount} />
     </div>
   );
+  return <LayoutProvider view={activeRoute} saved={state?.layout} onError={setError}>{shell}</LayoutProvider>;
 }

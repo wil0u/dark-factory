@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../components/common';
 import { StatusBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
+import { useOpenItem } from '../components/Layout';
 import { TicketDetailPanel, type Decision } from '../components/TicketDetailPanel';
-import type { DetailTab, Run, Ticket } from '../types/factory';
+import type { DetailTab, FactoryState, Run, Ticket } from '../types/factory';
 import { ACTIVE_STATUSES, formatDuration, modeLabel, runDurationSec } from '../utils/formatters';
 
 interface ExecutionsViewProps {
   tickets: Ticket[];
+  sources?: FactoryState['sources'];
   runs: Record<string, Run>;
   runTicks: Record<string, number>;
   /** The ticket opened by the route, if any. */
@@ -26,6 +28,7 @@ type RunFilter = 'all' | 'running' | 'revoir';
 
 export function ExecutionsView({
   tickets,
+  sources,
   runs,
   runTicks,
   selectedTicketId,
@@ -38,6 +41,7 @@ export function ExecutionsView({
   onDecision,
 }: ExecutionsViewProps) {
   const [filter, setFilter] = useState<RunFilter>('all');
+  const openItem = useOpenItem(onSelectTicket);
   const [activeTab, setActiveTab] = useState<DetailTab>('activite');
   const withRun = useMemo(() => tickets.filter((t) => t.run_id), [tickets]);
 
@@ -75,11 +79,9 @@ export function ExecutionsView({
 
   return (
     <main className="flex-1 px-page-margin py-gutter-xl flex flex-col gap-gutter-lg">
-      <div className={opened ? 'hidden lg:contents' : 'contents'}>
+      <div className={opened ? 'hidden md:contents' : 'contents'}>
         <PageHeader
-          eyebrow="JOURNAL DES EXÉCUTIONS"
-          title="Suivre le travail"
-          subtitle="Observez l'avancement des agents sur vos branches dédiées. Interrompez ou reprenez à tout moment."
+          title="Exécutions"
           onRefresh={onRefresh}
           isRefreshing={isRefreshing}
         />
@@ -131,7 +133,7 @@ export function ExecutionsView({
                     <button
                       key={ticket.id}
                       type="button"
-                      onClick={() => onSelectTicket(ticket.id)}
+                      onClick={() => openItem(ticket.id)}
                       aria-current={isSelected ? 'true' : undefined}
                       className={`w-full text-left px-gutter-lg py-gutter-md flex flex-col gap-gutter-xs transition-colors duration-100 ${
                         isSelected && opened
@@ -165,6 +167,7 @@ export function ExecutionsView({
         detail={
           <TicketDetailPanel
             ticket={selectedRun}
+            sourceKind={sources?.find((source) => source.id === selectedRun?.source_id)?.kind}
             runSummary={selectedRun?.run_id ? runs[selectedRun.run_id] : undefined}
             runTick={selectedRun?.run_id ? runTicks[selectedRun.run_id] : 0}
             activeTab={activeTab}

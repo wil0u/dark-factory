@@ -84,6 +84,25 @@ Pour aller plus loin (hooks, commandes de validation, prompt), modifier le `WORK
 
 **7. Traiter un premier ticket.** Assigner-vous un ticket dans une colonne active du board (pour GitHub : une issue ouverte du dépôt, portant un des labels lançables), attendre le rafraîchissement (30 s par défaut) ou cliquer sur **Actualiser**, l’examiner puis l’accepter. À la fin, relire le diff, puis demander une correction, valider localement ou, pour GitHub, **Créer la PR** (voir [Publier une pull request](#publier-une-pull-request)). L’agent ne publie jamais rien lui-même et ne modifie aucun ticket.
 
+### Retrouver un ticket
+
+Dans **Mes tickets**, combinez le statut avec **Source** (le board configuré) et **Dépôt** (le dossier Git local).
+Les compteurs suivent la source et le dépôt choisis. Si deux dépôts ont le même nom, leur chemin permet de les distinguer.
+Un ticket suivi par plusieurs sources apparaît une seule fois. **Réinitialiser** rétablit toute la liste.
+
+Les descriptions Azure DevOps conservent leurs listes, tableaux et extraits de code. Les images et autres ressources distantes ne sont pas chargées. Le lien **Ouvrir le ticket** donne accès à la description originale.
+
+Sur ordinateur, le bouton de menu masque ou réaffiche la navigation. Dans **Mes tickets**, **Plans** et **Exécutions**, faites glisser le séparateur ou placez le focus dessus et utilisez les flèches gauche et droite. Les trois boutons de disposition affichent la liste seule, les deux panneaux ou le détail seul. La vue partagée retrouve la largeur choisie pour chaque écran, même après redémarrage.
+
+<details>
+<summary>Exemple de revue d’un ticket Azure DevOps (données fictives)</summary>
+
+![Vue des tickets avec filtres, panneaux réglables et description mise en forme](docs/tickets-apres.png)
+
+[Comparer avec l’ancienne présentation](docs/tickets-avant.png)
+
+</details>
+
 ### Choisir les tickets confiés à l’agent
 
 Sans filtre, tout ticket actif qui vous est assigné devient lançable, y compris une décision d’architecture ou une tâche trop large. Trois garde-fous se cumulent :
@@ -242,7 +261,7 @@ Le noyau pilote ACP v1 en stdio, avec le SDK Python `agent-client-protocol==1.1.
 | Pi | `pi-acp` | Expérimental, versions verrouillées dans l’image |
 | Personnalisé | Commande et arguments configurables | Exécutable local ; pour Podman, image Linux avec Python 3, Git et Bash |
 
-Chaque profil peut fournir des serveurs MCP à l’agent (Configuration › MCP, voir [CONFIGURATION.md](docs/CONFIGURATION.md#serveurs-mcp-des-agents)) ; Pi ne les transmet pas au modèle, ce que l’interface signale. Dark Factory est lui-même un serveur MCP en lecture seule : `claude mcp add dark-factory -- dark-factory mcp` permet à Claude Code de consulter les tickets suivis et les exécutions. En mode Podman, l’authentification des profils repose sur des clés API ; les connexions par abonnement du poste Windows ne sont pas copiées dans les conteneurs. En local, les chemins de configuration utilisateur sont disponibles, selon les capacités de l’agent installé.
+Chaque profil peut fournir des serveurs MCP à l’agent (Configuration › MCP, voir [CONFIGURATION.md](docs/CONFIGURATION.md#serveurs-mcp-des-agents)) ; Pi ne les transmet pas au modèle, ce que l’interface signale. Dark Factory est lui-même un serveur MCP, en lecture seule par défaut : `claude mcp add dark-factory -- dark-factory mcp` permet à Claude Code de consulter les tickets suivis, leurs plans et les exécutions ; avec `--allow-write`, il peut aussi créer des tickets (le lancement reste une approbation dans l’application). En mode Podman, l’authentification des profils repose sur des clés API ; les connexions par abonnement du poste Windows ne sont pas copiées dans les conteneurs. En local, les chemins de configuration utilisateur sont disponibles, selon les capacités de l’agent installé.
 
 Le mode local exécute les commandes du profil sur le poste, avec un environnement filtré et les secrets du profil. Les demandes ACP `allow_once` sont accordées et journalisées pour la tâche acceptée. Les accès fichiers délégués sont limités au worktree ; les commandes natives disposent des droits de l’utilisateur. Les worktrees séparent les fichiers et branches, sans constituer une sandbox. Les processus descendants sont arrêtés avant la collecte et lors d’une annulation, avec des Job Objects sous Windows et des groupes de processus sous Linux.
 

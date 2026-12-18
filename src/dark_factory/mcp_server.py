@@ -2,7 +2,9 @@
 
 Clients: Claude Code or Claude Desktop on the workstation, and agents during a run when the
 server is declared in their profile. It reads the local journal (read-only SQLite connection)
-beside the running app, so it never changes a decision, a run or the tracker.
+beside the running app, so it never changes a decision or a run. With `--allow-write` it also
+offers `create_ticket`, which writes to a source's tracker (never to the journal): the app sees
+the new ticket at its next refresh, and launching it stays a person's approval in the app.
 
 The protocol subset is small (initialize, ping, tools/list, tools/call): it is spoken here
 directly, as newline-delimited JSON-RPC 2.0, rather than through an SDK.
@@ -10,6 +12,7 @@ directly, as newline-delimited JSON-RPC 2.0, rather than through an SDK.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import sys
@@ -18,7 +21,7 @@ from typing import Any, BinaryIO, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .domain import ISSUE_STATUSES
+from .domain import ISSUE_STATUSES, FactoryError
 from .store import Store
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -28,6 +31,13 @@ INSTRUCTIONS = (
     "journal: the tickets it tracks, their status, their implementation plans, and the runs "
     "(executions) of agents on them. "
     "They change nothing."
+)
+WRITE_INSTRUCTIONS = (
+    "Dark Factory runs coding agents on tickets a person approved. These tools read its local "
+    "journal: the tickets it tracks, their status, their implementation plans, and the runs "
+    "(executions) of agents on them. "
+    "create_ticket also opens a ticket on a source's tracker; it never launches an agent: a person "
+    "approves that in the app."
 )
 # Activity entries returned with a run: the last ones tell where it stopped.
 RUN_EVENT_TAIL = 40
@@ -63,13 +73,24 @@ class PlanRef(Arguments):
     version: int | None = Field(default=None, ge=1, description="A version number; default: see ticket")
 
 
+class NewTicket(Arguments):
+    title: str = Field(min_length=1, max_length=255, description="Ticket title")
+    description: str = Field(default="", max_length=60000, description="Ticket body, in Markdown")
+    labels: list[str] = Field(default_factory=list, max_length=20, description="Extra labels")
+    source: str | None = Field(
+        default=None, description="Source ID (as list_tickets gives it); optional with a single source"
+    )
+
+
 class RunRef(Arguments):
     run_id: str = Field(min_length=1, description="Run ID, as get_ticket gives it")
 
 
 class FactoryTools:
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, allow_write: bool = False, tracker_factory=None):
         self.directory = directory
+        self.allow_write = allow_write
+        self.tracker_factory = tracker_factory
         self._store: Store | None = None
 
     @property
@@ -168,6 +189,60 @@ class FactoryTools:
             "content": version and version.get("content"),
         }
 
+    def create_ticket(self, args: NewTicket) -> dict:
+        if not self.allow_write:
+            raise ToolError("Ticket creation is off: start the server with dark-factory mcp --allow-write")
+        title = args.title.strip()
+        if not title:
+            raise ToolError("A title is required")
+        sources = self.store.settings().sources
+        if args.source:
+            source = next((s for s in sources if s.id == args.source), None)
+            if not source:
+                raise ToolError(f"Unknown source: {args.source}. Sources: {', '.join(s.id for s in sources)}")
+        elif len(sources) == 1:
+            source = sources[0]
+        else:
+            raise ToolError(
+                "Give source: one of " + ", ".join(s.id for s in sources)
+                if sources
+                else "No source is configured in Dark Factory"
+            )
+        labels = [label.strip() for label in args.labels if label.strip()]
+        try:
+            issue = asyncio.run(self.open_ticket(source, title, args.description, labels))
+        except FactoryError as exc:
+            raise ToolError(f"Ticket not created: {exc.message}") from exc
+        except Exception as exc:  # Upstream errors may carry tokens or URLs: only their type.
+            raise ToolError(f"Ticket not created ({type(exc).__name__})") from exc
+        return {
+            "id": issue.id,
+            "identifier": issue.identifier,
+            "title": issue.title,
+            "url": issue.url,
+            "source": source.id,
+            "labels": list(issue.labels),
+            "note": "Dark Factory shows it at its next refresh; a person launches it from the app.",
+        }
+
+    async def open_ticket(self, source, title: str, description: str, labels: list[str]):
+        from .config import Workflow
+        from .secrets import Secrets
+        from .trackers import build_tracker
+
+        tracker = Workflow(Path(source.workflow)).config.tracker
+        if tracker.kind == "demo":
+            raise FactoryError("demo_disabled", "Demo sources only create tickets from the app")
+        factory = self.tracker_factory or (lambda config: build_tracker(config, Secrets()))
+        adapter = factory(tracker)
+        try:
+            if not getattr(adapter, "can_create", False):
+                raise FactoryError("create_unsupported", "This source cannot create tickets")
+            await adapter.current_user()  # Some trackers assign the new ticket to the token's user.
+            return await adapter.create_issue(title, description, labels)
+        finally:
+            await adapter.close()
+
     def get_run(self, args: RunRef) -> dict:
         run = self.store.run_with_events(args.run_id)
         if run is None:
@@ -245,6 +320,12 @@ def activity(event: dict) -> dict:
 
 
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+WRITES_TRACKER = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": True,
+}
 TOOLS = {
     "list_tickets": (
         ListTickets,
@@ -266,23 +347,32 @@ TOOLS = {
         "and the last activity entries.",
     ),
 }
-
-
-def tool_list() -> list[dict]:
-    return [
-        {
-            "name": name,
-            "description": description,
-            "inputSchema": model.model_json_schema(),
-            "annotations": READ_ONLY,
-        }
-        for name, (model, description) in TOOLS.items()
-    ]
+# Offered only with --allow-write.
+WRITE_TOOLS = {
+    "create_ticket": (
+        NewTicket,
+        "Open a ticket on the tracker of a Dark Factory source (GitHub, GitLab or Azure DevOps), "
+        "with the source's launch label or column so that it can be launched. It does not launch "
+        "an agent: a person approves that in the app.",
+    ),
+}
 
 
 class Server:
     def __init__(self, tools: FactoryTools):
         self.tools = tools
+        self.tools_offered = {**TOOLS, **(WRITE_TOOLS if tools.allow_write else {})}
+
+    def tool_list(self) -> list[dict]:
+        return [
+            {
+                "name": name,
+                "description": description,
+                "inputSchema": model.model_json_schema(),
+                "annotations": WRITES_TRACKER if name in WRITE_TOOLS else READ_ONLY,
+            }
+            for name, (model, description) in self.tools_offered.items()
+        ]
 
     def handle(self, message: Any) -> dict | None:
         """The response to one JSON-RPC message, or None for a notification."""
@@ -299,22 +389,24 @@ class Server:
                     "protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": SERVER_INFO,
-                    "instructions": INSTRUCTIONS,
+                    "instructions": WRITE_INSTRUCTIONS if self.tools.allow_write else INSTRUCTIONS,
                 },
             )
         if method == "ping":
             return result(ident, {})
         if method == "tools/list":
-            return result(ident, {"tools": tool_list()})
+            return result(ident, {"tools": self.tool_list()})
         if method == "tools/call":
             name = params.get("name")
-            if name not in TOOLS:
+            if name in WRITE_TOOLS and name not in self.tools_offered:
+                return result(ident, tool_error(f"{name} is off: start dark-factory mcp with --allow-write"))
+            if name not in self.tools_offered:
                 return error(ident, -32602, f"Unknown tool: {name}")
             return result(ident, self.call(name, params.get("arguments") or {}))
         return error(ident, -32601, f"Method not found: {method}")
 
     def call(self, name: str, arguments: dict) -> dict:
-        model, _description = TOOLS[name]
+        model, _description = self.tools_offered[name]
         try:
             value = getattr(self.tools, name)(model.model_validate(arguments))
         except ValidationError as exc:
@@ -355,8 +447,14 @@ def tool_error(message: str) -> dict:
     return {"content": [{"type": "text", "text": message}], "isError": True}
 
 
-def main(directory: Path, stdin: BinaryIO | None = None, stdout: BinaryIO | None = None) -> Literal[0]:
-    tools = FactoryTools(directory)
+def main(
+    directory: Path,
+    stdin: BinaryIO | None = None,
+    stdout: BinaryIO | None = None,
+    *,
+    allow_write: bool = False,
+) -> Literal[0]:
+    tools = FactoryTools(directory, allow_write=allow_write)
     try:
         Server(tools).serve(stdin or sys.stdin.buffer, stdout or sys.stdout.buffer)
     finally:
