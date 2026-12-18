@@ -95,8 +95,8 @@ export function PlanDetailPanel({ plan, ticket, busy, handlers, tick = 0, onOpen
     <div className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant flex flex-col overflow-hidden">
       <div className="p-gutter-lg sm:p-gutter-xl border-b border-light-outline-variant flex flex-col gap-gutter-md">
         <div className="flex flex-wrap items-start justify-between gap-gutter-md">
-          <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
-            <div className="flex items-center gap-gutter-sm">
+          <div className="flex flex-col gap-gutter-xs min-w-0 grow basis-48">
+            <div className="flex flex-wrap items-center gap-gutter-sm [overflow-wrap:anywhere]">
               <span className="font-mono text-mono-md text-light-on-surface font-medium">{plan.identifier}</span>
               <StatusBadge status={plan.status} />
             </div>
@@ -241,7 +241,7 @@ function PlanEditor({ plan, busy, onSave }: { plan: Plan; busy: boolean; onSave:
   const changed = text.trim() !== original.trim();
   return (
     <div className="flex flex-col gap-gutter-md">
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-gutter-md">
+      <div className="grid grid-cols-1 @2xl:grid-cols-2 gap-gutter-md">
         <div className="flex flex-col gap-gutter-xs">
           <label htmlFor="plan-editor" className="font-label text-label-sm text-light-on-surface-variant">
             Markdown
@@ -368,7 +368,7 @@ function PlanActions({ plan, ticket, busy, handlers }: { plan: Plan; ticket?: Ti
         </div>
       ) : (
         <>
-          <div className="flex flex-col sm:flex-row sm:items-end gap-gutter-md">
+          <div className="flex flex-col @3xl:flex-row @3xl:items-end gap-gutter-md">
             <div className="flex-1 flex flex-col gap-gutter-xs">
               <label htmlFor="plan-comment" className="font-label text-label-sm text-light-on-surface-variant">
                 Commentaires pour l&apos;agent

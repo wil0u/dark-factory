@@ -155,7 +155,10 @@ export interface PullRequest {
   published_at: string;
 }
 
+export type Layout = Partial<Record<Exclude<AppRoute, 'configuration'>, number>> & { sidebar_closed?: boolean };
+
 export interface FactoryState {
+  layout?: Layout;
   demo: boolean;
   execution_mode: string;
   counts: { running: number; retrying: number; planning?: number };

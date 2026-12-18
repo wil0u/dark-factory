@@ -90,6 +90,19 @@ Dans **Mes tickets**, combinez le statut avec **Source** (le board configuré) e
 Les compteurs suivent la source et le dépôt choisis. Si deux dépôts ont le même nom, leur chemin permet de les distinguer.
 Un ticket suivi par plusieurs sources apparaît une seule fois. **Réinitialiser** rétablit toute la liste.
 
+Les descriptions Azure DevOps conservent leurs listes, tableaux et extraits de code. Les images et autres ressources distantes ne sont pas chargées. Le lien **Ouvrir le ticket** donne accès à la description originale.
+
+Sur ordinateur, le bouton de menu masque ou réaffiche la navigation. Dans **Mes tickets**, **Plans** et **Exécutions**, faites glisser le séparateur ou placez le focus dessus et utilisez les flèches gauche et droite. Les trois boutons de disposition affichent la liste seule, les deux panneaux ou le détail seul. La vue partagée retrouve la largeur choisie pour chaque écran, même après redémarrage.
+
+<details>
+<summary>Exemple de revue d’un ticket Azure DevOps (données fictives)</summary>
+
+![Vue des tickets avec filtres, panneaux réglables et description mise en forme](docs/tickets-apres.png)
+
+[Comparer avec l’ancienne présentation](docs/tickets-avant.png)
+
+</details>
+
 ### Choisir les tickets confiés à l’agent
 
 Sans filtre, tout ticket actif qui vous est assigné devient lançable, y compris une décision d’architecture ou une tâche trop large. Trois garde-fous se cumulent :

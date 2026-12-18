@@ -1,4 +1,5 @@
 import { Icon } from './Icon';
+import { LayoutControls, SidebarToggle } from './Layout';
 
 export function RefreshButton({ onRefresh, isRefreshing }: { onRefresh: () => void; isRefreshing: boolean }) {
   return (
@@ -15,28 +16,24 @@ export function RefreshButton({ onRefresh, isRefreshing }: { onRefresh: () => vo
 }
 
 export function PageHeader({
-  eyebrow,
   title,
-  subtitle,
   onRefresh,
   isRefreshing,
   actions,
 }: {
-  eyebrow: string;
   title: string;
-  subtitle: string;
   onRefresh: () => void;
   isRefreshing: boolean;
   actions?: React.ReactNode;
 }) {
   return (
-    <header className="flex flex-wrap items-start justify-between gap-gutter-xl">
-      <div className="flex flex-col gap-gutter-xs">
-        <span className="font-mono text-mono-xs text-light-primary tracking-wider uppercase">{eyebrow}</span>
-        <h1 className="font-headline text-headline-lg text-light-on-surface text-balance">{title}</h1>
-        <p className="font-body text-body-md text-light-on-surface-variant text-pretty">{subtitle}</p>
+    <header className="flex flex-wrap items-center justify-between gap-gutter-md">
+      <div className="flex items-center gap-gutter-sm">
+        <SidebarToggle />
+        <h1 className="font-headline text-headline-md text-light-on-surface">{title}</h1>
       </div>
       <div className="flex flex-wrap items-center gap-gutter-sm">
+        <LayoutControls />
         {actions}
         <RefreshButton onRefresh={onRefresh} isRefreshing={isRefreshing} />
       </div>

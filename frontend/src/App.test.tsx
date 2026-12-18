@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as apiModule from './api';
 import { safeUrl } from './api';
 import { TicketDetailPanel } from './components/TicketDetailPanel';
+import { LayoutProvider } from './components/Layout';
 import type { DetailTab, Run, Ticket } from './types/factory';
 import { activityEntries, agentPlan, parseUnifiedDiff } from './utils/formatters';
 import { githubRepository, sourceId } from './components/AddSourceForm';
@@ -758,14 +759,67 @@ describe('ticket list and detail', () => {
 
   it('displays missing and new trackers even without a repository', async () => {
     const sources = [{ id: 'demo', kind: 'future', user: null, error: null }];
-    const view = <TicketsView {...props} tickets={[ticket, { ...second, source_id: 'old' }]} sources={sources} onSelectTicket={vi.fn()} />;
-    const { rerender } = render(view);
+    const options = { ...props, tickets: [ticket, { ...second, source_id: 'old' }], sources, onSelectTicket: vi.fn() };
+    const { rerender } = render(<TicketsView {...options} />);
     expect(screen.getByRole('button', { name: /DEMO-1.*future · demo/ })).toBeTruthy();
     await userEvent.selectOptions(screen.getByLabelText('Source'), 'old');
     expect(screen.getByRole('button', { name: /DEMO-2.*Source inconnue · old/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /DEMO-1/ })).toBeNull();
-    rerender(<TicketsView {...view.props} selectedTicketId={ticket.id} />);
+    rerender(<TicketsView {...options} selectedTicketId={ticket.id} />);
     expect(screen.getByRole('heading', { name: 'Une demande' })).toBeTruthy();
+  });
+
+  it('restores the list width after maximizing either panel and keeps the selected item reachable', async () => {
+    const api = vi.spyOn(apiModule, 'api').mockResolvedValue({});
+    const user = userEvent.setup();
+    const select = vi.fn();
+    render(
+      <LayoutProvider view="tickets" saved={{ tickets: 38, plans: 60, sidebar_closed: true }} onError={vi.fn()}>
+        <TicketsView {...props} onSelectTicket={select} />
+      </LayoutProvider>
+    );
+    const separator = () => screen.getByRole('separator');
+    const button = (name: string) => screen.getByRole('button', { name });
+    expect(separator().getAttribute('aria-valuenow')).toBe('38');
+    await user.click(button('Afficher le menu'));
+    expect(button('Masquer le menu').getAttribute('aria-expanded')).toBe('true');
+    expect(api).toHaveBeenCalledWith('/layout', 'PATCH', { sidebar_closed: false });
+    separator().focus();
+    await user.keyboard('{ArrowRight}{Enter}');
+    expect(button('Détail seul').getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(button('Vue partagée'));
+    await user.keyboard('{Enter}');
+    expect(separator().getAttribute('aria-valuenow')).toBe('40');
+    expect(api).toHaveBeenCalledWith('/layout', 'PATCH', { tickets: 40 });
+    await user.click(button('Liste seule'));
+    expect(screen.queryByRole('separator')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /DEMO-2/ }));
+    expect(select).toHaveBeenCalledWith('demo:2');
+    expect(button('Détail seul').getAttribute('aria-pressed')).toBe('true');
+    await user.click(button('Vue partagée'));
+    expect(separator().getAttribute('aria-valuenow')).toBe('40');
+  });
+
+  it('limits pointer resizing and only saves the final position', async () => {
+    const api = vi.spyOn(apiModule, 'api').mockResolvedValue({});
+    render(
+      <LayoutProvider view="tickets" onError={vi.fn()}>
+        <TicketsView {...props} onSelectTicket={vi.fn()} />
+      </LayoutProvider>
+    );
+    const separator = screen.getByRole('separator');
+    const container = screen.getByRole('region', { name: 'Espace de revue des tickets' });
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 0, 1020, 500));
+    separator.setPointerCapture = vi.fn();
+    separator.hasPointerCapture = () => true;
+    fireEvent.pointerDown(separator, { pointerId: 1, isPrimary: true, button: 0 });
+    expect(separator.setPointerCapture).toHaveBeenCalledWith(1);
+    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 1200 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('70');
+    expect(api).not.toHaveBeenCalledWith('/layout', 'PATCH', expect.anything());
+    fireEvent.pointerUp(separator, { pointerId: 1, clientX: 610 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('50');
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/layout', 'PATCH', { tickets: 50 }));
   });
 });
 

@@ -95,13 +95,13 @@ export function TicketDetailPanel({
     <div className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant flex flex-col overflow-hidden">
       <div className="p-gutter-lg sm:p-gutter-xl border-b border-light-outline-variant flex flex-col gap-gutter-md">
         <div className="flex flex-wrap items-start justify-between gap-gutter-md">
-          <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
-            <div className="flex items-center gap-gutter-sm">
+          <div className="flex flex-col gap-gutter-xs min-w-0 grow basis-48">
+            <div className="flex flex-wrap items-center gap-gutter-sm [overflow-wrap:anywhere]">
               <span className="font-mono text-mono-md text-light-on-surface font-medium">{ticket.issue.identifier}</span>
               <StatusBadge status={ticket.status} />
             </div>
             <h2 className="font-headline text-headline-md text-light-on-surface break-words">{ticket.issue.title}</h2>
-            <p className="font-body text-body-sm text-light-on-surface-variant tabular-nums break-all">{metaLine}</p>
+            <p className="font-body text-body-sm text-light-on-surface-variant tabular-nums [overflow-wrap:anywhere]">{metaLine}</p>
           </div>
           <div className="flex flex-wrap items-center gap-gutter-sm">
             <ExternalLink url={ticket.issue.url}>Ouvrir le ticket</ExternalLink>

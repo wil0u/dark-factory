@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../components/Icon';
+import { useOpenItem } from '../components/Layout';
 import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../components/common';
 import { StatusBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
@@ -60,6 +61,7 @@ export function TicketsView({
   onNewTicket,
 }: TicketsViewProps) {
   const [filters, setFilters] = useState(initialFilters);
+  const openItem = useOpenItem(onSelectTicket);
   const { board, repository, status: filter } = filters;
   const [activeTab, setActiveTab] = useState<DetailTab>('ticket');
   const catalog = useMemo(() => ticketSources(tickets, sources), [tickets, sources]);
@@ -100,11 +102,9 @@ export function TicketsView({
 
   return (
     <main className="flex-1 px-page-margin py-gutter-xl flex flex-col gap-gutter-lg">
-      <div className={opened ? 'hidden lg:contents' : 'contents'}>
+      <div className={opened ? 'hidden md:contents' : 'contents'}>
         <PageHeader
-          eyebrow="DU TICKET AU CHANGEMENT REVU"
-          title="Le prochain changement commence ici."
-          subtitle="Examinez vos tickets. Lancez ceux qui sont prêts. Gardez la main sur le résultat."
+          title="Mes tickets"
           onRefresh={onRefresh}
           isRefreshing={isRefreshing}
           actions={
@@ -194,7 +194,7 @@ export function TicketsView({
                     <button
                       key={ticket.id}
                       type="button"
-                      onClick={() => onSelectTicket(ticket.id)}
+                      onClick={() => openItem(ticket.id)}
                       aria-current={isSelected ? 'true' : undefined}
                       className={`w-full text-left px-gutter-lg py-gutter-md flex flex-col gap-gutter-xs transition-colors duration-100 ${
                         isSelected && opened
