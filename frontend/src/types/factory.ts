@@ -36,6 +36,8 @@ export interface AgentAuthentication {
 
 export interface Ticket {
   id: string;
+  /** Present only on previews outside the personal queue. */
+  assignment?: 'unassigned' | 'other';
   source_id: string;
   source_ids?: string[];
   status: TicketStatus | string;

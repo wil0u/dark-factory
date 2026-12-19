@@ -88,7 +88,9 @@ Pour aller plus loin (hooks, commandes de validation, prompt), modifier le `WORK
 
 Dans **Mes tickets**, combinez le statut avec **Source** (le board configuré) et **Dépôt** (le dossier Git local).
 Les compteurs suivent la source et le dépôt choisis. Si deux dépôts ont le même nom, leur chemin permet de les distinguer.
-Un ticket suivi par plusieurs sources apparaît une seule fois. **Réinitialiser** rétablit toute la liste.
+Un ticket suivi par plusieurs sources apparaît une seule fois. **Réinitialiser** rétablit la vue personnelle.
+
+Cochez **Inclure les tickets des autres et les tickets non assignés** pour voir aussi les autres tickets actifs des boards configurés. Ils restent en lecture seule et ne comptent pas parmi les tickets à examiner. Sur un ticket libre, **M’attribuer** demande au tracker de vous l’assigner. Si plusieurs sources le proposent, choisissez d’abord la source. Une fois l’attribution confirmée, le ticket rejoint votre liste personnelle. Le lancement reste soumis aux règles du workflow et à votre accord.
 
 Les descriptions Azure DevOps conservent leurs listes, tableaux et extraits de code. Les images et autres ressources distantes ne sont pas chargées. Le lien **Ouvrir le ticket** donne accès à la description originale.
 

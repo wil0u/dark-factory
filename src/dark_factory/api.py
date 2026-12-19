@@ -204,6 +204,14 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     async def issues():
         return [item for item in store.all("issues") if item.get("visible", True)]
 
+    @app.get("/api/v1/board/others")
+    async def other_tickets():
+        return app.state.orchestrator.other_tickets()
+
+    @app.post("/api/v1/sources/{source_id}/issues/{issue_id}/assign")
+    async def assign_to_me(source_id: str, issue_id: str):
+        return await app.state.orchestrator.assign_to_me(source_id, issue_id)
+
     @app.get("/api/v1/issues/{issue_id}")
     async def issue(issue_id: str):
         value = store.get("issues", issue_id)

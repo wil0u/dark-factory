@@ -131,6 +131,19 @@ class HTTPTracker:
                 raise FactoryError(code, f"{message} (HTTP {status})") from exc
             raise
 
+    async def assign(self, issue, method, path, **kwargs):
+        updated, _ = await self.write(
+            method,
+            path,
+            denied="The token cannot assign tickets on this tracker",
+            refused=("assignment_failed", "The tracker refused the assignment"),
+            **kwargs,
+        )
+        result = self.normalize_records([updated], strict=True)
+        if not result or result[0].id != issue.id or result[0].assignee_id != str(self._user["id"]):
+            raise FactoryError("assignment_failed", "The tracker did not confirm the assignment")
+        return result[0]
+
     async def comment(self, path, **kwargs):
         """Posts a comment on a ticket."""
         created, _ = await self.write(
@@ -265,6 +278,7 @@ class GitLabAdapter(HTTPTracker):
             and not item.get("blocked", False)
             and (not columns or bool(columns & normalize(labels))),
             assignee_id=str(self._user["id"]) if own else None,
+            unassigned=item.get("assignees") == [],
             url=item.get("web_url"),
             board_url=(
                 item.get("web_url", "").split("/-/issues/")[0] or f"{self.url}/{self.provider['project']}"
@@ -296,6 +310,14 @@ class GitLabAdapter(HTTPTracker):
         if not issue:
             raise FactoryError("issue_out_of_scope", "The issue was created but is outside the board scope")
         return issue[0]
+
+    async def assign_to_me(self, issue):
+        return await self.assign(
+            issue,
+            "PUT",
+            f"{self.root}/issues/{issue.native_ref['iid']}",
+            json={"assignee_ids": [self._user["id"]]},
+        )
 
     async def comment_issue(self, issue, body):
         ref = issue.native_ref
@@ -452,6 +474,14 @@ class GitHubAdapter(HTTPTracker):
             raise FactoryError("issue_create_error", "Issues are disabled on this repository")
         return self.normalize_records([created], strict=True)[0]
 
+    async def assign_to_me(self, issue):
+        return await self.assign(
+            issue,
+            "POST",
+            f"{self.root}/issues/{issue.native_ref['number']}/assignees",
+            json={"assignees": [self._user["login"]]},
+        )
+
     async def comment_issue(self, issue, body):
         number = quote(str(issue.native_ref["number"]), safe="")
         created = await self.comment(f"{self.root}/issues/{number}/comments", json={"body": body})
@@ -493,6 +523,7 @@ class GitHubAdapter(HTTPTracker):
             priority=None,
             dispatchable=own and (not wanted or bool(wanted & normalize(labels))),
             assignee_id=str(self._user["id"]) if own else None,
+            unassigned=item.get("assignees") == [],
             url=item.get("html_url"),
             board_url=self._scope.get("html_url", "") + "/issues",
             labels=labels,
@@ -648,6 +679,23 @@ class AzureAdapter(HTTPTracker):
             raise FactoryError("issue_out_of_scope", "The work item was created outside the team's board")
         return issue[0]
 
+    async def assign_to_me(self, issue):
+        revision = issue.native_ref.get("revision")
+        identity = self.identity()
+        if not identity or revision is None:
+            raise FactoryError("assignment_failed", "Missing Azure DevOps identity or work item revision")
+        return await self.assign(
+            issue,
+            "PATCH",
+            f"{self.root}/_apis/wit/workitems/{issue.native_ref['work_item_id']}",
+            params={"api-version": "7.1"},
+            headers={"Content-Type": "application/json-patch+json"},
+            json=[
+                {"op": "test", "path": "/rev", "value": revision},
+                {"op": "add", "path": "/fields/System.AssignedTo", "value": identity},
+            ],
+        )
+
     async def comment_issue(self, issue, body):
         native_id = quote(str(issue.native_ref["work_item_id"]), safe="")
         await self.comment(
@@ -696,7 +744,10 @@ class AzureAdapter(HTTPTracker):
             description=fields.get("System.Description"),
             priority=optional_priority(fields.get("Microsoft.VSTS.Common.Priority")),
             dispatchable=own and (not columns or str(column).strip().lower() in columns),
-            assignee_id=str(assigned.get("id")) if isinstance(assigned, dict) else None,
+            assignee_id=str(self._user["id"])
+            if own
+            else (assigned.get("id") if isinstance(assigned, dict) else None),
+            unassigned=not assigned,
             url=f"{self.url}{self.root}/_workitems/edit/{native_id}",
             board_url=f"{self.url}{self.team_root}/_boards/board/t/"
             + quote(str(self.provider["team"]), safe="")

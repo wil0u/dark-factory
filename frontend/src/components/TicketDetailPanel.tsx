@@ -2,7 +2,8 @@ import type { DetailTab, Plan, Run, Ticket } from '../types/factory';
 import { ACTIVE_STATUSES, formatDuration, modeLabel, runDurationSec } from '../utils/formatters';
 import { Icon } from './Icon';
 import type { PlanHandlers } from './plan/PlanDetailPanel';
-import { StatusBadge } from './StatusBadge';
+import { TicketBadge } from './StatusBadge';
+import { AssignmentActions } from './ticket/AssignmentActions';
 import { DecisionActions, type Decision } from './ticket/DecisionActions';
 import { ExternalLink } from './ticket/links';
 import { ActivityTab, DiffTab, ResultTab, TicketTab } from './ticket/tabs';
@@ -16,6 +17,8 @@ interface TicketDetailPanelProps {
   ticket: Ticket | null;
   sourceKind?: string | null;
   sourceLabel?: string;
+  assignmentSource?: string;
+  onAssigned?: (ticket: Ticket) => Promise<void>;
   /** The ticket's run as listed by /runs; the panel loads its details and events itself. */
   runSummary?: Run;
   /** Bumped when the backend reports activity for this run. */
@@ -43,9 +46,11 @@ export function TicketDetailPanel({
   ticket,
   sourceKind,
   sourceLabel,
+  assignmentSource,
+  onAssigned,
   runSummary,
   runTick = 0,
-  activeTab,
+  activeTab: requestedTab,
   onTabChange,
   globalExecutionMode,
   variant,
@@ -77,6 +82,7 @@ export function TicketDetailPanel({
   }
 
   const effectiveMode = run?.execution_mode || globalExecutionMode;
+  const activeTab = ticket.assignment ? 'ticket' : requestedTab;
   const freshRun = Boolean(run && ((run.execution_mode || 'podman') !== globalExecutionMode || run.workspace_removed));
   const duration = formatDuration(runDurationSec(run, now));
   const branch = run?.workspace?.branch || run?.artifacts?.branch;
@@ -99,7 +105,7 @@ export function TicketDetailPanel({
           <div className="flex flex-col gap-gutter-xs min-w-0 grow basis-48">
             <div className="flex flex-wrap items-center gap-gutter-sm [overflow-wrap:anywhere]">
               <span className="font-mono text-mono-md text-light-on-surface font-medium">{ticket.issue.identifier}</span>
-              <StatusBadge status={ticket.status} />
+              <TicketBadge ticket={ticket} />
             </div>
             <h2 className="font-headline text-headline-md text-light-on-surface break-words">{ticket.issue.title}</h2>
             <p className="font-body text-body-sm text-light-on-surface-variant tabular-nums [overflow-wrap:anywhere]">{metaLine}</p>
@@ -118,7 +124,9 @@ export function TicketDetailPanel({
           className="flex items-start gap-gutter-md px-gutter-md py-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-low text-light-on-surface"
         >
           <Icon name="info" className="text-light-primary mt-0.5" />
-          <p className="font-body text-body-sm text-light-on-surface-variant">{modeBannerText}</p>
+          <p className="font-body text-body-sm text-light-on-surface-variant">
+            {ticket.assignment ? 'Seuls les tickets qui vous sont assignés peuvent être lancés.' : modeBannerText}
+          </p>
         </div>
       </div>
 
@@ -128,7 +136,7 @@ export function TicketDetailPanel({
           aria-label="Sections du ticket"
           className="flex items-center gap-gutter-xl border-b border-light-outline-variant overflow-x-auto"
         >
-          {TABS.map((tab) => {
+          {TABS.filter((tab) => !ticket.assignment || tab.id === 'ticket').map((tab) => {
             const isSelected = activeTab === tab.id;
             return (
               <button
@@ -164,9 +172,11 @@ export function TicketDetailPanel({
         {activeTab === 'activite' && <ActivityTab run={run} detail={detail} duration={duration} />}
       </div>
 
-      {planHandlers && !active && <TicketPlanRow ticket={ticket} plans={plans} busy={busy} handlers={planHandlers} />}
+      {!ticket.assignment && planHandlers && !active && <TicketPlanRow ticket={ticket} plans={plans} busy={busy} handlers={planHandlers} />}
 
-      <DecisionActions
+      {ticket.assignment ? (
+        <AssignmentActions key={ticket.id} ticket={ticket} source={assignmentSource} onAssigned={onAssigned} />
+      ) : <DecisionActions
         key={ticket.id}
         ticket={ticket}
         run={run}
@@ -177,7 +187,7 @@ export function TicketDetailPanel({
         decide={(action, message, model) =>
           model ? onDecision(ticket, action, message, model) : onDecision(ticket, action, message)
         }
-      />
+      />}
     </div>
   );
 }

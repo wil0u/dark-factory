@@ -802,6 +802,35 @@ describe('ticket list and detail', () => {
     expect(screen.getByText('1 en cours')).toBeTruthy();
   });
 
+  it('opts into board previews, keeps personal counts and assigns only free tickets', async () => {
+    const free: Ticket = { ...second, source_ids: ['demo'], assignment: 'unassigned', eligible: false };
+    const taken: Ticket = { ...free, id: 'demo:3', assignment: 'other', issue: { ...free.issue, identifier: 'DEMO-3' } };
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path) =>
+      path === '/board/others' ? [free, taken] : second
+    );
+    const user = userEvent.setup();
+    const onAssigned = vi.fn(async () => {});
+    const onSelectTicket = vi.fn();
+    const options = { ...props, tickets: [ticket], onSelectTicket, onAssigned };
+    const { rerender } = render(<TicketsView {...options} />);
+    const toggle = screen.getByRole('checkbox', { name: /Inclure les tickets/ });
+    expect(api).not.toHaveBeenCalledWith('/board/others');
+    expect(screen.getByText('Tous (1)')).toBeTruthy();
+    await user.click(toggle);
+    expect(await screen.findByText('Tous (3)')).toBeTruthy();
+    expect(screen.getByText('À examiner (1)')).toBeTruthy();
+    rerender(<TicketsView {...options} selectedTicketId={taken.id} />);
+    expect(screen.queryByRole('button', { name: 'M’attribuer' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Accepter et lancer/ })).toBeNull();
+    rerender(<TicketsView {...options} selectedTicketId={free.id} />);
+    await user.click(screen.getByRole('button', { name: 'M’attribuer' }));
+    expect(api).toHaveBeenCalledWith('/sources/demo/issues/demo%3A2/assign', 'POST');
+    expect(onAssigned).toHaveBeenCalledWith(second);
+    await user.click(toggle);
+    expect(onSelectTicket).toHaveBeenCalledWith(null);
+    expect(screen.getByText('Tous (1)')).toBeTruthy();
+  });
+
   it('displays missing and new trackers even without a repository', async () => {
     const sources = [{ id: 'demo', kind: 'future', user: null, error: null }];
     const options = { ...props, tickets: [ticket, { ...second, source_id: 'old' }], sources, onSelectTicket: vi.fn() };

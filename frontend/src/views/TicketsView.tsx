@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../api';
 import { Icon } from '../components/Icon';
 import { useOpenItem } from '../components/Layout';
 import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../components/common';
-import { StatusBadge } from '../components/StatusBadge';
+import { TicketBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
 import { TicketDetailPanel, type Decision } from '../components/TicketDetailPanel';
 import type { DetailTab, FactoryState, Plan, Run, Ticket } from '../types/factory';
@@ -29,21 +30,22 @@ interface TicketsViewProps {
   plans?: Plan[];
   planHandlers?: PlanHandlers;
   onNewTicket?: () => void;
+  onAssigned?: (ticket: Ticket) => Promise<void>;
 }
 
 type TicketFilter = 'all' | 'examiner' | 'revoir';
 
 function matchesStatus(ticket: Ticket, filter: TicketFilter) {
-  if (filter === 'examiner') return TO_EXAMINE_STATUSES.includes(ticket.status);
+  if (filter === 'examiner') return !ticket.assignment && TO_EXAMINE_STATUSES.includes(ticket.status);
   if (filter === 'revoir') return ticket.status === 'awaiting_review';
   return true;
 }
 
-const initialFilters = { board: '', repository: '', status: 'all' as TicketFilter };
+const initialFilters = { board: '', repository: '', status: 'all' as TicketFilter, includeOthers: false };
 const selectClass = 'min-w-0 flex-1 w-full px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest font-body text-body-md';
 
 export function TicketsView({
-  tickets,
+  tickets: personal,
   sources,
   runs,
   runTicks,
@@ -59,10 +61,36 @@ export function TicketsView({
   plans,
   planHandlers,
   onNewTicket,
+  onAssigned,
 }: TicketsViewProps) {
   const [filters, setFilters] = useState(initialFilters);
   const openItem = useOpenItem(onSelectTicket);
-  const { board, repository, status: filter } = filters;
+  const { board, repository, status: filter, includeOthers } = filters;
+  const [others, setOthers] = useState<Ticket[]>([]);
+  const [boardError, setBoardError] = useState('');
+  useEffect(() => {
+    setBoardError('');
+    if (!includeOthers) {
+      setOthers([]);
+      return;
+    }
+    let active = true;
+    api<Ticket[]>('/board/others').then(
+      (items) => { if (active) setOthers(items); },
+      () => {
+        if (active) {
+          setOthers([]);
+          setBoardError('Impossible de charger les autres tickets. Actualisez le tableau.');
+        }
+      }
+    );
+    return () => { active = false; };
+  }, [includeOthers, personal]);
+  const tickets = useMemo(() => {
+    if (!includeOthers) return personal;
+    const mine = new Set(personal.map((ticket) => ticket.id));
+    return [...personal, ...others.filter((ticket) => !mine.has(ticket.id))];
+  }, [includeOthers, personal, others]);
   const [activeTab, setActiveTab] = useState<DetailTab>('ticket');
   const catalog = useMemo(() => ticketSources(tickets, sources), [tickets, sources]);
   const scoped = useMemo(() => tickets.filter((t) => catalog.matches(t, board, repository)), [tickets, catalog, board, repository]);
@@ -81,7 +109,8 @@ export function TicketsView({
   function changeFilters(change: Partial<typeof filters>) {
     const next = { ...filters, ...change };
     const current = tickets.find((t) => t.id === selectedTicketId);
-    if (current && (!catalog.matches(current, next.board, next.repository) || !matchesStatus(current, next.status))) {
+    if (current && ((!next.includeOthers && current.assignment) ||
+        !catalog.matches(current, next.board, next.repository) || !matchesStatus(current, next.status))) {
       onSelectTicket(null);
     }
     setFilters(next);
@@ -104,7 +133,7 @@ export function TicketsView({
     <main className="flex-1 px-page-margin py-gutter-xl flex flex-col gap-gutter-lg">
       <div className={opened ? 'hidden md:contents' : 'contents'}>
         <PageHeader
-          title="Mes tickets"
+          title={includeOthers ? 'Tickets du tableau' : 'Mes tickets'}
           onRefresh={onRefresh}
           isRefreshing={isRefreshing}
           actions={
@@ -148,6 +177,12 @@ export function TicketsView({
                   {catalog.repositories.map(({ path, label }) => <option key={path} value={path}>{label}</option>)}
                 </select>
               </div>
+              <label className="flex items-center gap-gutter-sm cursor-pointer font-label text-label-lg">
+                <input type="checkbox" className="accent-light-primary" checked={includeOthers}
+                  onChange={(event) => changeFilters({ includeOthers: event.target.checked })} />
+                Inclure les tickets des autres et les tickets non assignés
+              </label>
+              {boardError && <p role="alert" className="text-status-error-fg text-body-sm">{boardError}</p>}
               <div role="group" aria-label="Filtrer les tickets" className="flex flex-wrap items-center gap-gutter-xs">
                 <FilterButton selected={filter === 'all'} onClick={() => changeFilters({ status: 'all' })}>
                   Tous ({counts.total})
@@ -158,7 +193,7 @@ export function TicketsView({
                 <FilterButton selected={filter === 'revoir'} onClick={() => changeFilters({ status: 'revoir' })}>
                   À revoir ({counts.revoir})
                 </FilterButton>
-                {(board || repository || filter !== 'all') && (
+                {(board || repository || filter !== 'all' || includeOthers) && (
                   <button type="button" className="ml-auto font-label text-label-md text-light-primary hover:underline" onClick={() => changeFilters(initialFilters)}>
                     Réinitialiser
                   </button>
@@ -206,7 +241,7 @@ export function TicketsView({
                     >
                       <div className="flex items-center justify-between gap-gutter-sm">
                         <span className="font-mono text-mono-sm text-light-on-surface font-medium">{ticket.issue.identifier}</span>
-                        <StatusBadge status={ticket.status} />
+                        <TicketBadge ticket={ticket} />
                       </div>
                       <p className="font-title text-title-sm text-light-on-surface break-words">{ticket.issue.title}</p>
                       <div className="font-body text-body-sm text-light-on-surface-variant [overflow-wrap:anywhere]">
@@ -222,6 +257,8 @@ export function TicketsView({
         detail={
           <TicketDetailPanel
             ticket={selectedTicket}
+            assignmentSource={board || (selectedTicket?.source_ids?.length === 1 ? selectedTicket.source_id : undefined)}
+            onAssigned={onAssigned}
             sourceKind={sources?.find((source) => source.id === selectedTicket?.source_id)?.kind}
             sourceLabel={selectedTicket ? catalog.describe(selectedTicket) : undefined}
             runSummary={selectedTicket?.run_id ? runs[selectedTicket.run_id] : undefined}
