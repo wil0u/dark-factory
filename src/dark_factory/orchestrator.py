@@ -303,6 +303,21 @@ class Orchestrator:
             await self.configure_sources()
         self.wake.set()
 
+    async def update_source_color(self, source_id: str, color: str | None) -> Settings:
+        async with self.lock:
+            index = next((i for i, source in enumerate(self.settings.sources) if source.id == source_id), None)
+            if index is None:
+                raise FactoryError("source_not_found", f"Unknown source: {source_id}")
+            sources = list(self.settings.sources)
+            updated_source = sources[index].model_copy(update={"color": color})
+            sources[index] = updated_source
+            self.settings = self.settings.model_copy(update={"sources": sources})
+            self.store.save_settings(self.settings)
+            if source_id in self.sources:
+                self.sources[source_id]["source"] = updated_source
+            await self.emit({"event": "source_updated", "source_id": source_id, "color": color})
+            return self.settings
+
     async def loop(self):
         while True:
             try:
@@ -1069,6 +1084,7 @@ class Orchestrator:
     def state(self):
         retrying = self.store.find("runs", "status", ["retrying"])
         repositories = {source.id: source.repository or None for source in self.settings.sources}
+        colors = {source.id: source.color for source in self.settings.sources}
         return {
             "generated_at": now(),
             "demo": self.demo,
@@ -1087,6 +1103,7 @@ class Orchestrator:
                 {
                     "id": key,
                     "repository": repositories.get(key),
+                    "color": colors.get(key),
                     "user": entry["user"],
                     "error": entry["error"] or entry["workflow"].error,
                     "can_create": bool(getattr(entry["adapter"], "can_create", False)),
@@ -1098,6 +1115,7 @@ class Orchestrator:
                 {
                     "id": key,
                     "repository": repositories.get(key),
+                    "color": colors.get(key),
                     "user": None,
                     "error": error,
                     "kind": None,

@@ -23,6 +23,7 @@ import { ActivityLog, AgentPlanSteps, ResultTab } from './components/ticket/tabs
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  window.history.replaceState(null, '', '/');
 });
 
 const ticket: Ticket = {
@@ -459,6 +460,7 @@ describe('add source form', () => {
       active_states: [],
       terminal_states: [],
       active_filter: [],
+      color: '#2563eb',
     };
     expect(api).toHaveBeenCalledWith('/sources/check', 'POST', body);
 
@@ -782,12 +784,12 @@ describe('ticket list and detail', () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(<TicketsView {...props} tickets={[ticket, shared, other]} sources={sources} selectedTicketId={ticket.id} onSelectTicket={onSelect} />);
-    const board = screen.getByRole('combobox', { name: 'Source' });
+    const sourceFilter = screen.getByRole('group', { name: 'Filtrer par source' });
     const repo = screen.getByRole('combobox', { name: 'Dépôt' });
     expect(within(repo).getAllByRole('option')).toHaveLength(3);
     expect(within(repo).getByRole('option', { name: '/one/app' })).toBeTruthy();
     expect(within(repo).getByRole('option', { name: 'C:\\two\\app' })).toBeTruthy();
-    await user.selectOptions(board, 'team');
+    await user.click(within(sourceFilter).getByRole('button', { name: /^team/ }));
     expect(onSelect).toHaveBeenCalledWith(null);
     expect(screen.getByRole('button', { name: /DEMO-2.*Azure DevOps · team/ })).toBeTruthy();
     expect(screen.getByText('Tous (1)')).toBeTruthy();
@@ -836,7 +838,7 @@ describe('ticket list and detail', () => {
     const options = { ...props, tickets: [ticket, { ...second, source_id: 'old' }], sources, onSelectTicket: vi.fn() };
     const { rerender } = render(<TicketsView {...options} />);
     expect(screen.getByRole('button', { name: /DEMO-1.*future · demo/ })).toBeTruthy();
-    await userEvent.selectOptions(screen.getByLabelText('Source'), 'old');
+    await userEvent.click(within(screen.getByRole('group', { name: 'Filtrer par source' })).getByRole('button', { name: /^old/ }));
     expect(screen.getByRole('button', { name: /DEMO-2.*Source inconnue · old/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /DEMO-1/ })).toBeNull();
     rerender(<TicketsView {...options} selectedTicketId={ticket.id} />);

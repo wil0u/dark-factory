@@ -1,15 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { api } from '../api';
 import { Icon } from '../components/Icon';
 import { useOpenItem } from '../components/Layout';
 import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../components/common';
+import { SourceBadge } from '../components/SourceBadge';
+import { SourceFilter } from '../components/SourceFilter';
 import { TicketBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
 import { TicketDetailPanel, type Decision } from '../components/TicketDetailPanel';
 import type { DetailTab, FactoryState, Plan, Run, Ticket } from '../types/factory';
 import type { PlanHandlers } from '../components/plan/PlanDetailPanel';
 import { ACTIVE_STATUSES, TO_EXAMINE_STATUSES } from '../utils/formatters';
-import { ticketSources } from '../utils/ticketSources';
+import { resolveSourceColor } from '../utils/sourceColors';
+import { readSourcesFromSearch, syncSourcesToUrl } from '../utils/sourceQueryParams';
+import { ticketSourceIds, ticketSources } from '../utils/ticketSources';
 
 interface TicketsViewProps {
   tickets: Ticket[];
@@ -41,8 +45,22 @@ function matchesStatus(ticket: Ticket, filter: TicketFilter) {
   return true;
 }
 
-const initialFilters = { board: '', repository: '', status: 'all' as TicketFilter, includeOthers: false };
-const selectClass = 'min-w-0 flex-1 w-full px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest font-body text-body-md';
+interface FiltersState {
+  selectedSources: string[];
+  repository: string;
+  status: TicketFilter;
+  includeOthers: boolean;
+}
+
+const emptyFilters: FiltersState = {
+  selectedSources: [],
+  repository: '',
+  status: 'all',
+  includeOthers: false,
+};
+
+const selectClass =
+  'min-w-0 flex-1 w-full px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest font-body text-body-md';
 
 export function TicketsView({
   tickets: personal,
@@ -63,11 +81,28 @@ export function TicketsView({
   onNewTicket,
   onAssigned,
 }: TicketsViewProps) {
-  const [filters, setFilters] = useState(initialFilters);
+  const [filters, setFilters] = useState<FiltersState>(() => ({
+    ...emptyFilters,
+    selectedSources: typeof window !== 'undefined' ? readSourcesFromSearch(window.location.search) : [],
+  }));
   const openItem = useOpenItem(onSelectTicket);
-  const { board, repository, status: filter, includeOthers } = filters;
+  const { selectedSources, repository, status: filter, includeOthers } = filters;
   const [others, setOthers] = useState<Ticket[]>([]);
   const [boardError, setBoardError] = useState('');
+
+  useEffect(() => {
+    const onPopState = () => {
+      const fromUrl = readSourcesFromSearch(window.location.search);
+      setFilters((prev) =>
+        prev.selectedSources.join(',') === fromUrl.join(',')
+          ? prev
+          : { ...prev, selectedSources: fromUrl }
+      );
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   useEffect(() => {
     setBoardError('');
     if (!includeOthers) {
@@ -76,7 +111,9 @@ export function TicketsView({
     }
     let active = true;
     api<Ticket[]>('/board/others').then(
-      (items) => { if (active) setOthers(items); },
+      (items) => {
+        if (active) setOthers(items);
+      },
       () => {
         if (active) {
           setOthers([]);
@@ -84,16 +121,23 @@ export function TicketsView({
         }
       }
     );
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [includeOthers, personal]);
+
   const tickets = useMemo(() => {
     if (!includeOthers) return personal;
     const mine = new Set(personal.map((ticket) => ticket.id));
     return [...personal, ...others.filter((ticket) => !mine.has(ticket.id))];
   }, [includeOthers, personal, others]);
+
   const [activeTab, setActiveTab] = useState<DetailTab>('ticket');
   const catalog = useMemo(() => ticketSources(tickets, sources), [tickets, sources]);
-  const scoped = useMemo(() => tickets.filter((t) => catalog.matches(t, board, repository)), [tickets, catalog, board, repository]);
+  const scoped = useMemo(
+    () => tickets.filter((t) => catalog.matches(t, selectedSources, repository)),
+    [tickets, catalog, selectedSources, repository]
+  );
 
   const counts = useMemo(
     () => ({
@@ -105,15 +149,47 @@ export function TicketsView({
     [scoped]
   );
 
+  const sourceFilterOptions = useMemo(() => {
+    const statusAndRepoTickets = tickets.filter(
+      (ticket) => matchesStatus(ticket, filter) && catalog.matches(ticket, [], repository)
+    );
+    return catalog.boards.map((board) => ({
+      ...board,
+      count: statusAndRepoTickets.filter((ticket) => catalog.matches(ticket, [board.id], repository)).length,
+    }));
+  }, [tickets, catalog, filter, repository]);
+
   const filteredTickets = scoped.filter((t) => matchesStatus(t, filter));
-  function changeFilters(change: Partial<typeof filters>) {
+  const hasActiveFilters = Boolean(
+    selectedSources.length > 0 || repository || filter !== 'all' || includeOthers
+  );
+
+  function changeFilters(change: Partial<FiltersState>) {
     const next = { ...filters, ...change };
     const current = tickets.find((t) => t.id === selectedTicketId);
-    if (current && ((!next.includeOthers && current.assignment) ||
-        !catalog.matches(current, next.board, next.repository) || !matchesStatus(current, next.status))) {
+    if (
+      current &&
+      ((!next.includeOthers && current.assignment) ||
+        !catalog.matches(current, next.selectedSources, next.repository) ||
+        !matchesStatus(current, next.status))
+    ) {
       onSelectTicket(null);
     }
+    if (change.selectedSources !== undefined) {
+      syncSourcesToUrl(next.selectedSources);
+    }
     setFilters(next);
+  }
+
+  function toggleSource(sourceId: string) {
+    const next = selectedSources.includes(sourceId)
+      ? selectedSources.filter((id) => id !== sourceId)
+      : [...selectedSources, sourceId];
+    changeFilters({ selectedSources: next });
+  }
+
+  function resetFilters() {
+    changeFilters(emptyFilters);
   }
 
   const selectedTicket =
@@ -125,9 +201,16 @@ export function TicketsView({
   // A new route (e.g. after creating a ticket) may point outside the current filters.
   const previousId = useRef(selectedTicketId);
   useEffect(() => {
-    if (previousId.current !== selectedTicketId && selectedTicketId && !opened) setFilters(initialFilters);
+    if (previousId.current !== selectedTicketId && selectedTicketId && !opened) {
+      syncSourcesToUrl([]);
+      setFilters(emptyFilters);
+    }
     previousId.current = selectedTicketId;
   }, [selectedTicketId, opened]);
+
+  const selectedSourceColor = selectedTicket
+    ? resolveSourceColor(selectedTicket.source_id, catalog.byId)
+    : undefined;
 
   return (
     <main className="flex-1 px-page-margin py-gutter-xl flex flex-col gap-gutter-lg">
@@ -167,19 +250,34 @@ export function TicketsView({
         list={
           <div className={listCardClass}>
             <div className="px-gutter-lg py-gutter-md border-b border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-sm">
+              <SourceFilter
+                sources={sourceFilterOptions}
+                selected={selectedSources}
+                onToggle={toggleSource}
+                onClear={() => changeFilters({ selectedSources: [] })}
+              />
               <div className="flex items-center gap-gutter-sm">
-                <select aria-label="Source" className={selectClass} value={board} onChange={(event) => changeFilters({ board: event.target.value })}>
-                  <option value="">Toutes les sources</option>
-                  {catalog.boards.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-                </select>
-                <select aria-label="Dépôt" className={selectClass} value={repository} onChange={(event) => changeFilters({ repository: event.target.value })}>
+                <select
+                  aria-label="Dépôt"
+                  className={selectClass}
+                  value={repository}
+                  onChange={(event) => changeFilters({ repository: event.target.value })}
+                >
                   <option value="">Tous les dépôts</option>
-                  {catalog.repositories.map(({ path, label }) => <option key={path} value={path}>{label}</option>)}
+                  {catalog.repositories.map(({ path, label }) => (
+                    <option key={path} value={path}>
+                      {label}
+                    </option>
+                  ))}
                 </select>
               </div>
               <label className="flex items-center gap-gutter-sm cursor-pointer font-label text-label-lg">
-                <input type="checkbox" className="accent-light-primary" checked={includeOthers}
-                  onChange={(event) => changeFilters({ includeOthers: event.target.checked })} />
+                <input
+                  type="checkbox"
+                  className="accent-light-primary"
+                  checked={includeOthers}
+                  onChange={(event) => changeFilters({ includeOthers: event.target.checked })}
+                />
                 Inclure les tickets des autres et les tickets non assignés
               </label>
               {boardError && <p role="alert" className="text-status-error-fg text-body-sm">{boardError}</p>}
@@ -193,8 +291,12 @@ export function TicketsView({
                 <FilterButton selected={filter === 'revoir'} onClick={() => changeFilters({ status: 'revoir' })}>
                   À revoir ({counts.revoir})
                 </FilterButton>
-                {(board || repository || filter !== 'all' || includeOthers) && (
-                  <button type="button" className="ml-auto font-label text-label-md text-light-primary hover:underline" onClick={() => changeFilters(initialFilters)}>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    className="ml-auto font-label text-label-md text-light-primary hover:underline"
+                    onClick={resetFilters}
+                  >
                     Réinitialiser
                   </button>
                 )}
@@ -209,45 +311,83 @@ export function TicketsView({
                   </p>
                   <p className="font-body text-body-sm text-light-on-surface-variant">
                     {tickets.length
-                      ? 'Modifiez le filtre ci-dessus pour consulter les autres tickets.'
+                      ? selectedSources.length > 0
+                        ? `Aucun ticket ne correspond aux filtres actifs (source${selectedSources.length > 1 ? 's' : ''} : ${selectedSources.join(', ')}).`
+                        : 'Modifiez le filtre ci-dessus pour consulter les autres tickets.'
                       : 'Ajoutez une source dans Configuration ou lancez le mode démonstration.'}
                   </p>
-                  {!tickets.length && (
+                  {tickets.length > 0 && hasActiveFilters ? (
                     <button
                       type="button"
-                      onClick={onGoToConfiguration}
+                      onClick={resetFilters}
                       className="mt-gutter-sm inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md hover:bg-light-surface-container-low"
                     >
-                      Configurer une source
+                      Réinitialiser les filtres
                     </button>
+                  ) : (
+                    !tickets.length && (
+                      <button
+                        type="button"
+                        onClick={onGoToConfiguration}
+                        className="mt-gutter-sm inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md hover:bg-light-surface-container-low"
+                      >
+                        Configurer une source
+                      </button>
+                    )
                   )}
                 </div>
               ) : (
                 filteredTickets.map((ticket) => {
                   const isSelected = selectedTicket?.id === ticket.id;
+                  const ids = ticketSourceIds(ticket);
+                  const primaryColor = resolveSourceColor(ids[0], catalog.byId);
                   return (
-                    <button
+                    <div
                       key={ticket.id}
-                      type="button"
-                      onClick={() => openItem(ticket.id)}
-                      aria-current={isSelected ? 'true' : undefined}
-                      className={`w-full text-left px-gutter-lg py-gutter-md flex flex-col gap-gutter-xs transition-colors duration-100 ${
+                      data-ticket-id={ticket.id}
+                      data-source-color={primaryColor}
+                      style={{ '--source-color': primaryColor } as CSSProperties}
+                      className={`ticket-source-accent relative px-gutter-lg py-gutter-md flex flex-col gap-gutter-xs transition-colors duration-100 ${
                         isSelected && opened
-                          ? 'bg-light-secondary-container/35 border-l-2 border-light-primary'
+                          ? 'bg-light-secondary-container/35'
                           : isSelected
-                            ? 'hover:bg-light-surface-container-low lg:bg-light-secondary-container/35 lg:border-l-2 lg:border-light-primary'
+                            ? 'hover:bg-light-surface-container-low lg:bg-light-secondary-container/35'
                             : 'hover:bg-light-surface-container-low'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-gutter-sm">
-                        <span className="font-mono text-mono-sm text-light-on-surface font-medium">{ticket.issue.identifier}</span>
-                        <TicketBadge ticket={ticket} />
+                      <button
+                        type="button"
+                        onClick={() => openItem(ticket.id)}
+                        aria-current={isSelected ? 'true' : undefined}
+                        className="w-full text-left flex flex-col gap-gutter-xs after:absolute after:inset-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary"
+                      >
+                        <div className="flex items-center justify-between gap-gutter-sm">
+                          <span className="font-mono text-mono-sm text-light-on-surface font-medium">
+                            {ticket.issue.identifier}
+                          </span>
+                          <TicketBadge ticket={ticket} />
+                        </div>
+                        <p className="font-title text-title-sm text-light-on-surface break-words">{ticket.issue.title}</p>
+                        <span className="sr-only">
+                          {catalog.describe(ticket)} · {ticket.issue.state}
+                        </span>
+                      </button>
+                      <div className="flex flex-wrap items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant [overflow-wrap:anywhere]">
+                        {ids.map((srcId) => (
+                          <SourceBadge
+                            key={srcId}
+                            sourceId={srcId}
+                            kind={catalog.byId.get(srcId)?.kind}
+                            color={resolveSourceColor(srcId, catalog.byId)}
+                            tooltip={catalog.describeSource(srcId)}
+                            active={selectedSources.includes(srcId)}
+                            onClick={() => toggleSource(srcId)}
+                            className="relative z-10"
+                          />
+                        ))}
+                        <span>{ticket.issue.state}</span>
                       </div>
-                      <p className="font-title text-title-sm text-light-on-surface break-words">{ticket.issue.title}</p>
-                      <div className="font-body text-body-sm text-light-on-surface-variant [overflow-wrap:anywhere]">
-                        {catalog.describe(ticket)} · {ticket.issue.state}
-                      </div>
-                    </button>
+                    </div>
                   );
                 })
               )}
@@ -257,9 +397,16 @@ export function TicketsView({
         detail={
           <TicketDetailPanel
             ticket={selectedTicket}
-            assignmentSource={board || (selectedTicket?.source_ids?.length === 1 ? selectedTicket.source_id : undefined)}
+            assignmentSource={
+              selectedSources.length === 1
+                ? selectedSources[0]
+                : selectedTicket?.source_ids?.length === 1
+                  ? selectedTicket.source_id
+                  : undefined
+            }
             onAssigned={onAssigned}
-            sourceKind={sources?.find((source) => source.id === selectedTicket?.source_id)?.kind}
+            sourceKind={selectedTicket ? catalog.byId.get(selectedTicket.source_id)?.kind : undefined}
+            sourceColor={selectedSourceColor}
             sourceLabel={selectedTicket ? catalog.describe(selectedTicket) : undefined}
             runSummary={selectedTicket?.run_id ? runs[selectedTicket.run_id] : undefined}
             runTick={selectedTicket?.run_id ? runTicks[selectedTicket.run_id] : 0}

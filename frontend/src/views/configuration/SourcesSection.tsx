@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { api } from '../../api';
 import { AddSourceForm, BUILTIN_AGENTS, type BuiltInAgentId } from '../../components/AddSourceForm';
 import { Icon } from '../../components/Icon';
 import { useSourceModels } from '../../components/ModelPicker';
+import { SourceBadge } from '../../components/SourceBadge';
+import { SourceColorPicker } from '../../components/SourceColorPicker';
 import type { FactoryState, SavedSecret, Settings, Ticket } from '../../types/factory';
+import { buildSourcesById, normalizeHexColor, resolveSourceColor } from '../../utils/sourceColors';
 import { DIRTY_HINT, FeedbackLine, KIND_LABELS, Section, message, type Feedback } from './shared';
 
 type Verification =
@@ -29,6 +32,9 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [updatingAgent, setUpdatingAgent] = useState<string | null>(null);
+  const [editingColorId, setEditingColorId] = useState<string | null>(null);
+  const [draftColor, setDraftColor] = useState<string>('');
+  const [savingColorId, setSavingColorId] = useState<string | null>(null);
   const [sourcesFeedback, setSourcesFeedback] = useState<Feedback>(null);
   const [addFeedback, setAddFeedback] = useState<Feedback>(null);
   const show = onSettings;
@@ -114,6 +120,26 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
     }
   };
 
+  const saveSourceColor = async (sourceId: string, color: string | null) => {
+    if (!settings) return;
+    setSourcesFeedback(null);
+    setSavingColorId(sourceId);
+    try {
+      const updated = await api<Settings>(`/sources/${encodeURIComponent(sourceId)}`, 'PATCH', { color });
+      show(updated);
+      setEditingColorId(null);
+      setSourcesFeedback({
+        type: 'success',
+        message: color ? `Couleur de ${sourceId} mise à jour (${color}).` : `Couleur de ${sourceId} réinitialisée.`,
+      });
+      onSaved();
+    } catch (e) {
+      setSourcesFeedback({ type: 'error', message: message(e) });
+    } finally {
+      setSavingColorId(null);
+    }
+  };
+
   const removeSource = async (sourceId: string) => {
     if (!settings) return;
     setSourcesFeedback(null);
@@ -135,6 +161,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
   };
 
   const sourceErrors = Object.fromEntries((state?.sources ?? []).map((source) => [source.id, source]));
+  const sourcesById = useMemo(() => buildSourcesById(settings?.sources), [settings?.sources]);
 
   return (
     <Section
@@ -144,6 +171,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
     >
       {adding ? (
         <AddSourceForm
+          existingSources={settings?.sources}
           onCancel={() => setAdding(false)}
           onCreated={(value) => {
             show(value);
@@ -194,12 +222,25 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
               const own = tickets.filter((ticket) => ticket.source_id === source.id);
               const launchable = own.filter((ticket) => ticket.eligible).length;
               const kind = reported?.kind ? KIND_LABELS[reported.kind] || reported.kind : null;
+              const resolvedColor = resolveSourceColor(source.id, sourcesById);
+              const hasExplicitColor = Boolean(normalizeHexColor(source.color));
+              const editingColor = editingColorId === source.id;
               return (
-                <li key={source.id} aria-label={source.id} className="p-gutter-md flex flex-col gap-gutter-sm">
+                <li
+                  key={source.id}
+                  aria-label={source.id}
+                  style={{ '--source-color': resolvedColor } as CSSProperties}
+                  className="ticket-source-accent p-gutter-md flex flex-col gap-gutter-sm"
+                >
                   <div className="flex flex-wrap items-start justify-between gap-gutter-md">
                     <div className="flex flex-col gap-gutter-xs min-w-0">
                       <div className="flex flex-wrap items-center gap-gutter-sm">
-                        <span className="font-mono text-mono-sm text-light-on-surface font-medium">{source.id}</span>
+                        <SourceBadge
+                          sourceId={source.id}
+                          kind={reported?.kind}
+                          color={resolvedColor}
+                          tooltip={reported?.remote ? `${kind || 'Source'} · ${source.id} · ${reported.remote}` : undefined}
+                        />
                         {kind && (
                           <span className="px-gutter-sm rounded bg-light-secondary-container/40 font-label text-label-sm text-light-on-surface">
                             {kind}
@@ -210,6 +251,37 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                         )}
                       </div>
                       <dl className="grid grid-cols-[auto_1fr] gap-x-gutter-md gap-y-0.5 font-body text-body-sm text-light-on-surface-variant">
+                        <dt>Couleur</dt>
+                        <dd className="flex flex-wrap items-center gap-gutter-sm">
+                          <span className="inline-flex items-center gap-1.5 font-mono text-mono-xs text-light-on-surface">
+                            <span
+                              aria-hidden="true"
+                              className="w-3 h-3 rounded-full border border-light-outline-variant shrink-0"
+                              style={{ backgroundColor: resolvedColor }}
+                            />
+                            {resolvedColor}
+                            {!hasExplicitColor && (
+                              <span className="font-body text-body-sm text-light-on-surface-variant">(automatique)</span>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={dirty || savingColorId === source.id}
+                            title={dirty ? DIRTY_HINT : undefined}
+                            onClick={() => {
+                              if (editingColor) {
+                                setEditingColorId(null);
+                              } else {
+                                setEditingColorId(source.id);
+                                setDraftColor(resolvedColor);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 font-label text-label-sm text-light-primary hover:underline disabled:opacity-50"
+                          >
+                            <Icon name="palette" size={14} />
+                            {editingColor ? 'Fermer' : 'Modifier la couleur'}
+                          </button>
+                        </dd>
                         <dt>Dossier local</dt>
                         <dd className="font-mono text-mono-xs break-all">{source.repository}</dd>
                         <dt>Branche de base</dt>
@@ -323,6 +395,51 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                       )}
                     </div>
                   </div>
+                  {editingColor && (
+                    <form
+                      aria-label={`Modifier la couleur de ${source.id}`}
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void saveSourceColor(source.id, draftColor);
+                      }}
+                      className="rounded border border-light-outline-variant bg-light-surface-container-low p-gutter-md flex flex-col gap-gutter-md"
+                    >
+                      <SourceColorPicker
+                        idPrefix={`edit-source-color-${source.id}`}
+                        value={draftColor}
+                        onChange={setDraftColor}
+                        previewLabel={source.id}
+                        previewKind={reported?.kind}
+                        disabled={savingColorId === source.id}
+                      />
+                      <div className="flex flex-wrap items-center justify-end gap-gutter-sm">
+                        {hasExplicitColor && (
+                          <button
+                            type="button"
+                            disabled={savingColorId === source.id}
+                            onClick={() => void saveSourceColor(source.id, null)}
+                            className="mr-auto font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface disabled:opacity-50"
+                          >
+                            Couleur automatique
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setEditingColorId(null)}
+                          className="font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface"
+                        >
+                          Annuler
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingColorId === source.id}
+                          className="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-primary text-light-on-primary font-label text-label-md whitespace-nowrap hover:bg-light-primary-container transition-colors duration-100 disabled:opacity-60"
+                        >
+                          {savingColorId === source.id ? 'Enregistrement...' : 'Enregistrer la couleur'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </li>
               );
             })}
