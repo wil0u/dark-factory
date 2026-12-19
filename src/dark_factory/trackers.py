@@ -312,12 +312,41 @@ class GitLabAdapter(HTTPTracker):
         return issue[0]
 
     async def assign_to_me(self, issue):
-        return await self.assign(
-            issue,
-            "PUT",
-            f"{self.root}/issues/{issue.native_ref['iid']}",
-            json={"assignee_ids": [self._user["id"]]},
+        # REST replaces the entire list, including assignments made since our last read.
+        project = str(self.provider["project"])
+        if project.isdigit():
+            info, _ = await self.request("GET", self.root)
+            project = info["path_with_namespace"]
+        result, _ = await self.write(
+            "POST",
+            "/api/graphql",
+            denied="The GitLab token cannot assign issues: check the api scope and project role",
+            refused=("assignment_failed", "GitLab refused the assignment"),
+            json={
+                "query": """
+                    mutation Assign($input: IssueSetAssigneesInput!) {
+                        issueSetAssignees(input: $input) { errors }
+                    }
+                """,
+                "variables": {
+                    "input": {
+                        "projectPath": project,
+                        "iid": issue.native_ref["iid"],
+                        "assigneeUsernames": [self._user["username"]],
+                        "operationMode": "APPEND",
+                    },
+                },
+            },
         )
+        outcome = (result.get("data") or {}).get("issueSetAssignees")
+        if result.get("errors") or not outcome or outcome.get("errors"):
+            raise FactoryError(
+                "assignment_failed", "GitLab refused the assignment. Check the token permissions."
+            )
+        updated = await self.fetch_issues_by_ids([issue.id])
+        if not updated or updated[0].assignee_id != str(self._user["id"]):
+            raise FactoryError("assignment_failed", "GitLab did not confirm the assignment")
+        return updated[0]
 
     async def comment_issue(self, issue, body):
         ref = issue.native_ref

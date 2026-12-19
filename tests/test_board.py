@@ -81,19 +81,34 @@ async def test_assignment_requires_tracker_confirmation(status):
     await adapter.close()
 
 
-async def test_gitlab_assigns_an_unassigned_ticket():
+@pytest.mark.parametrize("refused", [False, True])
+async def test_gitlab_appends_without_replacing_concurrent_assignments(refused):
+    writes = []
+
     def handler(request):
-        if request.method == "PUT":
-            assert request.url.path.endswith("/issues/4")
-            assert json_body(request) == {"assignee_ids": [9]}
-            return response(request, gl_issue())
+        if request.url.path == "/api/v4/user":
+            return response(request, {"id": 9, "username": "ada"})
+        if request.url.path == "/api/graphql":
+            assert request.method == "POST"
+            writes.append(json_body(request)["variables"]["input"])
+            errors = ["denied"] if refused else []
+            return response(request, {"data": {"issueSetAssignees": {"errors": errors}}})
+        if request.url.path.endswith("/issues"):
+            return response(request, [gl_issue(assignees=[{"id": 10}, {"id": 9}])])
         return gl_handler(request)
 
     adapter = gitlab(handler)
     await adapter.scope()
     issue = adapter.to_issue(gl_issue(assignees=[]))
     assert issue.unassigned and not issue.dispatchable
-    assert (await adapter.assign_to_me(issue)).dispatchable
+    if refused:
+        with pytest.raises(FactoryError, match="GitLab refused"):
+            await adapter.assign_to_me(issue)
+    else:
+        assert (await adapter.assign_to_me(issue)).dispatchable
+    assert writes == [
+        {"projectPath": "team/app", "iid": "4", "assigneeUsernames": ["ada"], "operationMode": "APPEND"}
+    ]
     await adapter.close()
 
 
