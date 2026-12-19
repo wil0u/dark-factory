@@ -84,14 +84,15 @@ def test_layout_is_local_and_survives_restart(tmp_path):
         assert client.get("/api/v1/state").json()["layout"] == {}
         assert client.patch(route, json={"tickets": 55}, headers={"Authorization": ""}).status_code == 401
         assert client.patch(route, json={"tickets": 55, "sidebar_closed": True}).status_code == 200
-        assert client.patch(route, json={"plans": 30}).status_code == 200
-        for invalid in ({"plans": 1}, {"executions": 71}, {"sources": []}):
+        assert client.patch(route, json={"plans": 30, "theme": "dark"}).status_code == 200
+        for invalid in ({"plans": 1}, {"executions": 71}, {"sources": []}, {"theme": "blue"}):
             assert client.patch(route, json=invalid).status_code == 422
     with TestClient(create_app(tmp_path, token=TOKEN), headers=headers) as client:
         assert client.get("/api/v1/state").json()["layout"] == {
             "tickets": 55,
             "plans": 30,
             "sidebar_closed": True,
+            "theme": "dark",
         }
 
 

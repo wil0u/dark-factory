@@ -94,6 +94,8 @@ Cochez **Inclure les tickets des autres et les tickets non assignés** pour voir
 
 Les descriptions Azure DevOps conservent leurs listes, tableaux et extraits de code. Les images et autres ressources distantes ne sont pas chargées. Le lien **Ouvrir le ticket** donne accès à la description originale.
 
+Le menu **Thème** en haut de page suit par défaut le réglage du système. Choisissez **Clair** ou **Sombre** pour conserver le même thème sur tous les écrans, même après redémarrage.
+
 Sur ordinateur, le bouton de menu masque ou réaffiche la navigation. Dans **Mes tickets**, **Plans** et **Exécutions**, faites glisser le séparateur ou placez le focus dessus et utilisez les flèches gauche et droite. Les trois boutons de disposition affichent la liste seule, les deux panneaux ou le détail seul. La vue partagée retrouve la largeur choisie pour chaque écran, même après redémarrage.
 
 <details>

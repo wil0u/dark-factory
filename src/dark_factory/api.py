@@ -84,6 +84,7 @@ class LayoutUpdate(BaseModel, extra="forbid"):
     """Widths are the list's percentage of the available split view."""
 
     sidebar_closed: bool | None = None
+    theme: Literal["system", "light", "dark"] | None = None
     tickets: int | None = Field(default=None, ge=25, le=70)
     plans: int | None = Field(default=None, ge=25, le=70)
     executions: int | None = Field(default=None, ge=25, le=70)

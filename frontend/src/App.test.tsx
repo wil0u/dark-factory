@@ -843,6 +843,35 @@ describe('ticket list and detail', () => {
     expect(screen.getByRole('heading', { name: 'Une demande' })).toBeTruthy();
   });
 
+  it('restores the saved theme, follows system changes on request and persists overrides', async () => {
+    const api = vi.spyOn(apiModule, 'api').mockResolvedValue({});
+    const system = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal('matchMedia', () => system);
+    try {
+      const { unmount } = render(
+        <LayoutProvider view="tickets" saved={{ theme: 'dark' }} onError={vi.fn()}>
+          <TicketsView {...props} onSelectTicket={vi.fn()} />
+        </LayoutProvider>
+      );
+      const picker = screen.getByRole('combobox', { name: 'Thème' });
+      const theme = () => document.documentElement.dataset.theme;
+      expect(theme()).toBe('dark');
+      await userEvent.selectOptions(picker, 'system');
+      expect(theme()).toBe('light');
+      system.matches = true;
+      system.dispatchEvent(new Event('change'));
+      expect(theme()).toBe('dark');
+      await userEvent.selectOptions(picker, 'light');
+      expect(api).toHaveBeenLastCalledWith('/layout', 'PATCH', { theme: 'light' });
+      system.dispatchEvent(new Event('change'));
+      expect(theme()).toBe('light');
+      unmount();
+      expect(theme()).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('restores the list width after maximizing either panel and keeps the selected item reachable', async () => {
     const api = vi.spyOn(apiModule, 'api').mockResolvedValue({});
     const user = userEvent.setup();

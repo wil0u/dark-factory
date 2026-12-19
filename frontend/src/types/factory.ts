@@ -160,7 +160,10 @@ export interface PullRequest {
   published_at: string;
 }
 
-export type Layout = Partial<Record<Exclude<AppRoute, 'configuration'>, number>> & { sidebar_closed?: boolean };
+export type Layout = Partial<Record<Exclude<AppRoute, 'configuration'>, number>> & {
+  sidebar_closed?: boolean;
+  theme?: 'system' | 'light' | 'dark';
+};
 
 export interface FactoryState {
   layout?: Layout;
