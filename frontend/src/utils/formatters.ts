@@ -88,6 +88,7 @@ const eventLabel: Record<string, [string, ActivityEntry['tone']]> = {
   // Plan generation.
   generation_started: ['Génération du plan lancée', 'default'],
   generation_finished: ['Plan rédigé', 'success'],
+  plan_submitted: ['Plan reçu, en attente de validation', 'info'],
   permission_refused: ['Action refusée : la session est en lecture seule', 'info'],
   write_refused: ['Écriture refusée : la session est en lecture seule', 'info'],
   plan_mode: ['Agent passé en mode plan', 'default'],
@@ -135,11 +136,14 @@ interface ToolState {
 /** Turns raw run events into readable log lines; streamed text and empty progress are left out. */
 export function activityEntries(events: RunEvent[] = []): ActivityEntry[] {
   const tools: Record<string, ToolState> = {};
+  const submittedPlans = new Set<string>();
   const entries: ActivityEntry[] = [];
   for (const event of events) {
     let [text, tone]: [string | null, ActivityEntry['tone']] = eventLabel[event.event] || [event.event, 'default'];
     let detail: string | undefined;
-    if (event.event === 'agent_update') {
+    if (event.event === 'plan_submitted' && typeof event.tool_call_id === 'string') {
+      submittedPlans.add(event.tool_call_id);
+    } else if (event.event === 'agent_update') {
       const data = event.data;
       text = null;
       tone = 'default';
@@ -151,6 +155,8 @@ export function activityEntries(events: RunEvent[] = []): ActivityEntry[] {
         tone = 'info';
         detail = toolDetail(data.locations, data.content);
       } else if (data?.sessionUpdate === 'tool_call_update') {
+        // The adapter marks ExitPlanMode as failed when we retain the draft in read-only mode.
+        if (data.status === 'failed' && submittedPlans.has(data.toolCallId)) continue;
         const tool = (tools[data.toolCallId] ??= {});
         if (data.title) tool.title = data.title;
         if (data.kind) tool.kind = data.kind;

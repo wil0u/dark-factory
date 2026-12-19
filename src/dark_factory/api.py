@@ -7,12 +7,14 @@ import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
+from . import worktrees
 from .domain import FactoryError, Settings
 from .instance import InstanceLock
 from .orchestrator import Orchestrator
@@ -22,6 +24,10 @@ from .sources import SourceDraft, check_source, create_source
 from .store import Store
 
 SECRET_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
+
+
+class OpenWorktree(BaseModel, extra="forbid"):
+    target: Literal["folder", "vscode", "zed"]
 
 
 class Decision(BaseModel):
@@ -265,7 +271,13 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
         value = store.run_with_events(run_id)
         if not value:
             raise FactoryError("run_not_found", "Unknown execution")
+        if worktrees.has_worktree(value):
+            value["worktree_targets"] = list(await asyncio.to_thread(worktrees.launchers))
         return value
+
+    @app.post("/api/v1/runs/{run_id}/open-worktree", status_code=204)
+    async def open_run_worktree(run_id: str, request: OpenWorktree):
+        await worktrees.open_worktree(app.state.orchestrator, run_id, request.target)
 
     @app.get("/api/v1/runs/{run_id}/artifacts/{filename}")
     async def artifact(run_id: str, filename: str):

@@ -232,8 +232,66 @@ async def test_read_only_client_refuses_writes_and_keeps_the_proposed_plan():
     # Looking around stays possible in an isolated sandbox.
     command = await client.request_permission("s", ToolCallUpdate(tool_call_id="c", kind="execute"), options)
     assert command.outcome.option_id == "yes"
-    assert [e["event"] for e in events].count("permission_refused") == 3
+    assert [e["event"] for e in events].count("permission_refused") == 2
+    assert [e["tool_call_id"] for e in events if e["event"] == "plan_submitted"] == ["m"]
     assert "write_refused" in [e["event"] for e in events]
+
+
+@pytest.mark.parametrize(
+    "proposal,stop,error",
+    [
+        (PLAN, "cancelled", None),
+        (PLAN, "end_turn", None),
+        ("  ", "cancelled", "turn_cancelled"),
+        (PLAN, "max_tokens", "turn_max_tokens"),
+        (PLAN, "operator", "operator_canceled"),
+    ],
+)
+async def test_plan_handoff_keeps_the_draft_without_allowing_edits(tmp_path, proposal, stop, error):
+    class Handoff(ACPSession):
+        async def start(self):
+            self.session_id = "planning"
+            self.conn = SimpleNamespace(prompt=self.prompt)
+            self.proc = SimpleNamespace(returncode=None)
+
+        async def prompt(self, session_id, **kwargs):
+            self.client.text = "I will look into this."
+            decision = await self.client.request_permission(
+                session_id,
+                ToolCallUpdate(
+                    tool_call_id="exit",
+                    title="Approve Plan",
+                    kind="switch_mode",
+                    raw_input={"plan": proposal},
+                ),
+                [
+                    PermissionOption(option_id="yes", name="Start coding", kind="allow_once"),
+                    PermissionOption(option_id="no", name="Keep planning", kind="reject_once"),
+                ],
+            )
+            assert decision.outcome.option_id == "no"
+            if stop == "operator":
+                raise asyncio.CancelledError
+            return SimpleNamespace(stop_reason=stop, usage=None)
+
+        async def close(self):
+            pass
+
+    store, engine = await setup(tmp_path, Handoff)
+    try:
+        plan = await generated(engine, await engine.planner.generate("demo:1"))
+        assert not plan["validated_version"] and not store.all("runs")
+        if error:
+            assert plan["status"] == "failed" and plan["error"]["code"] == error
+            assert not plan["versions"]
+        else:
+            assert plan["status"] == "draft" and plan["error"] is None
+            assert [v["content"] for v in plan["versions"]] == [PLAN]
+            assert any(e["event"] == "plan_submitted" for e in store.events())
+            assert (await engine.planner.validate(plan["id"]))["validated_version"] == 1
+    finally:
+        await engine.close()
+        store.close()
 
 
 async def test_real_demo_agent_plans_in_plan_mode_without_writing(tmp_path):

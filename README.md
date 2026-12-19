@@ -216,6 +216,8 @@ Depuis la fiche d’un ticket, **Générer un plan** confie le ticket à l’age
 - **valider** le plan, puis **Implémenter avec ce plan** (aussi depuis la fiche du ticket) ;
 - **publier** le plan en commentaire sur le ticket, pour que l’équipe le lise dans le tracker.
 
+Quand Claude demande **Approve Plan**, Dark Factory conserve le plan reçu comme brouillon et refuse de quitter le mode lecture seule. Vous pouvez relire et valider ce brouillon dans **Plans**. Seule l’action **Implémenter avec ce plan** lance le travail avec cette version.
+
 Chaque étape a son modèle : « Modèle du plan » pour la génération et les révisions, « Modèle d’implémentation » pour l’exécution, par exemple un modèle fort pour planifier et un modèle rapide pour coder.
 
 Le plan validé est transmis à l’agent dans le prompt (variable `{{ plan }}` du workflow, ou ajouté à la fin). Modifier le plan après le lancement rend l’exécution caduque ; modifier le titre ou la description du ticket rend le plan obsolète. Une génération occupe une place d’agent, comme une exécution.
@@ -235,7 +237,9 @@ Le détail du ticket (onglets Résultat et Diff) regroupe les actions de fin d�
 | **Demander une correction** | L’agent reprend le même worktree et la même branche avec votre consigne, sans repartir de zéro. Il reçoit l’historique des exécutions précédentes : ses rapports, vos corrections antérieures, les fichiers modifiés et les validations en échec. Relire ensuite le nouveau diff, puis mettre à jour la PR. |
 | **Valider localement** | Enregistre la relecture sans rien publier (sources GitLab et Azure DevOps, ou publication manuelle). Publier une PR valide aussi le ticket. |
 
-Les exports sont régénérés à la fin de chaque exécution, corrections comprises. Ils restent disponibles après le nettoyage du worktree.
+Dans **Mes tickets** et **Exécutions**, **Ouvrir le worktree** affiche le dossier local dans l’explorateur du système. Vous pouvez aussi copier son chemin ou l’ouvrir dans **VS Code** ou **Zed** si l’application est détectée. Sous macOS et Linux, rendez la commande `code`, `zed` ou `zeditor` accessible dans le PATH de Dark Factory. L’éditeur ouvre les fichiers actuels, sans reprendre la conversation ACP. Une modification manuelle peut affecter le travail en cours et la prochaine publication.
+
+Ces actions concernent les worktrees locaux encore présents. Les exports sont régénérés à la fin de chaque exécution, corrections comprises. Ils restent disponibles après le nettoyage du worktree.
 
 **Publication manuelle.** Si **Créer la PR** est refusé parce que la tâche modifie `.github/workflows/` et que le token n’a pas le droit Workflows (ce qui est recommandé), publier depuis le chemin du worktree affiché dans l’onglet Résultat, avec votre propre compte, après avoir relu le workflow :
 

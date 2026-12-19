@@ -73,6 +73,8 @@ export interface RunEvent {
   [key: string]: unknown;
 }
 
+export type WorktreeTarget = 'folder' | 'vscode' | 'zed';
+
 export interface Run {
   id: string;
   issue_id: string;
@@ -92,6 +94,7 @@ export interface Run {
   artifacts: { branch?: string | null; [key: string]: unknown } | null;
   workspace: { key: string; path: string; branch?: string | null } | null;
   workspace_removed?: boolean;
+  worktree_targets?: WorktreeTarget[];
   pull_request?: PullRequest | null;
   /** The validated plan this run implements, if launched with one. */
   plan_id?: string | null;

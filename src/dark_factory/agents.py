@@ -67,11 +67,17 @@ class ACPClient(Client):
         self.terminals = {}
         # The plan an agent submits when it asks to leave plan mode (Claude's ExitPlanMode).
         self.proposed_plan = ""
+        self.plan_request_id = None
 
     async def session_update(self, session_id, update, **kwargs):
         self.last_activity = time.monotonic()
         event = update.model_dump(mode="json", by_alias=True, exclude_none=True)
         kind = event.get("sessionUpdate")
+        # A new action or reply means the agent continued after the rejection.
+        if kind == "agent_message_chunk" or (
+            kind == "tool_call" and event.get("toolCallId") != self.plan_request_id
+        ):
+            self.plan_request_id = None
         # Do not persist private reasoning streams.
         if kind == "agent_thought_chunk":
             return
@@ -92,20 +98,23 @@ class ACPClient(Client):
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
         self.last_activity = time.monotonic()
+        self.plan_request_id = None
         if self.read_only and tool_call.kind not in READ_ONLY_KINDS:
             plan = tool_call.raw_input.get("plan") if isinstance(tool_call.raw_input, dict) else None
-            if tool_call.kind == "switch_mode" and isinstance(plan, str):
-                self.proposed_plan = plan
+            reject = next((o for o in options if o.kind == "reject_once"), None)
+            if tool_call.kind == "switch_mode" and isinstance(plan, str) and plan.strip():
+                self.proposed_plan = plan.strip()
+                if reject:
+                    self.plan_request_id = tool_call.tool_call_id
             await self.emit(
                 {
-                    "event": "permission_refused",
+                    "event": "plan_submitted" if self.plan_request_id else "permission_refused",
                     "session_id": session_id,
                     "tool_call_id": tool_call.tool_call_id,
                     "kind": tool_call.kind,
                 }
             )
-            # A rejection lets the agent carry on and answer; a cancellation would end its turn.
-            reject = next((o for o in options if o.kind == "reject_once"), None)
+            # Never grant a mode change: implementation requires a separate operator decision.
             if reject:
                 return RequestPermissionResponse(outcome=AllowedOutcome(option_id=reject.option_id))
             return RequestPermissionResponse(outcome=DeniedOutcome())
@@ -426,6 +435,8 @@ class ACPSession:
 
     async def turn(self, prompt):
         started = self.client.last_activity = time.monotonic()
+        self.client.proposed_plan = ""
+        self.client.plan_request_id = None
         pending = asyncio.create_task(
             self.conn.prompt(session_id=self.session_id, prompt=[TextContentBlock(text=prompt)])
         )
@@ -447,7 +458,10 @@ class ACPSession:
                         "agent_exit", "Agent process exited before completing its turn", retryable=True
                     )
             result = await pending
-            if result.stop_reason != "end_turn":
+            # Claude ACP maps "No, keep planning" to a cancelled turn after sending
+            # the full draft. Operator cancellation raises CancelledError separately.
+            submitted = self.read_only and self.client.plan_request_id is not None
+            if result.stop_reason != "end_turn" and not (submitted and result.stop_reason == "cancelled"):
                 raise FactoryError(
                     "turn_" + result.stop_reason,
                     "Agent stopped: " + result.stop_reason,
@@ -455,7 +469,7 @@ class ACPSession:
                 )
             usage = result.usage.model_dump(mode="json") if result.usage else None
             await self.emit({"event": "turn_completed", "session_id": self.session_id, "usage": usage})
-            return self.client.text
+            return self.proposed_plan if submitted else self.client.text
         finally:
             if not pending.done():
                 pending.cancel()

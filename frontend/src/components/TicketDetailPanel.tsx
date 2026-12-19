@@ -8,6 +8,7 @@ import { ExternalLink } from './ticket/links';
 import { ActivityTab, DiffTab, ResultTab, TicketTab } from './ticket/tabs';
 import { TicketPlanRow } from './ticket/TicketPlanRow';
 import { useNow, useRunDetail } from './ticket/useRunDetail';
+import { WorktreeActions } from './ticket/WorktreeActions';
 
 export type { Decision };
 
@@ -109,6 +110,9 @@ export function TicketDetailPanel({
           </div>
         </div>
 
+        {detail && detail.id === runId && !runSummary?.workspace_removed && (
+          <WorktreeActions key={detail.id} run={detail} />
+        )}
         <div
           role="note"
           className="flex items-start gap-gutter-md px-gutter-md py-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-low text-light-on-surface"
