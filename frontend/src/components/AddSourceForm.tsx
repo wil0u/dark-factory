@@ -148,6 +148,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
   const [areaPath, setAreaPath] = useState('');
   const [iterationPath, setIterationPath] = useState('');
   const [filter, setFilter] = useState('');
+  const [autoApproveLabels, setAutoApproveLabels] = useState('');
   const [repository, setRepository] = useState('');
   const [baseRef, setBaseRef] = useState('HEAD');
   const [id, setId] = useState('');
@@ -226,6 +227,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
       active_states: kind === 'azure_devops' ? list(activeStates) : [],
       terminal_states: kind === 'azure_devops' ? list(terminalStates) : [],
       active_filter: list(filter),
+      auto_approve_labels: list(autoApproveLabels),
     };
   };
 
@@ -361,6 +363,20 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
 
         <Field id="source-filter" label={spec.filter} hint={spec.filterHint}>
           <input {...technicalInput} id="source-filter" value={filter} placeholder="ready, dark-factory" onChange={(e) => setFilter(e.target.value)} className={inputClass} />
+        </Field>
+        <Field
+          id="source-auto-approve-labels"
+          label="Tags de démarrage automatique"
+          hint="Optionnel, séparés par des virgules (ex. : agent-ready). Vide : déclenchement manuel uniquement. Un ticket éligible qui vous est assigné et porte un de ces tags démarre sans action manuelle."
+        >
+          <input
+            {...technicalInput}
+            id="source-auto-approve-labels"
+            value={autoApproveLabels}
+            placeholder="agent-ready"
+            onChange={(e) => setAutoApproveLabels(e.target.value)}
+            className={inputClass}
+          />
         </Field>
 
         <Field id="source-repository" label="Dossier local du dépôt" hint="Chemin absolu du clone Git où l'agent travaillera.">

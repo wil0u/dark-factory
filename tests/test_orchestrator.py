@@ -2,7 +2,7 @@ import asyncio
 import time
 
 from dark_factory.demo import configure_demo
-from dark_factory.domain import FactoryError
+from dark_factory.domain import FactoryError, Issue, Settings, Source
 from dark_factory.orchestrator import Orchestrator, safe_error
 from dark_factory.store import Store
 
@@ -241,6 +241,368 @@ async def test_correction_gives_the_agent_the_history_of_earlier_runs(tmp_path):
         # A new approval starts afresh.
         fresh = await engine.decide("demo:1", "approve")
         assert fresh["previous_run_id"] is None
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def setup_auto(tmp_path, labels=("agent-ready",), session=WaitingSession, *, max_concurrent=2):
+    store = Store(tmp_path)
+    backend = await configure_demo(store)
+    settings = store.settings()
+    updated = settings.model_copy(
+        update={
+            "max_concurrent_agents": max_concurrent,
+            "sources": [settings.sources[0].model_copy(update={"auto_approve_labels": list(labels)})],
+        }
+    )
+    store.save_settings(updated)
+    engine = Orchestrator(store, demo=True, backend=backend, session_factory=session)
+    await engine.configure_sources()
+    return store, engine
+
+
+async def test_auto_approve_starts_tagged_ticket_and_leaves_untagged_manual(tmp_path):
+    store, engine = await setup_auto(tmp_path, labels=["agent-ready"])
+    try:
+        adapter = engine.sources["demo"]["adapter"]
+        adapter.issues[0].labels = ["agent-ready", "demo"]
+        adapter.issues[1].labels = ["demo", "ready"]
+        await engine.tick(force=True)
+
+        tagged = store.get("issues", "demo:1")
+        untagged = store.get("issues", "demo:2")
+        assert tagged["status"] == "running" and tagged["run_id"] in engine.running
+        assert untagged["status"] == "detected" and untagged["run_id"] is None
+
+        run = store.run_with_events(tagged["run_id"])
+        assert run["trigger"] == "auto" and run["trigger_label"] == "agent-ready"
+        assert any(e["event"] == "auto_approved" and e["label"] == "agent-ready" for e in run["events"])
+        assert any(
+            e["event"] == "auto_approved"
+            and e["issue_id"] == "demo:1"
+            and e["run_id"] == tagged["run_id"]
+            and e["label"] == "agent-ready"
+            for e in store.events(0)
+        )
+
+        # Adding the tag later on a detected ticket triggers auto-start on the next poll.
+        adapter.issues[1].labels = ["agent-ready", "demo"]
+        await engine.tick(force=True)
+        later = store.get("issues", "demo:2")
+        assert later["status"] == "running" and later["run_id"] in engine.running
+        assert store.get("runs", later["run_id"])["trigger"] == "auto"
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def test_auto_approve_empty_keeps_all_tickets_manual(tmp_path):
+    store, engine = await setup_auto(tmp_path, labels=[])
+    try:
+        engine.sources["demo"]["adapter"].issues[0].labels = ["demo", "agent-ready"]
+        await engine.tick(force=True)
+        assert store.get("issues", "demo:1")["status"] == "detected"
+        assert not engine.running
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def test_auto_approve_respects_eligibility_and_assignment_guards(tmp_path):
+    store, engine = await setup_auto(tmp_path, labels=["agent-ready"])
+    try:
+        adapter = engine.sources["demo"]["adapter"]
+        workflow = engine.sources["demo"]["workflow"]
+        workflow.config.tracker.required_labels = ["verified"]
+        # 1: dispatchable=False, 2: inactive state, 3: missing required_labels
+        adapter.issues[0].labels = ["demo", "agent-ready", "verified"]
+        adapter.issues[0].dispatchable = False
+        adapter.issues[1].labels = ["demo", "agent-ready", "verified"]
+        adapter.issues[1].state = "Backlog"
+        adapter.issues[2].labels = ["demo", "agent-ready"]
+        # 4: assigned to someone else
+        adapter.issues.append(
+            Issue(
+                id="demo:4",
+                identifier="DEMO-4",
+                title="Other person's ticket",
+                state="Ready",
+                dispatchable=True,
+                assignee_id="someone-else",
+                labels=["demo", "agent-ready", "verified"],
+            )
+        )
+        # Direct poll + auto_approve + dispatch to preserve the in-memory required_labels.
+        async with engine.lock:
+            await engine.poll("demo", engine.sources["demo"])
+            await engine.auto_approve()
+            await engine.dispatch()
+        assert not engine.running
+        for issue_id in ("demo:1", "demo:2", "demo:3"):
+            item = store.get("issues", issue_id)
+            assert item is None or item["run_id"] is None
+        assert store.get("issues", "demo:4") is None
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def test_auto_approve_respects_concurrency_limits_and_priority(tmp_path):
+    store, engine = await setup_auto(tmp_path, labels=["agent-ready"], max_concurrent=1)
+    try:
+        adapter = engine.sources["demo"]["adapter"]
+        adapter.issues[0].labels = ["agent-ready", "demo"]  # priority 1
+        adapter.issues[1].labels = ["agent-ready", "demo"]  # priority 2
+        await engine.tick(force=True)
+        first = store.get("issues", "demo:1")
+        second = store.get("issues", "demo:2")
+        assert first["status"] == "running" and list(engine.running) == [first["run_id"]]
+        assert second["status"] == "queued" and store.get("runs", second["run_id"])["trigger"] == "auto"
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def test_auto_approve_never_loops_after_review_cancel_failure_ignore_or_restart(tmp_path):
+    class QuickSession(WaitingSession):
+        async def turn(self, prompt):
+            return "Done"
+
+    class HardFailSession(WaitingSession):
+        async def turn(self, prompt):
+            raise FactoryError("hard_error", "Permanent failure", retryable=False)
+
+    # 1. Completed -> awaiting_review -> reviewed (even after title tweak with tag still present).
+    store, engine = await setup_auto(tmp_path / "reviewed", labels=["agent-ready"], session=QuickSession)
+    try:
+        adapter = engine.sources["demo"]["adapter"]
+        adapter.issues[0].labels = ["agent-ready", "demo"]
+        await engine.tick(force=True)
+        await settled(engine)
+        first_run = store.get("issues", "demo:1")["run_id"]
+        assert store.get("issues", "demo:1")["status"] == "awaiting_review"
+        await engine.tick(force=True)
+        assert store.get("issues", "demo:1")["run_id"] == first_run
+
+        await engine.decide("demo:1", "review")
+        adapter.issues[0].title = "Minor typo fix"
+        await engine.tick(force=True)
+        assert store.get("issues", "demo:1")["status"] == "detected"
+        assert store.get("issues", "demo:1")["run_id"] == first_run
+        assert not engine.running
+
+        # Ignored ticket with tag added later stays manual.
+        await engine.decide("demo:2", "ignore")
+        adapter.issues[1].labels = ["agent-ready", "demo"]
+        await engine.tick(force=True)
+        assert store.get("issues", "demo:2")["status"] == "detected"
+        assert store.get("issues", "demo:2")["run_id"] is None
+        assert not engine.running
+    finally:
+        await engine.close()
+        store.close()
+
+    # 2. Canceled ticket stays interrupted.
+    store, engine = await setup_auto(tmp_path / "cancel", labels=["agent-ready"], session=WaitingSession)
+    try:
+        engine.sources["demo"]["adapter"].issues[0].labels = ["agent-ready", "demo"]
+        await engine.tick(force=True)
+        first_run = store.get("issues", "demo:1")["run_id"]
+        await engine.decide("demo:1", "cancel")
+        await settled(engine)
+        await engine.tick(force=True)
+        assert store.get("issues", "demo:1")["status"] == "interrupted"
+        assert store.get("issues", "demo:1")["run_id"] == first_run
+        assert not engine.running
+    finally:
+        await engine.close()
+        store.close()
+
+    # 3. Failed ticket stays failed.
+    store, engine = await setup_auto(tmp_path / "fail", labels=["agent-ready"], session=HardFailSession)
+    try:
+        engine.sources["demo"]["adapter"].issues[0].labels = ["agent-ready", "demo"]
+        await engine.tick(force=True)
+        await settled(engine)
+        first_run = store.get("issues", "demo:1")["run_id"]
+        await engine.tick(force=True)
+        assert store.get("issues", "demo:1")["status"] == "failed"
+        assert store.get("issues", "demo:1")["run_id"] == first_run
+        assert not engine.running
+    finally:
+        await engine.close()
+        store.close()
+
+    # 4. Restarted host requires explicit resume even with tag present.
+    restart_dir = tmp_path / "restart"
+    store, engine = await setup_auto(restart_dir, labels=["agent-ready"], session=WaitingSession)
+    engine.sources["demo"]["adapter"].issues[0].labels = ["agent-ready", "demo"]
+    await engine.tick(force=True)
+    await engine.close()
+    store.close()
+
+    store = Store(restart_dir)
+    backend = await configure_demo(store)
+    settings = store.settings()
+    store.save_settings(
+        settings.model_copy(
+            update={
+                "sources": [settings.sources[0].model_copy(update={"auto_approve_labels": ["agent-ready"]})]
+            }
+        )
+    )
+    engine = Orchestrator(store, demo=True, backend=backend, session_factory=WaitingSession)
+    try:
+        await engine.start()
+        engine.sources["demo"]["adapter"].issues[0].labels = ["agent-ready", "demo"]
+        await engine.tick(force=True)
+        assert store.get("issues", "demo:1")["status"] == "interrupted"
+        assert not engine.running
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def test_removing_auto_approve_tag_while_queued_marks_run_stale(tmp_path):
+    store, engine = await setup_auto(tmp_path, labels=["agent-ready"], max_concurrent=1)
+    try:
+        adapter = engine.sources["demo"]["adapter"]
+        adapter.issues[0].labels = ["agent-ready", "demo"]
+        adapter.issues[1].labels = ["agent-ready", "demo"]
+        await engine.tick(force=True)
+        queued_run = store.get("issues", "demo:2")["run_id"]
+        assert store.get("runs", queued_run)["status"] == "queued"
+
+        adapter.issues[1].labels = ["demo"]
+        await engine.tick(force=True)
+        assert store.get("runs", queued_run)["status"] == "stale"
+        assert queued_run not in engine.running
+        assert store.get("issues", "demo:2")["run_id"] == queued_run
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def test_auto_approve_failure_emits_once_and_does_not_block_other_tickets(tmp_path):
+    store, engine = await setup_auto(tmp_path, labels=["agent-ready"])
+    try:
+        # Cached discovery says this agent has no ACP model switching, while default_model is set.
+        profile = engine.settings.profiles[0].model_copy(update={"default_model": "bad-model"})
+        await engine.save_settings(engine.settings.model_copy(update={"profiles": [profile]}))
+        engine.remember_models(profile, None)
+
+        adapter = engine.sources["demo"]["adapter"]
+        adapter.issues[0].labels = ["agent-ready", "demo"]
+        adapter.issues[1].labels = ["agent-ready", "demo"]
+        await engine.tick(force=True)
+        await engine.tick(force=True)
+
+        failed_events = [e for e in store.events(0) if e["event"] == "auto_approve_failed"]
+        assert sorted((e["issue_id"], e["error"]["code"]) for e in failed_events) == [
+            ("demo:1", "model_unsupported"),
+            ("demo:2", "model_unsupported"),
+        ]
+        assert store.get("issues", "demo:1")["status"] == "detected"
+        assert store.get("issues", "demo:2")["status"] == "detected"
+        assert not engine.running
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def test_auto_approve_skips_ticket_with_generating_plan(tmp_path):
+    store, engine = await setup_auto(tmp_path, labels=["agent-ready"])
+    try:
+        store.put(
+            "plans",
+            "plan-gen",
+            {
+                "id": "plan-gen",
+                "issue_id": "demo:1",
+                "source_id": "demo",
+                "status": "generating",
+                "versions": [],
+            },
+        )
+        engine.sources["demo"]["adapter"].issues[0].labels = ["demo", "agent-ready"]
+        await engine.tick(force=True)
+        assert store.get("issues", "demo:1")["status"] == "detected"
+        assert store.get("issues", "demo:1")["run_id"] is None
+        assert not engine.running
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def test_auto_approve_is_tracker_adapter_agnostic(tmp_path):
+    class MinimalCustomTracker:
+        def __init__(self, issues):
+            self._issues = issues
+
+        async def current_user(self):
+            return {"id": "custom-user", "name": "Custom"}
+
+        async def boards(self):
+            return []
+
+        async def fetch_issues_by_states(self, states):
+            return list(self._issues)
+
+        async def fetch_issues_by_ids(self, ids):
+            return [i for i in self._issues if i.id in ids]
+
+        async def close(self):
+            pass
+
+    store = Store(tmp_path)
+    backend = await configure_demo(store)
+    demo_source = store.settings().sources[0]
+    custom_source = Source(
+        id="custom",
+        workflow=demo_source.workflow,
+        repository=demo_source.repository,
+        base_ref=demo_source.base_ref,
+        profile=demo_source.profile,
+        auto_approve_labels=["agent-ready"],
+    )
+    store.save_settings(Settings(sources=[custom_source], profiles=store.settings().profiles))
+    custom_issues = [
+        Issue(
+            id="jira:1",
+            identifier="PROJ-1",
+            title="Auto from custom tracker",
+            state="Ready",
+            dispatchable=True,
+            assignee_id="custom-user",
+            labels=["Agent-Ready"],
+        ),
+        Issue(
+            id="jira:2",
+            identifier="PROJ-2",
+            title="Manual from custom tracker",
+            state="Ready",
+            dispatchable=True,
+            assignee_id="custom-user",
+            labels=["backend"],
+        ),
+    ]
+    engine = Orchestrator(
+        store,
+        demo=True,
+        backend=backend,
+        tracker_factory=lambda cfg: MinimalCustomTracker(custom_issues),
+        session_factory=WaitingSession,
+    )
+    try:
+        await engine.configure_sources()
+        await engine.tick(force=True)
+        auto_item = store.get("issues", "jira:1")
+        manual_item = store.get("issues", "jira:2")
+        assert auto_item["status"] == "running"
+        assert store.get("runs", auto_item["run_id"])["trigger"] == "auto"
+        assert store.get("runs", auto_item["run_id"])["trigger_label"] == "agent-ready"
+        assert manual_item["status"] == "detected" and manual_item["run_id"] is None
     finally:
         await engine.close()
         store.close()

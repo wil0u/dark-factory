@@ -59,6 +59,10 @@ export function CreateTicketForm({
   }, [busy, onClose]);
 
   const source = sources.find((item) => item.id === sourceId);
+  const autoLabels = source?.auto_approve_labels ?? [];
+  const labelsHint = autoLabels.length
+    ? `Optionnel, séparés par des virgules. Le label lançable de la source est ajouté s'il manque. Démarrage automatique actif pour : ${autoLabels.join(', ')}.`
+    : "Optionnel, séparés par des virgules. Le label lançable de la source est ajouté s'il manque.";
   const ready = Boolean(source && title.trim()) && !busy;
 
   const submit = async () => {
@@ -131,7 +135,7 @@ export function CreateTicketForm({
             <Field
               id="new-ticket-labels"
               label="Labels"
-              hint="Optionnel, séparés par des virgules. Le label lançable de la source est ajouté s'il manque."
+              hint={labelsHint}
             >
               <input
                 id="new-ticket-labels"

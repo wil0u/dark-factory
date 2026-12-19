@@ -312,3 +312,26 @@ def test_a_ticket_the_token_cannot_assign_is_created_with_a_warning(tmp_path, re
         body = result.json()
         assert body["run"] is None and "not assigned to you" in body["warning"]
         assert calls[-1]["assignees"] == ["ada"]
+
+
+def test_creating_issue_with_auto_approve_label_queues_auto_run(tmp_path):
+    with TestClient(
+        create_app(tmp_path, demo=True, token=TOKEN, start_loop=False),
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    ) as client:
+        settings = client.get("/api/v1/settings").json()
+        settings["sources"][0]["auto_approve_labels"] = ["agent-ready"]
+        assert client.put("/api/v1/settings", json=settings).status_code == 200
+
+        created = client.post(
+            "/api/v1/sources/demo/issues",
+            json={"title": "Auto ticket", "labels": ["Agent-Ready"], "launch": False},
+        )
+        assert created.status_code == 201, created.text
+        body = created.json()
+        assert body["warning"] is None
+        assert body["run"] is not None
+        assert body["run"]["status"] == "queued"
+        assert body["run"]["trigger"] == "auto"
+        assert body["run"]["trigger_label"] == "agent-ready"
+        assert body["ticket"]["status"] == "queued"

@@ -61,3 +61,49 @@ def test_smoke_test_reports_rendered_window_and_closes_it(tmp_path):
     cli._desktop_smoke_test(window, output)
     assert json.loads(output.read_text()) == {"ready": True, "desktop_rendered": True}
     assert closed == [True]
+
+
+def test_positional_workflow_saves_auto_approve_labels_and_rejects_wildcards(
+    tmp_path, monkeypatch, workflow_path
+):
+    from dark_factory.store import Store
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    data = tmp_path / "data"
+
+    monkeypatch.setattr(cli.uvicorn.Server, "run", lambda self, sockets=None: None)
+    cli.main(
+        [
+            "serve",
+            str(workflow_path),
+            "--repository",
+            str(repo),
+            "--data-dir",
+            str(data),
+            "--auto-approve-label",
+            "Agent-Ready",
+            "--auto-approve-label",
+            "quick-fix",
+        ]
+    )
+    store = Store(data)
+    try:
+        assert store.settings().sources[0].auto_approve_labels == ["agent-ready", "quick-fix"]
+    finally:
+        store.close()
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(
+            [
+                "serve",
+                str(workflow_path),
+                "--repository",
+                str(repo),
+                "--data-dir",
+                str(data),
+                "--auto-approve-label",
+                "agent-*",
+            ]
+        )
+    assert exc.value.code == 2
