@@ -58,6 +58,14 @@ export function ResultTab({ run, mode, branch }: { run: Run | null; mode: string
             <span>Mode d&apos;exécution :</span>
             <span className="font-mono text-mono-xs text-light-on-surface">{modeLabel(mode)}</span>
           </div>
+          {run.trigger === 'auto' && (
+            <div className="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
+              <span>Déclenchement :</span>
+              <span className="font-mono text-mono-xs text-light-on-surface">
+                {run.trigger_label ? `Automatique (tag « ${run.trigger_label} »)` : 'Automatique'}
+              </span>
+            </div>
+          )}
           {branch && (
             <div className="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
               <span>Branche :</span>

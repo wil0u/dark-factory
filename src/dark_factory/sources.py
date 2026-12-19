@@ -82,11 +82,17 @@ class SourceDraft(BaseModel):
     active_states: list[str] = Field(default_factory=list)
     terminal_states: list[str] = Field(default_factory=list)
     active_filter: list[str] = Field(default_factory=list)
+    auto_approve_labels: list[str] = Field(default_factory=list, max_length=20)
 
     @field_validator("active_states", "terminal_states", "active_filter")
     @classmethod
     def strip_values(cls, value: list[str]) -> list[str]:
         return clean_list(value)
+
+    @field_validator("auto_approve_labels")
+    @classmethod
+    def valid_auto_approve_labels(cls, value: list[str]) -> list[str]:
+        return Source.normalized_auto_approve_labels(value)
 
     @field_validator("token")
     @classmethod
@@ -240,6 +246,7 @@ async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Se
         repository=str(repository),
         base_ref=draft.base_ref,
         profile=draft.agent,
+        auto_approve_labels=draft.auto_approve_labels,
     )
     updated = settings.model_copy(update={"sources": [*settings.sources, source], "profiles": profiles})
     try:

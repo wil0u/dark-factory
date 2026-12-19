@@ -36,8 +36,9 @@ WRITE_INSTRUCTIONS = (
     "Dark Factory runs coding agents on tickets a person approved. These tools read its local "
     "journal: the tickets it tracks, their status, their implementation plans, and the runs "
     "(executions) of agents on them. "
-    "create_ticket also opens a ticket on a source's tracker; it never launches an agent: a person "
-    "approves that in the app."
+    "create_ticket also opens a ticket on a source's tracker; it never launches an agent directly: "
+    "a person approves that in the app, unless the ticket carries a tag configured in the source's "
+    "auto_approve_labels."
 )
 # Activity entries returned with a run: the last ones tell where it stopped.
 RUN_EVENT_TAIL = 40
@@ -215,6 +216,12 @@ class FactoryTools:
             raise ToolError(f"Ticket not created: {exc.message}") from exc
         except Exception as exc:  # Upstream errors may carry tokens or URLs: only their type.
             raise ToolError(f"Ticket not created ({type(exc).__name__})") from exc
+        matched = source.matching_auto_approve_label(issue.labels)
+        note = (
+            f"Dark Factory will auto-start it at its next refresh (matched auto_approve_labels tag {matched!r})."
+            if matched
+            else "Dark Factory shows it at its next refresh; a person launches it from the app."
+        )
         return {
             "id": issue.id,
             "identifier": issue.identifier,
@@ -222,7 +229,7 @@ class FactoryTools:
             "url": issue.url,
             "source": source.id,
             "labels": list(issue.labels),
-            "note": "Dark Factory shows it at its next refresh; a person launches it from the app.",
+            "note": note,
         }
 
     async def open_ticket(self, source, title: str, description: str, labels: list[str]):
@@ -299,6 +306,8 @@ def run_summary(run: dict) -> dict:
         "finished_at": run.get("finished_at"),
         "turns": run.get("turn_count"),
         "tokens": run.get("tokens"),
+        "trigger": run.get("trigger", "manual"),
+        "trigger_label": run.get("trigger_label"),
     }
 
 
@@ -314,6 +323,8 @@ def activity(event: dict) -> dict:
     for key in ("sessionUpdate", "title", "status", "kind"):
         if data.get(key):
             entry[key] = data[key]
+    if event.get("label"):
+        entry["label"] = event["label"]
     if event.get("error"):
         entry["error"] = event["error"]
     return entry
@@ -353,7 +364,8 @@ WRITE_TOOLS = {
         NewTicket,
         "Open a ticket on the tracker of a Dark Factory source (GitHub, GitLab or Azure DevOps), "
         "with the source's launch label or column so that it can be launched. It does not launch "
-        "an agent: a person approves that in the app.",
+        "an agent directly: a person approves that in the app, unless the ticket carries a tag "
+        "configured in the source's auto_approve_labels.",
     ),
 }
 

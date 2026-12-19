@@ -76,6 +76,7 @@ export function modeLabel(mode?: string | null): string {
 }
 
 const eventLabel: Record<string, [string, ActivityEntry['tone']]> = {
+  auto_approved: ['Démarrage automatique', 'info'],
   preparing_workspace: ['Préparation de l’espace de travail', 'default'],
   session_started: ['Agent démarré', 'default'],
   turn_completed: ['Tour de l’agent terminé', 'default'],
@@ -169,6 +170,8 @@ export function activityEntries(events: RunEvent[] = []): ActivityEntry[] {
         const done = data.entries.filter((entry) => entry.status === 'completed').length;
         text = `Plan de l’agent : ${done}/${data.entries.length} étape(s) terminée(s)`;
       }
+    } else if (event.event === 'auto_approved' && typeof event.label === 'string' && event.label) {
+      text = `Démarrage automatique (tag « ${event.label} »)`;
     } else if (event.event === 'session_started' && Array.isArray(event.mcp_servers) && event.mcp_servers.length) {
       text = `Agent démarré avec les serveurs MCP : ${event.mcp_servers.join(', ')}`;
     } else if (event.event === 'mcp_servers_skipped') {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
-import { AddSourceForm, BUILTIN_AGENTS, type BuiltInAgentId } from '../../components/AddSourceForm';
+import { AddSourceForm, BUILTIN_AGENTS, technicalInput, type BuiltInAgentId } from '../../components/AddSourceForm';
 import { Icon } from '../../components/Icon';
 import { useSourceModels } from '../../components/ModelPicker';
 import type { FactoryState, SavedSecret, Settings, Ticket } from '../../types/factory';
@@ -29,6 +29,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [updatingAgent, setUpdatingAgent] = useState<string | null>(null);
+  const [updatingAutoLabels, setUpdatingAutoLabels] = useState<string | null>(null);
   const [sourcesFeedback, setSourcesFeedback] = useState<Feedback>(null);
   const [addFeedback, setAddFeedback] = useState<Feedback>(null);
   const show = onSettings;
@@ -111,6 +112,33 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
       onSaved();
     } catch (e) {
       setSourcesFeedback({ type: 'error', message: message(e) });
+    }
+  };
+
+  const changeAutoApproveLabels = async (sourceId: string, nextLabels: string[]): Promise<boolean> => {
+    if (!settings) return false;
+    setSourcesFeedback(null);
+    setUpdatingAutoLabels(sourceId);
+    try {
+      const sources = settings.sources.map((source) =>
+        source.id === sourceId ? { ...source, auto_approve_labels: nextLabels } : source
+      );
+      const saved = await api<Settings>('/settings', 'PUT', { ...settings, sources });
+      show(saved);
+      const updated = saved.sources.find((source) => source.id === sourceId)?.auto_approve_labels ?? [];
+      setSourcesFeedback({
+        type: 'success',
+        message: updated.length
+          ? `Tags de démarrage automatique de ${sourceId} : ${updated.join(', ')}.`
+          : `Démarrage automatique désactivé pour ${sourceId} (manuel uniquement).`,
+      });
+      onSaved();
+      return true;
+    } catch (e) {
+      setSourcesFeedback({ type: 'error', message: message(e) });
+      return false;
+    } finally {
+      setUpdatingAutoLabels(null);
     }
   };
 
@@ -259,6 +287,13 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                           disabled={dirty}
                           onChange={(model) => changeDefaultModel(source.profile || 'dcode', model)}
                         />
+                        <AutoApproveLabelsRow
+                          sourceId={source.id}
+                          labels={source.auto_approve_labels ?? []}
+                          disabled={dirty || updatingAutoLabels === source.id}
+                          saving={updatingAutoLabels === source.id}
+                          onSave={(labels) => changeAutoApproveLabels(source.id, labels)}
+                        />
                         <dt>Workflow</dt>
                         <dd className="font-mono text-mono-xs break-all">{source.workflow}</dd>
                       </dl>
@@ -370,6 +405,130 @@ function DefaultModel({
             </option>
           ))}
         </select>
+      </dd>
+    </>
+  );
+}
+
+/** Row of a source card: explicit tags that auto-start eligible tickets without manual approval. */
+function AutoApproveLabelsRow({
+  sourceId,
+  labels,
+  disabled,
+  saving,
+  onSave,
+}: {
+  sourceId: string;
+  labels: string[];
+  disabled: boolean;
+  saving: boolean;
+  onSave: (labels: string[]) => Promise<boolean>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(labels.join(', '));
+  const serialized = labels.join(', ');
+
+  useEffect(() => {
+    if (!editing) setDraft(serialized);
+  }, [editing, serialized]);
+
+  const submit = async () => {
+    const parsed = draft
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (await onSave(parsed)) setEditing(false);
+  };
+
+  return (
+    <>
+      <dt>
+        <label htmlFor={`source-auto-approve-${sourceId}`}>Démarrage auto</label>
+      </dt>
+      <dd className="flex flex-col gap-gutter-xs">
+        {editing ? (
+          <div className="flex flex-col gap-gutter-xs">
+            <div className="flex flex-wrap items-center gap-gutter-xs">
+              <input
+                {...technicalInput}
+                id={`source-auto-approve-${sourceId}`}
+                aria-label={`Tags de démarrage automatique pour ${sourceId}`}
+                value={draft}
+                placeholder="agent-ready"
+                disabled={saving}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void submit();
+                  } else if (e.key === 'Escape' && !saving) {
+                    setDraft(serialized);
+                    setEditing(false);
+                  }
+                }}
+                className="min-w-[12rem] flex-1 rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-sm py-0.5 font-mono text-mono-xs text-light-on-surface focus:border-light-primary focus:outline-none disabled:opacity-60"
+              />
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void submit()}
+                className="inline-flex items-center justify-center px-gutter-sm py-0.5 rounded bg-light-primary text-light-on-primary font-label text-label-sm whitespace-nowrap hover:bg-light-primary-container disabled:opacity-60"
+              >
+                {saving ? 'Enregistrement…' : 'Enregistrer'}
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  setDraft(serialized);
+                  setEditing(false);
+                }}
+                className="font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface disabled:opacity-60"
+              >
+                Annuler
+              </button>
+            </div>
+            <span className="font-body text-body-xs text-light-on-surface-variant">
+              Tags exacts séparés par des virgules, sans joker (ex. : agent-ready). Vide : manuel uniquement. En mode local,
+              un démarrage automatique accorde les permissions ACP ponctuelles sans revue préalable.
+            </span>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-0.5">
+            <div className="flex flex-wrap items-center gap-gutter-xs">
+              {labels.length > 0 ? (
+                labels.map((label) => (
+                  <span
+                    key={label}
+                    className="px-gutter-sm rounded bg-status-info-bg text-status-info-fg font-mono text-mono-xs"
+                  >
+                    {label}
+                  </span>
+                ))
+              ) : (
+                <span>Manuel uniquement</span>
+              )}
+              <button
+                type="button"
+                disabled={disabled}
+                title={disabled ? DIRTY_HINT : undefined}
+                aria-label={`Modifier les tags de démarrage automatique pour ${sourceId}`}
+                onClick={() => {
+                  setDraft(serialized);
+                  setEditing(true);
+                }}
+                className="font-label text-label-sm text-light-primary hover:underline disabled:opacity-60"
+              >
+                Modifier
+              </button>
+            </div>
+            {labels.length > 0 && (
+              <span className="font-body text-body-xs text-light-on-surface-variant">
+                Un ticket éligible assigné à vous portant un de ces tags démarre automatiquement (permissions ACP accordées en mode local).
+              </span>
+            )}
+          </div>
+        )}
       </dd>
     </>
   );
