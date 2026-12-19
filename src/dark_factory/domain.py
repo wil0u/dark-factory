@@ -222,12 +222,34 @@ def check_model(value: str) -> str:
     return value
 
 
+HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def check_color(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise FactoryError("invalid_color", "Source color must be a #RRGGBB hex value")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not HEX_COLOR.fullmatch(cleaned):
+        raise FactoryError("invalid_color", "Source color must be a #RRGGBB hex value")
+    return cleaned.lower()
+
+
 class Source(BaseModel):
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
     workflow: str
     repository: str
     base_ref: str = "HEAD"
     profile: str = "dcode"
+    color: str | None = None
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def valid_color(cls, value: Any) -> str | None:
+        return check_color(value)
 
 
 class Settings(BaseModel):
