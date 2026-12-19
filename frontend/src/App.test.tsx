@@ -802,6 +802,35 @@ describe('ticket list and detail', () => {
     expect(screen.getByText('1 en cours')).toBeTruthy();
   });
 
+  it('opts into board previews, keeps personal counts and assigns only free tickets', async () => {
+    const free: Ticket = { ...second, source_ids: ['demo'], assignment: 'unassigned', eligible: false };
+    const taken: Ticket = { ...free, id: 'demo:3', assignment: 'other', issue: { ...free.issue, identifier: 'DEMO-3' } };
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path) =>
+      path === '/board/others' ? [free, taken] : second
+    );
+    const user = userEvent.setup();
+    const onAssigned = vi.fn(async () => {});
+    const onSelectTicket = vi.fn();
+    const options = { ...props, tickets: [ticket], onSelectTicket, onAssigned };
+    const { rerender } = render(<TicketsView {...options} />);
+    const toggle = screen.getByRole('checkbox', { name: /Inclure les tickets/ });
+    expect(api).not.toHaveBeenCalledWith('/board/others');
+    expect(screen.getByText('Tous (1)')).toBeTruthy();
+    await user.click(toggle);
+    expect(await screen.findByText('Tous (3)')).toBeTruthy();
+    expect(screen.getByText('À examiner (1)')).toBeTruthy();
+    rerender(<TicketsView {...options} selectedTicketId={taken.id} />);
+    expect(screen.queryByRole('button', { name: 'M’attribuer' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Accepter et lancer/ })).toBeNull();
+    rerender(<TicketsView {...options} selectedTicketId={free.id} />);
+    await user.click(screen.getByRole('button', { name: 'M’attribuer' }));
+    expect(api).toHaveBeenCalledWith('/sources/demo/issues/demo%3A2/assign', 'POST');
+    expect(onAssigned).toHaveBeenCalledWith(second);
+    await user.click(toggle);
+    expect(onSelectTicket).toHaveBeenCalledWith(null);
+    expect(screen.getByText('Tous (1)')).toBeTruthy();
+  });
+
   it('displays missing and new trackers even without a repository', async () => {
     const sources = [{ id: 'demo', kind: 'future', user: null, error: null }];
     const options = { ...props, tickets: [ticket, { ...second, source_id: 'old' }], sources, onSelectTicket: vi.fn() };
@@ -812,6 +841,35 @@ describe('ticket list and detail', () => {
     expect(screen.queryByRole('button', { name: /DEMO-1/ })).toBeNull();
     rerender(<TicketsView {...options} selectedTicketId={ticket.id} />);
     expect(screen.getByRole('heading', { name: 'Une demande' })).toBeTruthy();
+  });
+
+  it('restores the saved theme, follows system changes on request and persists overrides', async () => {
+    const api = vi.spyOn(apiModule, 'api').mockResolvedValue({});
+    const system = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal('matchMedia', () => system);
+    try {
+      const { unmount } = render(
+        <LayoutProvider view="tickets" saved={{ theme: 'dark' }} onError={vi.fn()}>
+          <TicketsView {...props} onSelectTicket={vi.fn()} />
+        </LayoutProvider>
+      );
+      const picker = screen.getByRole('combobox', { name: 'Thème' });
+      const theme = () => document.documentElement.dataset.theme;
+      expect(theme()).toBe('dark');
+      await userEvent.selectOptions(picker, 'system');
+      expect(theme()).toBe('light');
+      system.matches = true;
+      system.dispatchEvent(new Event('change'));
+      expect(theme()).toBe('dark');
+      await userEvent.selectOptions(picker, 'light');
+      expect(api).toHaveBeenLastCalledWith('/layout', 'PATCH', { theme: 'light' });
+      system.dispatchEvent(new Event('change'));
+      expect(theme()).toBe('light');
+      unmount();
+      expect(theme()).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('restores the list width after maximizing either panel and keeps the selected item reachable', async () => {

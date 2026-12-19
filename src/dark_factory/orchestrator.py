@@ -15,7 +15,7 @@ from acp import RequestError
 
 from .agent_auth import authentication, authentication_checks
 from .agents import ACPSession, discover_models
-from .config import Workflow
+from .config import Workflow, normalize
 from .domain import FactoryError, Issue, Settings, Workspace, check_model, digest, now, workspace_key
 from .execution import build_backend, source_sha
 from .plans import Planner, validated_content
@@ -238,6 +238,7 @@ class Orchestrator:
                 "error": None,
                 "user": None,
                 "adapter_hash": workflow.hash,
+                "other_issues": {},
             }
             self.source_errors.pop(source.id, None)
         except Exception as exc:
@@ -328,6 +329,7 @@ class Orchestrator:
                 workflow = entry["workflow"]
                 changed = workflow.reload()
                 if changed or entry["adapter_hash"] != workflow.hash:
+                    entry["other_issues"] = {}
                     # In-flight workers use their captured config/profile. Reconciliation uses current policy.
                     previous = entry["adapter"]
                     try:
@@ -370,15 +372,74 @@ class Orchestrator:
                 entry["error"] = workflow.error
                 return
             candidates = await adapter.fetch_issues_by_states(workflow.config.tracker.active_states)
+            # Board previews never enter reconciliation, planning or the personal MCP feed.
+            others = {}
             for issue in candidates:
-                # The adapter still returns other assignees to satisfy its scheduling contract.
                 if issue.assignee_id == entry["user"]["id"]:
                     await self.observe(issue, source_id)
+                else:
+                    others[issue.id] = issue
+            changed = others != entry["other_issues"]
+            entry["other_issues"] = others
             entry["error"] = None
+            if changed:
+                await self.emit({"event": "board_updated", "source_id": source_id})
         except Exception as exc:
             entry["error"] = safe_error(exc)
             entry["retry_after"] = getattr(exc, "retry_after", 0)
             await self.emit({"event": "tracker_error", "source_id": source_id, "error": entry["error"]})
+
+    def other_tickets(self):
+        previews = {}
+        for source_id, entry in self.sources.items():
+            if entry["error"] or entry["workflow"].error:
+                continue
+            for issue in entry["other_issues"].values():
+                if issue.id in previews:
+                    previews[issue.id]["source_ids"].append(source_id)
+                    continue
+                previews[issue.id] = {
+                    "id": issue.id,
+                    "source_id": source_id,
+                    "source_ids": [source_id],
+                    "issue": issue.model_dump(mode="json"),
+                    "assignment": "unassigned" if issue.unassigned else "other",
+                    "status": "detected",
+                    "run_id": None,
+                    "eligible": False,
+                }
+        return list(previews.values())
+
+    async def assign_to_me(self, source_id, issue_id):
+        async with self.lock:
+            entry = self.sources.get(source_id)
+            if not entry or issue_id not in entry["other_issues"]:
+                raise FactoryError("issue_not_found", "Ticket absent du tableau. Actualisez la liste.")
+            workflow, adapter = entry["workflow"], entry["adapter"]
+            workflow.reload()
+            if entry["error"] or workflow.error or workflow.hash != entry["adapter_hash"]:
+                raise FactoryError("source_unavailable", "Vérifiez la source puis actualisez le tableau.")
+            if not entry["other_issues"][issue_id].unassigned or not hasattr(adapter, "assign_to_me"):
+                raise FactoryError("issue_ineligible", "Ce ticket ne peut pas vous être attribué.")
+            adapter.refresh_scope()
+            current = await adapter.fetch_issues_by_ids([issue_id])
+            if (
+                not current
+                or current[0].id != issue_id
+                or not current[0].unassigned
+                or current[0].state.lower() not in normalize(workflow.config.tracker.active_states)
+                or workflow.terminal(current[0])
+            ):
+                entry["next_poll"] = 0
+                self.wake.set()
+                raise FactoryError(
+                    "issue_ineligible", "Ce ticket n’est plus disponible. Actualisez le tableau."
+                )
+            assigned = await adapter.assign_to_me(current[0])
+            await self.observe(assigned, source_id)
+            del entry["other_issues"][issue_id]
+            await self.emit({"event": "issue_assigned", "source_id": source_id, "issue_id": issue_id})
+            return self.store.get("issues", issue_id)
 
     async def observe(self, issue: Issue, source_id):
         entry = self.sources[source_id]

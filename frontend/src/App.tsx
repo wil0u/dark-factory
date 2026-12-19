@@ -262,6 +262,10 @@ export default function App() {
             onSelectTicket={select('tickets')}
             onGoToConfiguration={() => goTo('configuration')}
             onNewTicket={() => setCreatingTicket(true)}
+            onAssigned={async (ticket) => {
+              await load();
+              showToast(`${ticket.issue.identifier} vous a été attribué`);
+            }}
             plans={plans}
             planHandlers={planHandlers}
           />

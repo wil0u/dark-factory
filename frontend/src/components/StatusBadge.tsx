@@ -1,4 +1,16 @@
+import type { Ticket } from '../types/factory';
 import { getStatusBadgeStyle, statusLabel } from '../utils/formatters';
+
+export function TicketBadge({ ticket }: { ticket: Ticket }) {
+  if (!ticket.assignment) return <StatusBadge status={ticket.status} />;
+  const free = ticket.assignment === 'unassigned';
+  return (
+    <span className={`px-gutter-sm py-0.5 rounded-sm font-label text-label-sm ${free
+      ? 'bg-status-info-bg text-status-info-fg' : 'bg-status-neutral-bg text-status-neutral-fg'}`}>
+      {free ? 'Non assigné' : 'Assigné à un autre compte'}
+    </span>
+  );
+}
 
 export function StatusBadge({ status }: { status: string }) {
   const style = getStatusBadgeStyle(status);

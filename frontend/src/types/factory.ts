@@ -36,6 +36,8 @@ export interface AgentAuthentication {
 
 export interface Ticket {
   id: string;
+  /** Present only on previews outside the personal queue. */
+  assignment?: 'unassigned' | 'other';
   source_id: string;
   source_ids?: string[];
   status: TicketStatus | string;
@@ -158,7 +160,10 @@ export interface PullRequest {
   published_at: string;
 }
 
-export type Layout = Partial<Record<Exclude<AppRoute, 'configuration'>, number>> & { sidebar_closed?: boolean };
+export type Layout = Partial<Record<Exclude<AppRoute, 'configuration'>, number>> & {
+  sidebar_closed?: boolean;
+  theme?: 'system' | 'light' | 'dark';
+};
 
 export interface FactoryState {
   layout?: Layout;

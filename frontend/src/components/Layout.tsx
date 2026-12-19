@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import type { AppRoute, Layout } from '../types/factory';
 import { Icon } from './Icon';
@@ -34,16 +34,31 @@ export function LayoutProvider({ view, saved, onError, children }: {
   const [changes, setChanges] = useState<Layout>({});
   const [panels, setPanels] = useState<Partial<Record<AppRoute, Mode>>>({});
   const queue = useRef(Promise.resolve());
+  const layout = { ...saved, ...changes };
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const system = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const automatic = !layout.theme || layout.theme === 'system';
+    const apply = () => {
+      root.dataset.theme = automatic ? (system?.matches ? 'dark' : 'light') : layout.theme;
+    };
+    apply();
+    if (automatic) system?.addEventListener('change', apply);
+    return () => {
+      system?.removeEventListener('change', apply);
+      delete root.dataset.theme;
+    };
+  }, [layout.theme]);
   function save(change: Layout) {
     setChanges((prev) => ({ ...prev, ...change }));
     // Keep rapid keyboard changes in order, even during a refresh of /state.
     queue.current = queue.current
       .then(() => api<void>('/layout', 'PATCH', change))
-      .catch(() => onError('Impossible de mémoriser la disposition. Elle reste active pour cette session.'));
+      .catch(() => onError('Impossible de mémoriser cet affichage. Il reste actif pour cette session.'));
   }
   return (
     <LayoutContext.Provider value={{
-      view, layout: { ...saved, ...changes }, save,
+      view, layout, save,
       mode: panels[view] ?? 'split',
       setMode: (mode) => setPanels((prev) => ({ ...prev, [view]: mode })),
     }}>
@@ -78,6 +93,24 @@ export function LayoutControls() {
         </button>
       ))}
     </div>
+  );
+}
+
+export function ThemePicker() {
+  const { layout, save } = useLayout();
+  return (
+    <label className="inline-flex items-center gap-gutter-xs text-light-on-surface-variant font-label text-label-lg">
+      Thème
+      <select
+        value={layout.theme ?? 'system'}
+        onChange={(event) => save({ theme: event.target.value as Layout['theme'] })}
+        className="px-gutter-sm py-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface"
+      >
+        <option value="system">Système</option>
+        <option value="light">Clair</option>
+        <option value="dark">Sombre</option>
+      </select>
+    </label>
   );
 }
 

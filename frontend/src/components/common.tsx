@@ -1,5 +1,5 @@
 import { Icon } from './Icon';
-import { LayoutControls, SidebarToggle } from './Layout';
+import { LayoutControls, SidebarToggle, ThemePicker } from './Layout';
 
 export function RefreshButton({ onRefresh, isRefreshing }: { onRefresh: () => void; isRefreshing: boolean }) {
   return (
@@ -33,6 +33,7 @@ export function PageHeader({
         <h1 className="font-headline text-headline-md text-light-on-surface">{title}</h1>
       </div>
       <div className="flex flex-wrap items-center gap-gutter-sm">
+        <ThemePicker />
         <LayoutControls />
         {actions}
         <RefreshButton onRefresh={onRefresh} isRefreshing={isRefreshing} />

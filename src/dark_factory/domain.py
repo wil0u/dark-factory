@@ -60,6 +60,9 @@ class Issue(BaseModel):
     url: str | None = None
     board_url: str | None = None
     assignee_id: str | None = None
+    # Only a tracker can establish that a ticket is free. Keep this transient
+    # board hint out of stored approvals and their fingerprints.
+    unassigned: bool = Field(default=False, exclude=True)
     labels: list[str] = Field(default_factory=list)
     blocked_by: list[dict] = Field(default_factory=list)
     created_at: datetime | None = None

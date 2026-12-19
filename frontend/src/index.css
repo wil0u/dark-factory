@@ -157,6 +157,60 @@
   --ease-surface-exit: cubic-bezier(0.3, 0, 1, 1);
 }
 
+/* Override the shared palette so native controls, dialogs and previews follow the same theme. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-status-info-bg: #193550;
+  --color-status-info-fg: #AAD5FF;
+  --color-status-attention-bg: #42351B;
+  --color-status-attention-fg: #FFE198;
+  --color-status-warning-bg: #492C1D;
+  --color-status-warning-fg: #FFBF92;
+  --color-status-success-bg: #183E2A;
+  --color-status-success-fg: #A2E9BD;
+  --color-status-error-bg: #502627;
+  --color-status-error-fg: #FFB5B3;
+  --color-status-reaccept-bg: #392B4B;
+  --color-status-reaccept-fg: #DEBFFF;
+  --color-status-neutral-bg: #303A35;
+  --color-status-neutral-fg: #D0DBD4;
+
+  --color-light-primary: #93D5AE;
+  --color-light-on-primary: #003820;
+  --color-light-primary-container: #B2EAC8;
+  --color-light-on-primary-container: #002A17;
+  --color-light-secondary: #AFCDB9;
+  --color-light-on-secondary: #1D3526;
+  --color-light-secondary-container: #375B46;
+  --color-light-on-secondary-container: #D3F2DE;
+  --color-light-tertiary: #FFB3B7;
+  --color-light-on-tertiary: #49151B;
+  --color-light-tertiary-container: #693036;
+  --color-light-on-tertiary-container: #FFDADB;
+  --color-light-error: #FFB4AB;
+  --color-light-on-error: #690005;
+  --color-light-error-container: #65302E;
+  --color-light-on-error-container: #FFDAD6;
+  --color-light-background: #101512;
+  --color-light-on-background: #E4ECE6;
+  --color-light-surface: #101512;
+  --color-light-surface-dim: #0B100D;
+  --color-light-surface-bright: #343C37;
+  --color-light-surface-container-lowest: #171E1A;
+  --color-light-surface-container-low: #1E2722;
+  --color-light-surface-container: #262F2A;
+  --color-light-surface-container-high: #2C3630;
+  --color-light-surface-container-highest: #343F38;
+  --color-light-on-surface: #E4ECE6;
+  --color-light-surface-variant: #36443B;
+  --color-light-on-surface-variant: #B7C7BC;
+  --color-light-outline: #91A097;
+  --color-light-outline-variant: #47574D;
+  --color-light-inverse-surface: #E4ECE6;
+  --color-light-inverse-on-surface: #1A211C;
+  --color-light-inverse-primary: #185D3C;
+}
+
 .azure-description {
   overflow-wrap: anywhere;
   & :is(p, ul, ol, blockquote, pre, table) { margin-block: 0.5em; }
