@@ -165,7 +165,11 @@ async def test_worker_resolves_server_secrets_and_redacts_them(tmp_path, monkeyp
         await engine.tick(force=True)
         run = await engine.decide("demo:1", "approve")
         await engine.tick()
-        await asyncio.wait_for(asyncio.gather(*list(engine.running.values()), return_exceptions=True), 10)
+        # Allow for native Git process startup on Windows without weakening the assertions below.
+        await asyncio.wait_for(
+            asyncio.gather(*list(engine.running.values()), return_exceptions=True),
+            30 if sys.platform == "win32" else 10,
+        )
         assert [(s.name, env) for s, env in received["servers"]] == [("docs", {"TOKEN": "very-secret-value"})]
         assert "very-secret-value" not in json.dumps(store.run_with_events(run["id"]))
     finally:

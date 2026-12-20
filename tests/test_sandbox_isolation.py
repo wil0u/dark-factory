@@ -23,6 +23,8 @@ PROFILE = {
 @pytest.fixture
 def bridge(tmp_path, monkeypatch):
     monkeypatch.setenv("DARK_FACTORY_NAMESPACE", NAMESPACE)
+    # These tests simulate the Linux bridge without starting Podman, including on Windows.
+    monkeypatch.setattr("os.getuid", lambda: 1000, raising=False)
     path = Path(__file__).parents[1] / "src/dark_factory/runtime/bridge.py"
     spec = importlib.util.spec_from_file_location("isolation_bridge", path)
     module = importlib.util.module_from_spec(spec)

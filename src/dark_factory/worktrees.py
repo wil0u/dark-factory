@@ -55,13 +55,17 @@ def has_worktree(run: dict) -> bool:
     )
 
 
-async def launch(executable: str, path: str) -> None:
+def desktop_environment() -> dict[str, str]:
     # Do not inherit agent secrets or ELECTRON_RUN_AS_NODE from an IDE terminal.
     desktop = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+    return local_environment({k: os.environ[k] for k in desktop if k in os.environ})
+
+
+async def launch(executable: str, path: str) -> None:
     process = await asyncio.create_subprocess_exec(
         executable,
         path,
-        env=local_environment({k: os.environ[k] for k in desktop if k in os.environ}),
+        env=desktop_environment(),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
@@ -84,18 +88,7 @@ async def open_worktree(orchestrator, run_id: str, target: str) -> None:
             raise FactoryError(
                 "workspace_unavailable", "Aucun worktree local disponible pour cette exécution."
             )
-        backend = orchestrator.backend_for(run)
-        try:
-            workspace = backend.read_workspace(run["workspace_key"])
-            saved = Workspace.model_validate(run["workspace"])
-            # A resumed workspace may differ only in whether it was just created.
-            if workspace.model_copy(update={"created_now": saved.created_now}) != saved:
-                raise ValueError("Workspace no longer matches the run")
-            await backend.verify(workspace)
-        except (FactoryError, OSError, ValueError, KeyError) as exc:
-            raise FactoryError(
-                "invalid_workspace", "Worktree introuvable ou modifié depuis l’exécution."
-            ) from exc
+        workspace = await validate_worktree(orchestrator, run)
 
         executable = (await asyncio.to_thread(launchers)).get(target)
         if not executable:
@@ -104,3 +97,20 @@ async def open_worktree(orchestrator, run_id: str, target: str) -> None:
             await launch(executable, workspace.path)
         except OSError as exc:
             raise FactoryError("open_failed", "Impossible d’ouvrir le worktree sur ce poste.") from exc
+
+
+async def validate_worktree(orchestrator, run):
+    if not has_worktree(run):
+        raise FactoryError("workspace_unavailable", "Aucun worktree local disponible pour cette exécution.")
+    backend = orchestrator.backend_for(run)
+    try:
+        workspace = backend.read_workspace(run["workspace_key"])
+        saved = Workspace.model_validate(run["workspace"])
+        if workspace.model_copy(update={"created_now": saved.created_now}) != saved:
+            raise ValueError("Workspace no longer matches the run")
+        await backend.verify(workspace)
+        return workspace
+    except (FactoryError, OSError, ValueError, KeyError) as exc:
+        raise FactoryError(
+            "invalid_workspace", "Worktree introuvable ou modifié depuis l’exécution."
+        ) from exc

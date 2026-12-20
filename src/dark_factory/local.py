@@ -177,7 +177,11 @@ class LocalBackend:
         checks = []
         git = shutil.which("git")
         checks.append({"name": "git", "ready": bool(git)})
-        used = {source.profile for source in self.settings.sources}
+        used = {
+            profile
+            for source in self.settings.sources
+            for profile in [source.profile, *(rule.profile or source.profile for rule in source.launch_rules)]
+        }
         for profile in self.settings.profiles:
             check = {
                 "name": profile.id,

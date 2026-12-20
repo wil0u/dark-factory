@@ -1403,7 +1403,7 @@ describe('auto-approve labels', () => {
     );
   });
 
-  it('edits and saves auto_approve_labels on a connected source', async () => {
+  it('edits and saves automatic launch rules on a connected source', async () => {
     const saved = vi.fn();
     const api = vi
       .spyOn(apiModule, 'api')
@@ -1414,14 +1414,17 @@ describe('auto-approve labels', () => {
     expect(card.textContent).toContain('Manuel uniquement');
 
     await user.click(within(card).getByRole('button', { name: 'Modifier les tags de démarrage automatique pour source-ci' }));
-    await user.type(within(card).getByLabelText('Tags de démarrage automatique pour source-ci'), 'agent-ready, quick-fix');
+    await user.click(within(card).getByRole('button', { name: '+ Ajouter une règle' }));
+    await user.type(within(card).getByLabelText('Tag de la règle 1 pour source-ci'), 'agent-ready');
+    await user.click(within(card).getByRole('button', { name: '+ Ajouter une règle' }));
+    await user.type(within(card).getByLabelText('Tag de la règle 2 pour source-ci'), 'quick-fix');
     await user.click(within(card).getByRole('button', { name: 'Enregistrer' }));
 
     expect(api).toHaveBeenCalledWith(
       '/settings',
       'PUT',
       expect.objectContaining({
-        sources: [expect.objectContaining({ id: 'source-ci', auto_approve_labels: ['agent-ready', 'quick-fix'] })],
+        sources: [expect.objectContaining({ id: 'source-ci', auto_approve_labels: [], auto_launch_rules: [{ tag: 'agent-ready', profile: null }, { tag: 'quick-fix', profile: null }] })],
       })
     );
     expect(await screen.findByText(/Tags de démarrage automatique de source-ci : agent-ready, quick-fix/)).toBeTruthy();

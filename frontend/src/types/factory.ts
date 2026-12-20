@@ -35,6 +35,7 @@ export interface AgentAuthentication {
 }
 
 export interface Ticket {
+  auto_launch_status?: { error: PublicError; next_retry_at: number | null };
   id: string;
   /** Present only on previews outside the personal queue. */
   assignment?: 'unassigned' | 'other';
@@ -79,6 +80,10 @@ export interface RunEvent {
 export type WorktreeTarget = 'folder' | 'vscode' | 'zed';
 
 export interface Run {
+  profile_id?: string;
+  session_id?: string | null;
+  trigger_labels?: string[];
+  tag_cleanup?: { status: 'pending' | 'removed'; error?: PublicError; next_retry_at?: number };
   id: string;
   issue_id: string;
   source_id: string;
@@ -187,6 +192,9 @@ export interface FactoryState {
     can_create?: boolean;
     /** Explicit tags that auto-start eligible tickets of this source. */
     auto_approve_labels?: string[];
+    auto_launch_rules?: AutoLaunchRule[];
+    forbidden_auto_launch_tags?: string[];
+    automation_error?: PublicError | null;
   }[];
 }
 
@@ -228,9 +236,23 @@ export interface Settings {
     base_ref?: string;
     profile?: string;
     auto_approve_labels?: string[];
+    auto_launch_rules?: AutoLaunchRule[];
   }[];
   profiles: AgentProfile[];
   [key: string]: unknown;
+}
+
+export interface AutoLaunchRule { tag: string; profile: string | null }
+
+export interface AcpSession {
+  run_id: string;
+  session_id: string;
+  date: string;
+  status: string;
+  profile_id: string | null;
+  agent?: { name?: string; title?: string; version?: string };
+  targets: ('zed' | 'zed_terminal' | 'claude_code' | 'acp_id')[];
+  unavailable: string | null;
 }
 
 export interface DiffLine {

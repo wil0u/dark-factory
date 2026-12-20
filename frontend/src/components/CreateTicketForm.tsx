@@ -59,7 +59,10 @@ export function CreateTicketForm({
   }, [busy, onClose]);
 
   const source = sources.find((item) => item.id === sourceId);
-  const autoLabels = source?.auto_approve_labels ?? [];
+  const autoLabels = [...new Set([
+    ...(source?.auto_launch_rules ?? []).map(rule => rule.tag),
+    ...(source?.auto_approve_labels ?? []),
+  ])];
   const labelsHint = autoLabels.length
     ? `Optionnel, séparés par des virgules. Le label lançable de la source est ajouté s'il manque. Démarrage automatique actif pour : ${autoLabels.join(', ')}.`
     : "Optionnel, séparés par des virgules. Le label lançable de la source est ajouté s'il manque.";

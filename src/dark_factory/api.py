@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import worktrees
+from . import sessions, worktrees
 from .domain import FactoryError, Settings
 from .instance import InstanceLock
 from .orchestrator import Orchestrator
@@ -28,6 +28,10 @@ SECRET_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
 
 class OpenWorktree(BaseModel, extra="forbid"):
     target: Literal["folder", "vscode", "zed"]
+
+
+class ResumeSession(BaseModel, extra="forbid"):
+    target: Literal["zed", "zed_terminal", "claude_code", "acp_id"]
 
 
 class Decision(BaseModel):
@@ -287,6 +291,14 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.post("/api/v1/runs/{run_id}/open-worktree", status_code=204)
     async def open_run_worktree(run_id: str, request: OpenWorktree):
         await worktrees.open_worktree(app.state.orchestrator, run_id, request.target)
+
+    @app.get("/api/v1/issues/{issue_id}/sessions")
+    async def issue_sessions(issue_id: str):
+        return sessions.list_sessions(app.state.orchestrator, issue_id)
+
+    @app.post("/api/v1/runs/{run_id}/resume-session")
+    async def resume_session(run_id: str, request: ResumeSession):
+        return await sessions.prepare(app.state.orchestrator, run_id, request.target)
 
     @app.get("/api/v1/runs/{run_id}/artifacts/{filename}")
     async def artifact(run_id: str, filename: str):
