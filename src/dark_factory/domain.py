@@ -245,11 +245,37 @@ class Source(BaseModel):
     base_ref: str = "HEAD"
     profile: str = "dcode"
     color: str | None = None
+    auto_approve_labels: list[str] = Field(default_factory=list, max_length=20)
 
     @field_validator("color", mode="before")
     @classmethod
     def valid_color(cls, value: Any) -> str | None:
         return check_color(value)
+
+    @field_validator("auto_approve_labels")
+    @classmethod
+    def normalized_auto_approve_labels(cls, value: list[str]) -> list[str]:
+        cleaned: set[str] = set()
+        for raw in value:
+            label = raw.strip().lower()
+            if not label:
+                continue
+            if "," in label or "*" in label or len(label) > 100:
+                raise ValueError(
+                    "auto_approve_labels must be exact tags of at most 100 characters, "
+                    "without commas or wildcards"
+                )
+            cleaned.add(label)
+        return sorted(cleaned)
+
+    def matching_auto_approve_label(self, labels: list[str]) -> str | None:
+        if not self.auto_approve_labels:
+            return None
+        issue_labels = {label.strip().lower() for label in labels if label.strip()}
+        for label in self.auto_approve_labels:
+            if label in issue_labels:
+                return label
+        return None
 
 
 class Settings(BaseModel):

@@ -461,6 +461,7 @@ describe('add source form', () => {
       terminal_states: [],
       active_filter: [],
       color: '#2563eb',
+      auto_approve_labels: [],
     };
     expect(api).toHaveBeenCalledWith('/sources/check', 'POST', body);
 
@@ -1339,5 +1340,117 @@ describe('new ticket', () => {
         sources: [...sources, { ...sources[0], id: 'broken', error: { message: 'x' } }, { ...sources[0], id: 'ro', can_create: false }],
       }).map((s) => s.id)
     ).toEqual(['app']);
+  });
+});
+
+describe('auto-approve labels', () => {
+  const settings = {
+    execution_mode: 'local',
+    sources: [
+      {
+        id: 'source-ci',
+        workflow: '/data/workflows/source-ci.md',
+        repository: '/w/source-ci',
+        base_ref: 'dev',
+        profile: 'claude',
+        auto_approve_labels: [],
+      },
+    ],
+    profiles: [],
+  };
+  const state = {
+    demo: false,
+    execution_mode: 'local',
+    counts: { running: 0, retrying: 0 },
+    last_error: null,
+    sources: [
+      {
+        id: 'source-ci',
+        user: { id: '9', name: 'ada' },
+        error: null,
+        kind: 'github',
+        remote: 'sourceopendata/source-ci',
+        secret: 'keyring:github-source-ci',
+        can_create: true,
+        auto_approve_labels: ['agent-ready'],
+      },
+    ],
+  };
+
+  it('sends auto_approve_labels from AddSourceForm', async () => {
+    const empty = { execution_mode: 'local', sources: [], profiles: [] };
+    const created = {
+      ...empty,
+      sources: [{ id: 'source-ci', workflow: '/w.md', repository: '/w/source-ci', auto_approve_labels: ['agent-ready'] }],
+    };
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => {
+      if (path === '/settings') return empty;
+      if (path === '/sources') return created;
+      if (path === '/secrets/github-source-ci') return { name: 'github-source-ci', exists: false };
+      if (path === '/secrets') return [];
+      return undefined;
+    });
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
+    await user.type(screen.getByLabelText('Dépôt GitHub'), 'sourceopendata/source-ci');
+    await user.type(screen.getByLabelText('Tags de démarrage automatique'), 'agent-ready, auto-fix');
+    await user.type(screen.getByLabelText('Dossier local du dépôt'), '/w/source-ci');
+    await user.type(screen.getByLabelText('Token'), 'secret-value');
+    await user.click(screen.getByRole('button', { name: 'Ajouter la source' }));
+    expect(api).toHaveBeenCalledWith(
+      '/sources',
+      'POST',
+      expect.objectContaining({ auto_approve_labels: ['agent-ready', 'auto-fix'] })
+    );
+  });
+
+  it('edits and saves auto_approve_labels on a connected source', async () => {
+    const saved = vi.fn();
+    const api = vi
+      .spyOn(apiModule, 'api')
+      .mockImplementation(async (_path: string, method?: string, body?: unknown) => (method === 'PUT' ? body : settings));
+    const user = userEvent.setup();
+    render(<ConfigurationView state={state} tickets={[]} onSaved={saved} onRefresh={() => {}} isRefreshing={false} />);
+    const card = await screen.findByRole('listitem', { name: 'source-ci' });
+    expect(card.textContent).toContain('Manuel uniquement');
+
+    await user.click(within(card).getByRole('button', { name: 'Modifier les tags de démarrage automatique pour source-ci' }));
+    await user.type(within(card).getByLabelText('Tags de démarrage automatique pour source-ci'), 'agent-ready, quick-fix');
+    await user.click(within(card).getByRole('button', { name: 'Enregistrer' }));
+
+    expect(api).toHaveBeenCalledWith(
+      '/settings',
+      'PUT',
+      expect.objectContaining({
+        sources: [expect.objectContaining({ id: 'source-ci', auto_approve_labels: ['agent-ready', 'quick-fix'] })],
+      })
+    );
+    expect(await screen.findByText(/Tags de démarrage automatique de source-ci : agent-ready, quick-fix/)).toBeTruthy();
+    expect(card.textContent).toContain('permissions ACP accordées en mode local');
+    expect(saved).toHaveBeenCalled();
+  });
+
+  it('formats auto_approved activity and displays automatic trigger in ResultTab and CreateTicketForm', () => {
+    const entries = activityEntries([
+      { at: '2026-01-01T00:00:00Z', event: 'auto_approved', label: 'agent-ready' },
+    ]);
+    expect(entries).toEqual([
+      { at: '2026-01-01T00:00:00Z', text: 'Démarrage automatique (tag « agent-ready »)', tone: 'info' },
+    ]);
+
+    const { unmount } = render(<ActivityLog entries={entries} />);
+    expect(screen.getByText('Démarrage automatique (tag « agent-ready »)')).toBeTruthy();
+    unmount();
+
+    const { unmount: unmountResult } = render(
+      <ResultTab run={{ ...run, trigger: 'auto', trigger_label: 'agent-ready' }} mode="local" />
+    );
+    expect(screen.getByText('Déclenchement :')).toBeTruthy();
+    expect(screen.getByText('Automatique (tag « agent-ready »)')).toBeTruthy();
+    unmountResult();
+
+    render(<CreateTicketForm sources={state.sources} onCreated={vi.fn()} onClose={() => {}} />);
+    expect(screen.getByText(/Démarrage automatique actif pour : agent-ready/)).toBeTruthy();
   });
 });

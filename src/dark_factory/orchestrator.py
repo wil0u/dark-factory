@@ -15,6 +15,7 @@ from acp import RequestError
 
 from .agent_auth import authentication, authentication_checks
 from .agents import ACPSession, discover_models
+from .chats import ChatManager
 from .config import Workflow, normalize
 from .domain import FactoryError, Issue, Settings, Workspace, check_model, digest, now, workspace_key
 from .execution import build_backend, source_sha
@@ -56,8 +57,10 @@ class Orchestrator:
         self.runtime_lock = asyncio.Lock()
         self.last_error = None
         self.source_errors = {}
+        self.auto_approve_failures = {}
         self.next_source_load = 0
         self.planner = Planner(self)
+        self.chats = ChatManager(self)
 
     @property
     def execution_mode(self):
@@ -266,6 +269,7 @@ class Orchestrator:
                     item["status"] = "interrupted"
                     self.store.put("issues", item["id"], item)
         self.planner.recover()
+        self.chats.recover()
         if interrupted:
             try:
                 await asyncio.wait_for(self.backend.reap(), timeout=5)
@@ -287,13 +291,15 @@ class Orchestrator:
                 task.cancel()
         await asyncio.gather(*list(self.running.values()), return_exceptions=True)
         await self.planner.close()
+        await self.chats.close()
         for item in self.sources.values():
             await item["adapter"].close()
 
     async def save_settings(self, settings: Settings):
         async with self.lock:
-            if self.running or self.planner.tasks:
+            if self.running or self.planner.tasks or self.chats.tasks:
                 raise FactoryError("runs_active", "Stop active runs before changing connections")
+            await self.chats.close_idle_sessions()
             self.settings = settings
             self.store.save_settings(settings)
             if not self.injected_backend:
@@ -301,6 +307,7 @@ class Orchestrator:
                 self.backends = {self.execution_mode: self.backend}
                 self.reaped = False
             await self.configure_sources()
+            self.auto_approve_failures.clear()
         self.wake.set()
 
     async def update_source_color(self, source_id: str, color: str | None) -> Settings:
@@ -363,6 +370,7 @@ class Orchestrator:
                     entry["next_poll"] = time.monotonic() + max(
                         workflow.config.polling.interval_ms / 1000, entry.pop("retry_after", 0)
                     )
+            await self.auto_approve()
             await self.dispatch()
 
     async def poll(self, source_id, entry):
@@ -476,7 +484,12 @@ class Orchestrator:
         conflict = (
             len(
                 {
-                    (str(Path(s.repository).resolve()), str(Path(s.workflow).resolve()), s.profile)
+                    (
+                        str(Path(s.repository).resolve()),
+                        str(Path(s.workflow).resolve()),
+                        s.profile,
+                        tuple(s.auto_approve_labels),
+                    )
                     for s in routes
                 }
             )
@@ -524,14 +537,209 @@ class Orchestrator:
         entry = self.sources.get(run["source_id"])
         if not entry or entry["workflow"].error:
             return False
+        if run.get("trigger") == "auto" and entry["source"].matching_auto_approve_label(issue.labels) is None:
+            return False
         return (
             self.run_mode(run) == self.execution_mode
             and run["issue_fingerprint"] == issue.fingerprint()
             and run["workflow_hash"] == entry["workflow"].hash
-            and run["routing_hash"] == digest(entry["source"].model_dump())
+            and run["routing_hash"] == routing_hash(entry["source"])
             and run["profile_hash"] == approval_profile_hash(self.profile(entry["source"]), run.get("model"))
             and self.planner.matches(run)
         )
+
+    async def _queue_run_locked(
+        self,
+        item: dict,
+        action: str,
+        message="",
+        model=None,
+        *,
+        plan_id=None,
+        trigger="manual",
+        trigger_label: str | None = None,
+    ):
+        issue_id = item["id"]
+        if item["status"] in {"queued", "running", "retrying"}:
+            return self.store.get("runs", item["run_id"])
+        entry = self.sources.get(item["source_id"])
+        if not entry:
+            raise FactoryError("source_unavailable", "Source configuration is not available")
+        entry["workflow"].reload()
+        if entry["workflow"].error:
+            raise FactoryError("workflow_invalid", "Fix the workflow before launching")
+        current = await entry["adapter"].fetch_issues_by_ids([issue_id])
+        if not current or not entry["workflow"].eligible(current[0]) or item.get("routing_conflict"):
+            raise FactoryError("issue_ineligible", "Issue is no longer eligible")
+        issue = current[0]
+        source, workflow = entry["source"], entry["workflow"]
+        if trigger == "auto":
+            if issue.assignee_id != (entry.get("user") or {}).get("id"):
+                raise FactoryError("issue_ineligible", "Issue is no longer assigned to you")
+            trigger_label = source.matching_auto_approve_label(issue.labels)
+            if trigger_label is None:
+                raise FactoryError("issue_ineligible", "Issue no longer carries an auto-approve label")
+        profile = self.profile(source)
+        resolved_image = (
+            await self.backend.resolve_image(profile.image)
+            if hasattr(self.backend, "resolve_image")
+            else profile.image
+        )
+        sha = await source_sha(source)
+        previous = self.store.get("runs", item.get("run_id", ""))
+        # A launch with a plan records which text was approved; a correction/resume keeps it.
+        plan_fields = {}
+        if action == "approve" and plan_id:
+            plan, content = self.planner.approved(plan_id, issue.id)
+            plan_fields = {
+                "plan_id": plan["id"],
+                "plan_version": plan["validated_version"],
+                "plan_hash": digest(content),
+            }
+        elif previous and action in {"resume", "correct"} and previous.get("plan_id"):
+            if not self.planner.matches(previous):
+                raise FactoryError(
+                    "plan_changed",
+                    "The plan changed since this run: launch again with the validated plan",
+                )
+            plan_fields = {k: previous[k] for k in ("plan_id", "plan_version", "plan_hash")}
+        # A correction/resume keeps its approved baseline and persistent workspace.
+        if previous and action in {"resume", "correct"}:
+            if self.run_mode(previous) != self.execution_mode:
+                raise FactoryError(
+                    "execution_mode_changed",
+                    "Start a new run in the current mode; old results are preserved",
+                )
+            if previous.get("workspace_removed"):
+                raise FactoryError("workspace_removed", "The workspace was cleaned up; start a new run")
+            sha = previous["base_sha"]
+        model = (model or "").strip() or None
+        if model is None and previous and action in {"resume", "correct"}:
+            model = previous.get("model")
+        model = model or profile.default_model
+        if model:
+            self.check_model(profile, model)
+        run_id = uuid.uuid4().hex
+        key = (
+            previous["workspace_key"]
+            if previous and action in {"resume", "correct"}
+            else workspace_key(issue.identifier[:50] + "-" + run_id)
+        )
+        run = {
+            "id": run_id,
+            "issue_id": issue.id,
+            "source_id": source.id,
+            "execution_mode": self.execution_mode,
+            "status": "queued",
+            "issue_fingerprint": issue.fingerprint(),
+            "workflow_hash": workflow.hash,
+            "routing_hash": routing_hash(source),
+            # The model is part of the approval: another model is another run.
+            "profile_hash": approval_profile_hash(profile, model),
+            "model": model,
+            "base_sha": sha,
+            "workspace_key": key,
+            "approved_at": now(),
+            "attempt": 0,
+            "due_at": 0,
+            "resolved_image": resolved_image,
+            "started_at": None,
+            "finished_at": None,
+            "error": None,
+            "session_id": None,
+            "final_message": "",
+            "tokens": None,
+            "turn_count": 0,
+            "correction": message[:20000],
+            "artifacts": None,
+            "workspace": None,
+            "validations": [],
+            # A correction/resume continues this run: its history is given back to the agent.
+            "previous_run_id": previous["id"] if previous and action in {"resume", "correct"} else None,
+            "trigger": trigger,
+            "trigger_label": trigger_label if trigger == "auto" else None,
+            **plan_fields,
+        }
+        self.store.put("runs", run_id, run)
+        if trigger == "auto":
+            self.store.add_run_event(run_id, {"event": "auto_approved", "label": trigger_label})
+        item.update(
+            issue=issue.model_dump(mode="json"),
+            status="queued",
+            run_id=run_id,
+            decision_fingerprint=issue.fingerprint(),
+        )
+        self.store.put("issues", issue_id, item)
+        self.auto_approve_failures.pop(issue_id, None)
+        if trigger == "auto":
+            await self.emit(
+                {
+                    "event": "auto_approved",
+                    "issue_id": issue_id,
+                    "run_id": run_id,
+                    "label": trigger_label,
+                }
+            )
+        else:
+            await self.emit(
+                {"event": "approved", "issue_id": issue_id, "run_id": run_id, "plan_id": run.get("plan_id")}
+            )
+        return run
+
+    async def auto_approve(self):
+        """Queue fresh, eligible tickets carrying one of their source's explicit auto_approve_labels."""
+        eligible_sources = {
+            source_id: entry
+            for source_id, entry in self.sources.items()
+            if entry["source"].auto_approve_labels and not entry["error"] and not entry["workflow"].error
+        }
+        if not eligible_sources:
+            return
+        generating_issues = {plan["issue_id"] for plan in self.store.find("plans", "status", ["generating"])}
+        for item in self.store.all("issues"):
+            if item.get("status") != "detected":
+                continue
+            entry = eligible_sources.get(item.get("source_id"))
+            if not entry:
+                continue
+            if (
+                not item.get("eligible")
+                or not item.get("visible")
+                or item.get("routing_conflict")
+                or item.get("run_id") is not None
+                or item.get("decision_fingerprint") is not None
+                or item["id"] in generating_issues
+            ):
+                continue
+            issue = Issue.model_validate(item["issue"])
+            source, workflow = entry["source"], entry["workflow"]
+            matched = source.matching_auto_approve_label(issue.labels)
+            if not matched:
+                continue
+            profile = self.profile(source)
+            failure_key = digest(
+                [
+                    issue.fingerprint(),
+                    workflow.hash,
+                    routing_hash(source),
+                    approval_profile_hash(profile, profile.default_model),
+                ]
+            )
+            if self.auto_approve_failures.get(issue.id) == failure_key:
+                continue
+            try:
+                await self._queue_run_locked(item, "approve", trigger="auto", trigger_label=matched)
+            except Exception as exc:
+                self.auto_approve_failures[issue.id] = failure_key
+                await self.emit(
+                    {
+                        "event": "auto_approve_failed",
+                        "issue_id": issue.id,
+                        "source_id": source.id,
+                        "label": matched,
+                        "error": safe_error(exc),
+                    }
+                )
 
     async def decide(self, issue_id: str, action: str, message="", model=None, *, plan_id=None):
         if action in {"approve", "resume", "correct"}:
@@ -540,6 +748,7 @@ class Orchestrator:
             item = self.store.get("issues", issue_id)
             if not item:
                 raise FactoryError("issue_not_found", "Unknown issue")
+            self.auto_approve_failures.pop(issue_id, None)
             issue = Issue.model_validate(item["issue"])
             if action == "cancel":
                 await self.cancel_issue(item, "operator_canceled")
@@ -558,109 +767,7 @@ class Orchestrator:
                 return item
             if action not in {"approve", "resume", "correct"}:
                 raise FactoryError("invalid_action", "Unknown action")
-            if item["status"] in {"queued", "running", "retrying"}:
-                return self.store.get("runs", item["run_id"])
-            entry = self.sources.get(item["source_id"])
-            if not entry:
-                raise FactoryError("source_unavailable", "Source configuration is not available")
-            entry["workflow"].reload()
-            if entry["workflow"].error:
-                raise FactoryError("workflow_invalid", "Fix the workflow before launching")
-            current = await entry["adapter"].fetch_issues_by_ids([issue_id])
-            if not current or not entry["workflow"].eligible(current[0]) or item.get("routing_conflict"):
-                raise FactoryError("issue_ineligible", "Issue is no longer eligible")
-            issue = current[0]
-            source, workflow = entry["source"], entry["workflow"]
-            profile = self.profile(source)
-            resolved_image = (
-                await self.backend.resolve_image(profile.image)
-                if hasattr(self.backend, "resolve_image")
-                else profile.image
-            )
-            sha = await source_sha(source)
-            previous = self.store.get("runs", item.get("run_id", ""))
-            # A launch with a plan records which text was approved; a correction/resume keeps it.
-            plan_fields = {}
-            if action == "approve" and plan_id:
-                plan, content = self.planner.approved(plan_id, issue.id)
-                plan_fields = {
-                    "plan_id": plan["id"],
-                    "plan_version": plan["validated_version"],
-                    "plan_hash": digest(content),
-                }
-            elif previous and action in {"resume", "correct"} and previous.get("plan_id"):
-                if not self.planner.matches(previous):
-                    raise FactoryError(
-                        "plan_changed",
-                        "The plan changed since this run: launch again with the validated plan",
-                    )
-                plan_fields = {k: previous[k] for k in ("plan_id", "plan_version", "plan_hash")}
-            # A correction/resume keeps its approved baseline and persistent workspace.
-            if previous and action in {"resume", "correct"}:
-                if self.run_mode(previous) != self.execution_mode:
-                    raise FactoryError(
-                        "execution_mode_changed",
-                        "Start a new run in the current mode; old results are preserved",
-                    )
-                if previous.get("workspace_removed"):
-                    raise FactoryError("workspace_removed", "The workspace was cleaned up; start a new run")
-                sha = previous["base_sha"]
-            model = (model or "").strip() or None
-            if model is None and previous and action in {"resume", "correct"}:
-                model = previous.get("model")
-            model = model or profile.default_model
-            if model:
-                self.check_model(profile, model)
-            run_id = uuid.uuid4().hex
-            key = (
-                previous["workspace_key"]
-                if previous and action in {"resume", "correct"}
-                else workspace_key(issue.identifier[:50] + "-" + run_id)
-            )
-            run = {
-                "id": run_id,
-                "issue_id": issue.id,
-                "source_id": source.id,
-                "execution_mode": self.execution_mode,
-                "status": "queued",
-                "issue_fingerprint": issue.fingerprint(),
-                "workflow_hash": workflow.hash,
-                "routing_hash": digest(source.model_dump()),
-                # The model is part of the approval: another model is another run.
-                "profile_hash": approval_profile_hash(profile, model),
-                "model": model,
-                "base_sha": sha,
-                "workspace_key": key,
-                "approved_at": now(),
-                "attempt": 0,
-                "due_at": 0,
-                "resolved_image": resolved_image,
-                "started_at": None,
-                "finished_at": None,
-                "error": None,
-                "session_id": None,
-                "final_message": "",
-                "tokens": None,
-                "turn_count": 0,
-                "correction": message[:20000],
-                "artifacts": None,
-                "workspace": None,
-                "validations": [],
-                # A correction/resume continues this run: its history is given back to the agent.
-                "previous_run_id": previous["id"] if previous and action in {"resume", "correct"} else None,
-                **plan_fields,
-            }
-            self.store.put("runs", run_id, run)
-            item.update(
-                issue=issue.model_dump(mode="json"),
-                status="queued",
-                run_id=run_id,
-                decision_fingerprint=issue.fingerprint(),
-            )
-            self.store.put("issues", issue_id, item)
-            await self.emit(
-                {"event": "approved", "issue_id": issue_id, "run_id": run_id, "plan_id": run.get("plan_id")}
-            )
+            run = await self._queue_run_locked(item, action, message, model, plan_id=plan_id)
         self.wake.set()
         return run
 
@@ -680,9 +787,23 @@ class Orchestrator:
         await self.emit({"event": "issue_created", "issue_id": issue.id, "source_id": source_id})
         warning = None if item["eligible"] else self.ineligibility(issue, entry)
         run = None
-        if launch and item["eligible"]:
+        matched = entry["source"].matching_auto_approve_label(issue.labels)
+        if item["eligible"] and (launch or (item.get("visible") and matched is not None)):
             try:
-                run = await self.decide(issue.id, "approve")
+                if launch:
+                    run = await self.decide(issue.id, "approve")
+                else:
+                    await self.discover_before_launch(issue.id, None)
+                    async with self.lock:
+                        current_item = self.store.get("issues", issue.id)
+                        if current_item:
+                            run = await self._queue_run_locked(
+                                current_item,
+                                "approve",
+                                trigger="auto",
+                                trigger_label=matched,
+                            )
+                    self.wake.set()
             except FactoryError as exc:  # The ticket exists: report why it did not start.
                 warning = exc.message
         entry["next_poll"] = 0  # The rest of the board is refreshed right away too.
@@ -1085,6 +1206,9 @@ class Orchestrator:
         retrying = self.store.find("runs", "status", ["retrying"])
         repositories = {source.id: source.repository or None for source in self.settings.sources}
         colors = {source.id: source.color for source in self.settings.sources}
+        auto_approve_labels = {
+            source.id: list(source.auto_approve_labels) for source in self.settings.sources
+        }
         return {
             "generated_at": now(),
             "demo": self.demo,
@@ -1093,6 +1217,7 @@ class Orchestrator:
                 "running": len(self.running),
                 "retrying": len(retrying),
                 "planning": len(self.planner.tasks),
+                "chatting": len(self.chats.tasks),
             },
             "running": self.store.find("runs", "id", self.running),
             "retrying": retrying,
@@ -1107,6 +1232,7 @@ class Orchestrator:
                     "user": entry["user"],
                     "error": entry["error"] or entry["workflow"].error,
                     "can_create": bool(getattr(entry["adapter"], "can_create", False)),
+                    "auto_approve_labels": list(entry["source"].auto_approve_labels),
                     **source_summary(entry["workflow"]),
                 }
                 for key, entry in self.sources.items()
@@ -1121,10 +1247,21 @@ class Orchestrator:
                     "kind": None,
                     "remote": None,
                     "secret": None,
+                    "auto_approve_labels": auto_approve_labels.get(key, []),
                 }
                 for key, error in self.source_errors.items()
             ],
         }
+
+
+def routing_hash(source):
+    """Fingerprint of a source's routing in an approval.
+
+    An empty auto_approve_labels list is left out so approvals given before auto-approval
+    existed stay valid. Display color never affects routing.
+    """
+    excluded = {"color"} | (set() if source.auto_approve_labels else {"auto_approve_labels"})
+    return digest(source.model_dump(exclude=excluded))
 
 
 def profile_hash(profile):

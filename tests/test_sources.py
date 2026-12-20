@@ -304,3 +304,17 @@ def test_issues_endpoint_supports_source_id_filter(client):
     assert csv_ids == {"i1", "i2", "i3"}
 
     assert client.get("/api/v1/issues?source_id=unknown").json() == []
+
+
+def test_create_source_persists_and_exposes_auto_approve_labels(client, repo):
+    bad = client.post("/api/v1/sources", json=draft(repo, auto_approve_labels=["agent-*"]))
+    assert bad.status_code == 422
+
+    created = client.post(
+        "/api/v1/sources", json=draft(repo, auto_approve_labels=[" Agent-Ready ", "auto-fix", ""])
+    )
+    assert created.status_code == 200, created.text
+    settings = client.get("/api/v1/settings").json()
+    assert settings["sources"][0]["auto_approve_labels"] == ["agent-ready", "auto-fix"]
+    state = client.get("/api/v1/state").json()
+    assert state["sources"][0]["auto_approve_labels"] == ["agent-ready", "auto-fix"]
