@@ -138,6 +138,8 @@ Dans les détails **Tickets** et **Exécutions**, **Reprendre la session ACP** l
 
 La reprise en terminal utilise un environnement système filtré, sans recopier les secrets ni les arguments privés du profil. La CLI utilise son authentification et sa configuration natives ; les éventuels secrets nécessaires au modèle doivent être configurés pour elle. Aucun prompt n’est envoyé automatiquement. L’ouverture du worktree et du terminal est sérialisée avec les reprises internes et le nettoyage du worktree ; une fois ouverte, la conversation externe reste sous la responsabilité de l’opérateur.
 
+Les profils démarrant l’adaptateur avec `node <chemin>/@agentclientprotocol/claude-agent-acp/dist/index.js` sont également reconnus : la reprise conserve Node et le chemin du script, sans les autres arguments du profil. Les anciennes sessions ayant un identifiant ACP et un worktree local encore disponible sont proposées sans migration. La section **Reprendre la session ACP** se trouve sous le contenu des onglets du panneau de détails du ticket, dans **Mes tickets** ou **Exécutions**.
+
 Le client de recherche initialise seulement l’agent et parcourt son historique, sans `session/new`, `session/load` ni prompt. Pour une ancienne empreinte devenue différente, le profil actuel de la source sert uniquement de candidat : l’identifiant exact et son dossier doivent être confirmés dans `session/list` avant toute reprise. Les sessions natives déjà créées restent sous la responsabilité de l’agent.
 
 ## Workflow

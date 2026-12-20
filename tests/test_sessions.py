@@ -14,7 +14,7 @@ from acp.schema import (
 from test_worktrees import desktop as desktop
 
 from dark_factory import sessions, terminals, worktrees
-from dark_factory.domain import AgentProfile, FactoryError
+from dark_factory.domain import AgentProfile, FactoryError, Source
 from dark_factory.orchestrator import approval_profile_hash
 
 
@@ -63,6 +63,36 @@ def test_commands_quote_exact_ids_paths_and_never_copy_profile_secrets():
         sessions.claude_command(AgentProfile(), "id", "path")
     with pytest.raises(FactoryError, match="absent"):
         sessions.claude_command(profile, "id", "path", which=lambda _: None)
+
+
+def test_node_adapter_resume_keeps_the_script_but_omits_private_arguments(tmp_path):
+    script = tmp_path / "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
+    script.parent.mkdir(parents=True)
+    script.touch()
+    node = "C:/Program Files/nodejs/node.EXE"
+    profile = AgentProfile(command=[node, str(script), "--private-option=do-not-copy"])
+    command = sessions.claude_command(
+        profile, "historical-id", "C:/work's [folder]", platform="win32", which=lambda name: node
+    )
+    assert "& 'C:/Program Files/nodejs/node.EXE'" in command
+    assert str(script).replace("'", "''") in command
+    assert "'--cli' '--resume' 'historical-id'" in command
+    assert "private-option" not in command
+    fallback = sessions.claude_command(
+        profile,
+        "historical-id",
+        "/work",
+        platform="linux",
+        which=lambda name: "/bin/claude" if name == "claude" else None,
+    )
+    assert shlex.split(fallback.splitlines()[1]) == ["/bin/claude", "--resume", "historical-id"]
+    script.unlink()
+    with pytest.raises(FactoryError, match="absent"):
+        sessions.claude_command(
+            profile, "historical-id", "/work", which=lambda name: node if name == node else None
+        )
+    with pytest.raises(FactoryError, match="compatible"):
+        sessions.claude_command(AgentProfile(command=["node", "unrelated.js"]), "id", "/work")
 
 
 def configure_session(desktop):
@@ -235,6 +265,50 @@ async def test_native_claude_resume_is_available_without_acp_history_support(zed
     lookup.assert_not_awaited()
     editor.assert_awaited_once()
     terminal.assert_awaited_once()
+
+
+@pytest.mark.parametrize("changed_hash", [False, True])
+async def test_historical_node_sessions_are_offered_without_migrating_or_relaunching_runs(
+    zed_terminal, tmp_path, monkeypatch, changed_hash
+):
+    client, store, run, _, engine, _, lookup, argv, terminal = zed_terminal
+    script = tmp_path / "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
+    script.parent.mkdir(parents=True)
+    script.touch()
+    profile = AgentProfile(id="claude", command=["node.exe", str(script)])
+    monkeypatch.setattr(
+        sessions.shutil, "which", lambda name, *a, **k: "C:/node.exe" if name == "node.exe" else None
+    )
+    engine.settings.profiles = [profile]
+    engine.settings.sources = [
+        Source(id="source", profile=profile.id, workflow="unused", repository="unused")
+    ]
+    historical = {
+        key: value
+        for key, value in run.items()
+        if key
+        not in {
+            "profile_id",
+            "agent_command",
+            "resume_capabilities",
+        }
+    }
+    historical["profile_hash"] = "old-profile-hash" if changed_hash else approval_profile_hash(profile)
+    store.put("runs", run["id"], historical)
+    result = client.get("/api/v1/issues/ticket/sessions")
+    assert result.status_code == 200 and result.json()[0]["unavailable"] is None
+    assert "zed_terminal" in result.json()[0]["targets"]
+    result = client.post("/api/v1/runs/test/resume-session", json={"target": "zed_terminal"})
+    assert result.status_code == 200
+    assert str(script).replace("'", "''") in argv.call_args.args[0]
+    assert "'C:/node.exe'" in argv.call_args.args[0]
+    assert "exact-original-session" in argv.call_args.args[0]
+    if changed_hash:
+        lookup.assert_awaited_once()
+    else:
+        lookup.assert_not_awaited()
+    terminal.assert_awaited_once()
+    assert store.get("runs", run["id"]) == historical and not store.run_events(run["id"])
 
 
 def test_legacy_profile_requires_matching_recorded_approval():

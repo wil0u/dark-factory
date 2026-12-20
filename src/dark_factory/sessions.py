@@ -14,6 +14,7 @@ from pathlib import Path
 from acp import connect_to_agent
 
 from . import terminals, worktrees
+from .agent_auth import claude_command as claude_adapter
 from .agents import DiscoveryClient, initialize
 from .domain import FactoryError
 from .local import local_environment
@@ -22,6 +23,13 @@ from .orchestrator import approval_profile_hash, safe_error
 
 def command_name(command):
     return re.split(r"[\\/]", command[0])[-1].lower().removesuffix(".exe").removesuffix(".cmd")
+
+
+def claude_entrypoint(command):
+    """Keep only the known CLI entry point, including an adapter launched through Node."""
+    if command_name(command) in {"claude-agent-acp", "claude"}:
+        return command[:1]
+    return claude_adapter(command[:2])
 
 
 def compatible_profile(engine, run):
@@ -77,7 +85,7 @@ def summary(engine, run):
         caps = run.get("resume_capabilities")
         if caps is None or (caps.get("list") and caps.get("load")):
             value["targets"].append("zed")
-        if command_name(profile.command) in {"claude-agent-acp", "claude"}:
+        if claude_entrypoint(profile.command):
             value["targets"].extend(["zed_terminal", "claude_code"])
         if len(value["targets"]) == 1:
             value["unavailable"] = "Cet agent n’annonce pas la recherche de sessions ACP (session/list)."
@@ -168,15 +176,18 @@ def claude_command(profile, session_id, directory, *, platform=None, which=None)
     platform = platform or sys.platform
     which = which or (lambda cmd: shutil.which(cmd, path=local_environment().get("PATH")))
     name = command_name(profile.command)
-    if name not in {"claude-agent-acp", "claude"}:
+    entrypoint = claude_entrypoint(profile.command)
+    if not entrypoint:
         raise FactoryError(
             "session_not_claude", "Cette session n’appartient pas à un profil Claude compatible."
         )
-    adapter = which(profile.command[0]) if name == "claude-agent-acp" else None
-    executable = adapter or which(profile.command[0] if name == "claude" else "claude")
+    adapter = which(entrypoint[0]) if name != "claude" else None
+    if len(entrypoint) > 1 and not Path(entrypoint[1]).is_file():
+        adapter = None
+    executable = adapter or which(entrypoint[0] if name == "claude" else "claude")
     if not executable:
         raise FactoryError("claude_cli_unavailable", "Claude ACP CLI ou Claude Code est absent de ce poste.")
-    args = [executable, *(["--cli"] if adapter else []), "--resume", session_id]
+    args = [executable, *([*entrypoint[1:], "--cli"] if adapter else []), "--resume", session_id]
     # Only the executable, cwd and exact session ID are copied. No profile arguments or environment.
     if platform == "win32":
 
