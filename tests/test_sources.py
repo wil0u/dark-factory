@@ -205,3 +205,17 @@ def test_base_ref_case_is_checked_against_existing_refs(repo):
     with pytest.raises(FactoryError) as error:
         sources.verify_ref_case(git, repo, "Dev")
     assert error.value.code == "invalid_base_ref" and "'dev'" in error.value.message
+
+
+def test_create_source_persists_and_exposes_auto_approve_labels(client, repo):
+    bad = client.post("/api/v1/sources", json=draft(repo, auto_approve_labels=["agent-*"]))
+    assert bad.status_code == 422
+
+    created = client.post(
+        "/api/v1/sources", json=draft(repo, auto_approve_labels=[" Agent-Ready ", "auto-fix", ""])
+    )
+    assert created.status_code == 200, created.text
+    settings = client.get("/api/v1/settings").json()
+    assert settings["sources"][0]["auto_approve_labels"] == ["agent-ready", "auto-fix"]
+    state = client.get("/api/v1/state").json()
+    assert state["sources"][0]["auto_approve_labels"] == ["agent-ready", "auto-fix"]

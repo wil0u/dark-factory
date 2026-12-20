@@ -71,6 +71,7 @@ export interface RunEvent {
   command?: string[] | string;
   exit_code?: number | null;
   status?: string;
+  label?: string | null;
   error?: PublicError | null;
   [key: string]: unknown;
 }
@@ -101,6 +102,8 @@ export interface Run {
   /** The validated plan this run implements, if launched with one. */
   plan_id?: string | null;
   plan_version?: number | null;
+  trigger?: 'manual' | 'auto';
+  trigger_label?: string | null;
   events?: RunEvent[];
 }
 
@@ -182,6 +185,8 @@ export interface FactoryState {
     secret?: string | null;
     /** The tracker accepts tickets created from the interface. */
     can_create?: boolean;
+    /** Explicit tags that auto-start eligible tickets of this source. */
+    auto_approve_labels?: string[];
   }[];
 }
 
@@ -216,7 +221,14 @@ export interface CreatedTicket {
 
 export interface Settings {
   execution_mode: ExecutionMode;
-  sources: { id: string; workflow: string; repository: string; base_ref?: string; profile?: string }[];
+  sources: {
+    id: string;
+    workflow: string;
+    repository: string;
+    base_ref?: string;
+    profile?: string;
+    auto_approve_labels?: string[];
+  }[];
   profiles: AgentProfile[];
   [key: string]: unknown;
 }

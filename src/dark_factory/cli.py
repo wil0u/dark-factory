@@ -124,6 +124,12 @@ def main(argv=None):
     parser.add_argument("workflow", nargs="?", help="Optional WORKFLOW.md for a single source")
     parser.add_argument("--repository", help="Local Git repository for a positional workflow")
     parser.add_argument("--base-ref", default="HEAD")
+    parser.add_argument(
+        "--auto-approve-label",
+        action="append",
+        default=[],
+        help="Tag that auto-starts eligible tickets for a positional workflow (repeatable)",
+    )
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument(
         "--demo", action="store_true", help="Use generated tickets and a deterministic ACP agent"
@@ -163,6 +169,8 @@ def main(argv=None):
             store.close()
         return
     if args.workflow:
+        from pydantic import ValidationError
+
         from .config import Workflow
         from .domain import Settings, Source
         from .store import Store
@@ -171,19 +179,18 @@ def main(argv=None):
         Workflow(workflow)  # Fail explicitly before starting any listeners.
         if not args.repository:
             parser.error("--repository is required with a workflow path")
-        store = Store(directory)
-        store.save_settings(
-            Settings(
-                sources=[
-                    Source(
-                        id="default",
-                        workflow=str(workflow),
-                        repository=str(Path(args.repository).resolve()),
-                        base_ref=args.base_ref,
-                    )
-                ]
+        try:
+            source = Source(
+                id="default",
+                workflow=str(workflow),
+                repository=str(Path(args.repository).resolve()),
+                base_ref=args.base_ref,
+                auto_approve_labels=args.auto_approve_label,
             )
-        )
+        except ValidationError as exc:
+            parser.error(str(exc))
+        store = Store(directory)
+        store.save_settings(Settings(sources=[source]))
         store.close()
     token = secrets.token_urlsafe(32)
     app = create_app(directory, demo=args.demo, token=token)

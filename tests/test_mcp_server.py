@@ -356,3 +356,48 @@ def test_cli_allow_write_offers_create_ticket(tmp_path):
         assert done.returncode == 0, done.stderr
         names = {t["name"] for t in json.loads(done.stdout)["result"]["tools"]}
         assert ("create_ticket" in names) is offered
+
+
+def test_mcp_exposes_auto_trigger_metadata_and_create_ticket_note(tmp_path):
+    from dark_factory.domain import Settings, Source
+
+    journal(tmp_path)
+    workflow = tmp_path / "WORKFLOW.md"
+    workflow.write_text(
+        "---\ntracker:\n  kind: github\n  provider:\n    repository: o/r\n"
+        "    token_ref: keyring:github\n  active_states: [open]\n  terminal_states: [closed]\n---\nDo it.\n",
+        encoding="utf-8",
+    )
+    store = Store(tmp_path)
+    store.save_settings(
+        Settings(
+            sources=[
+                Source(
+                    id="api",
+                    workflow=str(workflow),
+                    repository=str(tmp_path),
+                    auto_approve_labels=["agent-ready"],
+                )
+            ]
+        )
+    )
+    run = store.get("runs", "r1")
+    run.update(trigger="auto", trigger_label="agent-ready")
+    store.put("runs", "r1", run)
+    store.add_run_event("r1", {"event": "auto_approved", "label": "agent-ready"})
+    store.close()
+
+    server, _made = writer(tmp_path)
+    ticket = call(server, "get_ticket", {"ticket": "#1"})["structuredContent"]
+    assert ticket["runs"][0]["trigger"] == "auto"
+    assert ticket["runs"][0]["trigger_label"] == "agent-ready"
+
+    details = call(server, "get_run", {"run_id": "r1"})["structuredContent"]
+    assert details["trigger"] == "auto"
+    assert details["trigger_label"] == "agent-ready"
+    assert any(a["event"] == "auto_approved" and a.get("label") == "agent-ready" for a in details["activity"])
+
+    created = call(server, "create_ticket", {"title": "Auto task", "labels": ["agent-ready"]})[
+        "structuredContent"
+    ]
+    assert "auto-start" in created["note"] and "agent-ready" in created["note"]

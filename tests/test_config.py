@@ -1,7 +1,8 @@
 import pytest
+from pydantic import ValidationError
 
 from dark_factory.config import Workflow, expand_path
-from dark_factory.domain import FactoryError, Issue, workspace_key
+from dark_factory.domain import FactoryError, Issue, Source, workspace_key
 
 
 def issue(**kwargs):
@@ -75,3 +76,31 @@ def test_keys_are_contained_and_collision_resistant(tmp_path):
 def test_path_resolution(tmp_path, monkeypatch):
     monkeypatch.setenv("DF_TEST_ROOT", "work")
     assert expand_path("$DF_TEST_ROOT", tmp_path) == tmp_path / "work"
+
+
+def test_source_auto_approve_labels_validation_and_matching():
+    source = Source(
+        id="app",
+        workflow="/tmp/WORKFLOW.md",
+        repository="/tmp/repo",
+        auto_approve_labels=["  Agent-Ready ", "agent-ready", "", "   ", "Auto-Fix"],
+    )
+    assert source.auto_approve_labels == ["agent-ready", "auto-fix"]
+    assert source.matching_auto_approve_label(["Agent-Ready"]) == "agent-ready"
+    assert source.matching_auto_approve_label(["auto-fix", "agent-ready"]) == "agent-ready"
+    assert source.matching_auto_approve_label(["AUTO-FIX"]) == "auto-fix"
+    assert source.matching_auto_approve_label(["not-agent-ready", "agent-ready-draft"]) is None
+    assert source.matching_auto_approve_label([]) is None
+
+    manual = Source(id="manual", workflow="/tmp/WORKFLOW.md", repository="/tmp/repo")
+    assert manual.auto_approve_labels == []
+    assert manual.matching_auto_approve_label(["agent-ready"]) is None
+
+    for invalid in [["*"], ["agent-*"], ["a,b"], ["x" * 101], [f"tag-{i}" for i in range(21)]]:
+        with pytest.raises(ValidationError):
+            Source(
+                id="bad",
+                workflow="/tmp/WORKFLOW.md",
+                repository="/tmp/repo",
+                auto_approve_labels=invalid,
+            )
