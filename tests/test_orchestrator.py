@@ -396,7 +396,7 @@ async def test_auto_approve_never_loops_after_review_cancel_failure_ignore_or_re
         await engine.decide("demo:2", "ignore")
         adapter.issues[1].labels = ["agent-ready", "demo"]
         await engine.tick(force=True)
-        assert store.get("issues", "demo:2")["status"] == "detected"
+        assert store.get("issues", "demo:2")["status"] == "ignored"
         assert store.get("issues", "demo:2")["run_id"] is None
         assert not engine.running
     finally:

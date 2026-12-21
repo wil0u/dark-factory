@@ -397,7 +397,6 @@ def test_mcp_exposes_auto_trigger_metadata_and_create_ticket_note(tmp_path):
     assert details["trigger_label"] == "agent-ready"
     assert any(a["event"] == "auto_approved" and a.get("label") == "agent-ready" for a in details["activity"])
 
-    created = call(server, "create_ticket", {"title": "Auto task", "labels": ["agent-ready"]})[
-        "structuredContent"
-    ]
-    assert "auto-start" in created["note"] and "agent-ready" in created["note"]
+    rejected = call(server, "create_ticket", {"title": "Auto task", "labels": ["agent-ready"]})
+    assert rejected["isError"]
+    assert "interdits" in rejected["content"][0]["text"]

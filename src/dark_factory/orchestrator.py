@@ -13,6 +13,7 @@ from pathlib import Path
 
 from acp import RequestError
 
+from . import automation
 from .agent_auth import authentication, authentication_checks
 from .agents import ACPSession, discover_models
 from .config import Workflow, normalize
@@ -56,7 +57,6 @@ class Orchestrator:
         self.runtime_lock = asyncio.Lock()
         self.last_error = None
         self.source_errors = {}
-        self.auto_approve_failures = {}
         self.next_source_load = 0
         self.planner = Planner(self)
 
@@ -182,7 +182,7 @@ class Orchestrator:
             error = safe_error(exc)
         return self.models_view(profile, cached, error)
 
-    async def discover_before_launch(self, issue_id, model):
+    async def discover_before_launch(self, issue_id, model, *, continues=False):
         """Learn the agent's models before a launch that sets one, so a refusal comes before it starts.
 
         Runs outside the orchestration lock: starting the agent can take a few seconds.
@@ -190,9 +190,11 @@ class Orchestrator:
         item = self.store.get("issues", issue_id)
         source = next((s for s in self.settings.sources if item and s.id == item.get("source_id")), None)
         profile = next((p for p in self.settings.profiles if source and p.id == source.profile), None)
+        previous = self.store.get("runs", item.get("run_id") or "") if item else None
+        if continues and previous and previous.get("profile_id"):
+            profile = self.profile_by_id(previous["profile_id"])
         if not profile or profile.model_arg or self.announced_models(profile) is not None:
             return
-        previous = self.store.get("runs", item.get("run_id") or "")
         if model or profile.default_model or (previous or {}).get("model"):
             await self.discover(profile.id)
 
@@ -295,6 +297,18 @@ class Orchestrator:
         async with self.lock:
             if self.running or self.planner.tasks:
                 raise FactoryError("runs_active", "Stop active runs before changing connections")
+            for source in settings.sources:
+                if not source.launch_rules:
+                    continue
+                workflow = Workflow(Path(source.workflow))
+                adapter = self.tracker_factory(workflow.config.tracker) if source.launch_rules else None
+                try:
+                    if adapter and workflow.config.tracker.kind == "gitlab":
+                        await adapter.scope()
+                    automation.validate_rules(source, workflow.config.tracker, settings.profiles, adapter)
+                finally:
+                    if adapter:
+                        await adapter.close()
             self.settings = settings
             self.store.save_settings(settings)
             if not self.injected_backend:
@@ -302,7 +316,6 @@ class Orchestrator:
                 self.backends = {self.execution_mode: self.backend}
                 self.reaped = False
             await self.configure_sources()
-            self.auto_approve_failures.clear()
         self.wake.set()
 
     async def loop(self):
@@ -350,6 +363,7 @@ class Orchestrator:
                     entry["next_poll"] = time.monotonic() + max(
                         workflow.config.polling.interval_ms / 1000, entry.pop("retry_after", 0)
                     )
+            await automation.cleanup_tags(self)
             await self.auto_approve()
             await self.dispatch()
 
@@ -460,6 +474,8 @@ class Orchestrator:
             }
         elif source_id not in item["source_ids"]:
             item["source_ids"].append(source_id)
+        if item["status"] == "ignored":
+            item["auto_ignored"] = True  # Preserve historical human decisions across close/reopen cycles.
         routes = [self.sources[s]["source"] for s in item["source_ids"] if s in self.sources]
         conflict = (
             len(
@@ -468,7 +484,7 @@ class Orchestrator:
                         str(Path(s.repository).resolve()),
                         str(Path(s.workflow).resolve()),
                         s.profile,
-                        tuple(s.auto_approve_labels),
+                        tuple((rule.tag, rule.profile) for rule in s.launch_rules),
                     )
                     for s in routes
                 }
@@ -481,7 +497,7 @@ class Orchestrator:
             routing_conflict=conflict,
             visible=issue.assignee_id == (entry.get("user") or {}).get("id"),
         )
-        if item["status"] in {"ignored", "reviewed", "detected", "stale", "completed"} and (
+        if item["status"] in {"reviewed", "detected", "stale", "completed"} and (
             item.get("decision_fingerprint") != issue.fingerprint()
         ):
             item["status"] = "detected"
@@ -497,6 +513,9 @@ class Orchestrator:
                 )
                 self.store.put("runs", run["id"], run)
                 item["status"] = "stale"
+        active = item["status"] in {"queued", "running", "retrying"}
+        if not active:
+            self.store.confirm_tag_absence(source_id, issue.id, issue.labels)
         self.store.put("issues", issue.id, item)
         await self.planner.observe(issue)
         if not item["eligible"]:
@@ -517,16 +536,39 @@ class Orchestrator:
         entry = self.sources.get(run["source_id"])
         if not entry or entry["workflow"].error:
             return False
+        try:
+            profile = self.run_profile(run, entry)
+        except FactoryError:
+            return False
         if run.get("trigger") == "auto" and entry["source"].matching_auto_approve_label(issue.labels) is None:
             return False
+        if run.get("trigger") == "auto":
+            try:
+                automation.validate_rules(
+                    entry["source"],
+                    entry["workflow"].config.tracker,
+                    self.settings.profiles,
+                    entry["adapter"],
+                )
+                selected, _ = entry["source"].resolve_launch(issue.labels)
+                if selected != run.get("profile_id", entry["source"].profile):
+                    return False
+                if automation.latest_plan(self, issue) != run.get("plan_id"):
+                    return False
+            except FactoryError:
+                return False
         return (
             self.run_mode(run) == self.execution_mode
             and run["issue_fingerprint"] == issue.fingerprint()
             and run["workflow_hash"] == entry["workflow"].hash
             and run["routing_hash"] == routing_hash(entry["source"])
-            and run["profile_hash"] == approval_profile_hash(self.profile(entry["source"]), run.get("model"))
+            and run["profile_hash"] == approval_profile_hash(profile, run.get("model"))
             and self.planner.matches(run)
         )
+
+    def run_profile(self, run, entry=None):
+        entry = entry or self.sources[run["source_id"]]
+        return self.profile_by_id(run.get("profile_id") or entry["source"].profile)
 
     async def _queue_run_locked(
         self,
@@ -538,6 +580,7 @@ class Orchestrator:
         plan_id=None,
         trigger="manual",
         trigger_label: str | None = None,
+        profile_id: str | None = None,
     ):
         issue_id = item["id"]
         if item["status"] in {"queued", "running", "retrying"}:
@@ -553,13 +596,24 @@ class Orchestrator:
             raise FactoryError("issue_ineligible", "Issue is no longer eligible")
         issue = current[0]
         source, workflow = entry["source"], entry["workflow"]
+        trigger_labels = []
         if trigger == "auto":
+            automation.validate_rules(
+                source, workflow.config.tracker, self.settings.profiles, entry["adapter"]
+            )
             if issue.assignee_id != (entry.get("user") or {}).get("id"):
                 raise FactoryError("issue_ineligible", "Issue is no longer assigned to you")
             trigger_label = source.matching_auto_approve_label(issue.labels)
             if trigger_label is None:
                 raise FactoryError("issue_ineligible", "Issue no longer carries an auto-approve label")
-        profile = self.profile(source)
+            profile_id, trigger_labels = source.resolve_launch(issue.labels)
+            if self.store.consumed_tags(source.id, issue.id) & set(trigger_labels):
+                raise FactoryError("auto_launch_consumed", "Ces tags ont déjà déclenché une exécution.")
+            plan_id = automation.latest_plan(self, issue)
+        previous = self.store.get("runs", item.get("run_id") or "")
+        if previous and action in {"resume", "correct"}:
+            profile_id = previous.get("profile_id") or source.profile
+        profile = self.profile_by_id(profile_id or source.profile)
         resolved_image = (
             await self.backend.resolve_image(profile.image)
             if hasattr(self.backend, "resolve_image")
@@ -616,6 +670,8 @@ class Orchestrator:
             "routing_hash": routing_hash(source),
             # The model is part of the approval: another model is another run.
             "profile_hash": approval_profile_hash(profile, model),
+            "profile_id": profile.id,
+            "agent_command": list(profile.command),
             "model": model,
             "base_sha": sha,
             "workspace_key": key,
@@ -638,19 +694,26 @@ class Orchestrator:
             "previous_run_id": previous["id"] if previous and action in {"resume", "correct"} else None,
             "trigger": trigger,
             "trigger_label": trigger_label if trigger == "auto" else None,
+            "trigger_labels": trigger_labels,
+            "auto_origin": trigger == "auto"
+            or bool(
+                previous
+                and action in {"resume", "correct"}
+                and (previous.get("trigger") == "auto" or previous.get("auto_origin"))
+            ),
             **plan_fields,
         }
-        self.store.put("runs", run_id, run)
-        if trigger == "auto":
-            self.store.add_run_event(run_id, {"event": "auto_approved", "label": trigger_label})
         item.update(
             issue=issue.model_dump(mode="json"),
             status="queued",
             run_id=run_id,
             decision_fingerprint=issue.fingerprint(),
         )
-        self.store.put("issues", issue_id, item)
-        self.auto_approve_failures.pop(issue_id, None)
+        item.pop("auto_launch_status", None)
+        item.pop("auto_ignored", None)
+        self.store.queue_run(run, item)
+        if trigger == "auto":
+            self.store.add_run_event(run_id, {"event": "auto_approved", "label": trigger_label})
         if trigger == "auto":
             await self.emit(
                 {
@@ -667,68 +730,15 @@ class Orchestrator:
         return run
 
     async def auto_approve(self):
-        """Queue fresh, eligible tickets carrying one of their source's explicit auto_approve_labels."""
-        eligible_sources = {
-            source_id: entry
-            for source_id, entry in self.sources.items()
-            if entry["source"].auto_approve_labels and not entry["error"] and not entry["workflow"].error
-        }
-        if not eligible_sources:
-            return
-        generating_issues = {plan["issue_id"] for plan in self.store.find("plans", "status", ["generating"])}
-        for item in self.store.all("issues"):
-            if item.get("status") != "detected":
-                continue
-            entry = eligible_sources.get(item.get("source_id"))
-            if not entry:
-                continue
-            if (
-                not item.get("eligible")
-                or not item.get("visible")
-                or item.get("routing_conflict")
-                or item.get("run_id") is not None
-                or item.get("decision_fingerprint") is not None
-                or item["id"] in generating_issues
-            ):
-                continue
-            issue = Issue.model_validate(item["issue"])
-            source, workflow = entry["source"], entry["workflow"]
-            matched = source.matching_auto_approve_label(issue.labels)
-            if not matched:
-                continue
-            profile = self.profile(source)
-            failure_key = digest(
-                [
-                    issue.fingerprint(),
-                    workflow.hash,
-                    routing_hash(source),
-                    approval_profile_hash(profile, profile.default_model),
-                ]
-            )
-            if self.auto_approve_failures.get(issue.id) == failure_key:
-                continue
-            try:
-                await self._queue_run_locked(item, "approve", trigger="auto", trigger_label=matched)
-            except Exception as exc:
-                self.auto_approve_failures[issue.id] = failure_key
-                await self.emit(
-                    {
-                        "event": "auto_approve_failed",
-                        "issue_id": issue.id,
-                        "source_id": source.id,
-                        "label": matched,
-                        "error": safe_error(exc),
-                    }
-                )
+        await automation.auto_approve(self)
 
     async def decide(self, issue_id: str, action: str, message="", model=None, *, plan_id=None):
         if action in {"approve", "resume", "correct"}:
-            await self.discover_before_launch(issue_id, model)
+            await self.discover_before_launch(issue_id, model, continues=action in {"resume", "correct"})
         async with self.lock:
             item = self.store.get("issues", issue_id)
             if not item:
                 raise FactoryError("issue_not_found", "Unknown issue")
-            self.auto_approve_failures.pop(issue_id, None)
             issue = Issue.model_validate(item["issue"])
             if action == "cancel":
                 await self.cancel_issue(item, "operator_canceled")
@@ -738,6 +748,8 @@ class Orchestrator:
                     raise FactoryError("run_active", "Cancel the execution first")
                 if action == "review" and item["status"] != "awaiting_review":
                     raise FactoryError("not_reviewable", "No completed execution is awaiting review")
+                if action == "ignore":
+                    item["auto_ignored"] = True
                 item.update(
                     status="ignored" if action == "ignore" else "reviewed",
                     decision_fingerprint=issue.fingerprint(),
@@ -895,7 +907,7 @@ class Orchestrator:
             snapshot = {
                 "source": entry["source"].model_copy(deep=True),
                 "workflow": copy.deepcopy(workflow),
-                "profile": self.profile(entry["source"]).model_copy(deep=True),
+                "profile": self.run_profile(run, entry).model_copy(deep=True),
                 "issue": current[0],
                 "plan": self.plan_text(run),
                 "history": self.history_text(run),
@@ -918,6 +930,10 @@ class Orchestrator:
 
                 value = json.loads(self.secrets.redact(json.dumps(value), secret_values))
             self.store.add_run_event(run["id"], value)
+            if value.get("agent_info"):
+                run["agent_info"] = value["agent_info"]
+            if value.get("resume_capabilities") is not None:
+                run["resume_capabilities"] = value["resume_capabilities"]
             if value.get("session_id"):
                 run["session_id"] = value["session_id"]
             if value.get("usage"):
@@ -1157,7 +1173,7 @@ class Orchestrator:
             if hook or run.get("execution_mode") == "local":
                 name = "df-" + uuid.uuid4().hex
                 workspace = Workspace.model_validate(run["workspace"])
-                await backend.start(name, workspace, self.profile(entry["source"]), {})
+                await backend.start(name, workspace, self.run_profile(run, entry), {})
                 try:
                     if hook:
                         try:
@@ -1181,6 +1197,15 @@ class Orchestrator:
                     self.store.put("runs", related["id"], related)
         except Exception:
             await self.emit({"event": "cleanup_failed", "run_id": run["id"]})
+
+    def automation_error(self, entry):
+        try:
+            automation.validate_rules(
+                entry["source"], entry["workflow"].config.tracker, self.settings.profiles, entry["adapter"]
+            )
+        except FactoryError as exc:
+            return exc.public()
+        return None
 
     def state(self):
         retrying = self.store.find("runs", "status", ["retrying"])
@@ -1210,6 +1235,11 @@ class Orchestrator:
                     "error": entry["error"] or entry["workflow"].error,
                     "can_create": bool(getattr(entry["adapter"], "can_create", False)),
                     "auto_approve_labels": list(entry["source"].auto_approve_labels),
+                    "auto_launch_rules": [r.model_dump() for r in entry["source"].launch_rules],
+                    "forbidden_auto_launch_tags": sorted(
+                        automation.forbidden_tags(entry["workflow"].config.tracker, entry["adapter"])
+                    ),
+                    "automation_error": self.automation_error(entry),
                     **source_summary(entry["workflow"]),
                 }
                 for key, entry in self.sources.items()
@@ -1236,7 +1266,12 @@ def routing_hash(source):
     An empty auto_approve_labels list is left out so approvals given before auto-approval
     existed stay valid.
     """
-    return digest(source.model_dump(exclude=set() if source.auto_approve_labels else {"auto_approve_labels"}))
+    excluded = set()
+    if not source.auto_approve_labels:
+        excluded.add("auto_approve_labels")
+    if not source.auto_launch_rules:
+        excluded.add("auto_launch_rules")
+    return digest(source.model_dump(exclude=excluded))
 
 
 def profile_hash(profile):

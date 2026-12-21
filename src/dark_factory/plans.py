@@ -132,7 +132,11 @@ class Planner:
             return True
         plan = self.store.get("plans", run["plan_id"])
         content = validated_content(plan) if plan else None
-        return content is not None and digest(content) == run.get("plan_hash")
+        return (
+            content is not None
+            and digest(content) == run.get("plan_hash")
+            and plan["validated_version"] == run.get("plan_version")
+        )
 
     def approved(self, plan_id: str, issue_id: str) -> tuple[dict, str]:
         plan = self.get(plan_id)

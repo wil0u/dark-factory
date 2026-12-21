@@ -10,6 +10,7 @@ import { ActivityTab, DiffTab, ResultTab, TicketTab } from './ticket/tabs';
 import { TicketPlanRow } from './ticket/TicketPlanRow';
 import { useNow, useRunDetail } from './ticket/useRunDetail';
 import { WorktreeActions } from './ticket/WorktreeActions';
+import { ResumeSessions } from './ticket/ResumeSessions';
 
 export type { Decision };
 
@@ -172,6 +173,21 @@ export function TicketDetailPanel({
         {activeTab === 'activite' && <ActivityTab run={run} detail={detail} duration={duration} />}
       </div>
 
+      {!ticket.assignment && <div className="px-gutter-lg py-gutter-md flex flex-col gap-gutter-sm border-t border-light-outline-variant">
+        {ticket.auto_launch_status && <p role="status">{ticket.auto_launch_status.error.message}
+          {ticket.auto_launch_status.next_retry_at && <> Nouvelle tentative : {new Date(ticket.auto_launch_status.next_retry_at * 1000).toLocaleString('fr-FR')}.</>}
+        </p>}
+        {run?.trigger === 'auto' && <div>
+          <strong>Déclenchement automatique</strong>
+          <p>Tag {(run.trigger_labels || [run.trigger_label]).join(', ')} · Profil {run.profile_id || 'par défaut'} · Modèle {run.model || 'par défaut'}</p>
+          {run.plan_version && <p>Plan validé v{run.plan_version} utilisé</p>}
+          {run.tag_cleanup?.status === 'removed' && <p>✓ Tags retirés du ticket</p>}
+          {run.tag_cleanup?.status === 'pending' && <p role="status">{run.tag_cleanup.error?.message} Le retrait sera réessayé.
+            {run.tag_cleanup.next_retry_at && <> Prochaine tentative : {new Date(run.tag_cleanup.next_retry_at * 1000).toLocaleString('fr-FR')}.</>}
+          </p>}
+        </div>}
+        <ResumeSessions key={ticket.id} issueId={ticket.id} version={`${runId}|${run?.status}|${run?.finished_at}`} />
+      </div>}
       {!ticket.assignment && planHandlers && !active && <TicketPlanRow ticket={ticket} plans={plans} busy={busy} handlers={planHandlers} />}
 
       {ticket.assignment ? (

@@ -222,6 +222,21 @@ def check_model(value: str) -> str:
     return value
 
 
+class AutoLaunchRule(BaseModel):
+    tag: str
+    profile: str | None = None
+
+    @field_validator("tag")
+    @classmethod
+    def exact_tag(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not value or "," in value or "*" in value or len(value) > 100:
+            raise ValueError(
+                "Tags must be exact, nonempty, at most 100 characters, without commas or wildcards"
+            )
+        return value
+
+
 class Source(BaseModel):
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
     workflow: str
@@ -229,6 +244,31 @@ class Source(BaseModel):
     base_ref: str = "HEAD"
     profile: str = "dcode"
     auto_approve_labels: list[str] = Field(default_factory=list, max_length=20)
+    auto_launch_rules: list[AutoLaunchRule] = Field(default_factory=list, max_length=20)
+
+    @property
+    def launch_rules(self) -> list[AutoLaunchRule]:
+        rules = list(self.auto_launch_rules)
+        tags = {rule.tag for rule in rules}
+        return rules + [AutoLaunchRule(tag=tag) for tag in self.auto_approve_labels if tag not in tags]
+
+    def resolve_launch(self, labels: list[str]) -> tuple[str | None, list[str]]:
+        wanted = {label.strip().lower() for label in labels}
+        rules = [rule for rule in self.launch_rules if rule.tag in wanted]
+        profiles = {rule.profile or self.profile for rule in rules}
+        if len(profiles) > 1:
+            raise FactoryError(
+                "auto_launch_conflict",
+                "Les tags correspondent à plusieurs profils ACP : " + ", ".join(sorted(profiles)),
+            )
+        return next(iter(profiles), None), sorted({rule.tag for rule in rules})
+
+    @field_validator("auto_launch_rules")
+    @classmethod
+    def unique_tags(cls, rules: list[AutoLaunchRule]) -> list[AutoLaunchRule]:
+        if len({rule.tag for rule in rules}) != len(rules):
+            raise ValueError("Duplicate automatic launch tag")
+        return rules
 
     @field_validator("auto_approve_labels")
     @classmethod
@@ -247,12 +287,10 @@ class Source(BaseModel):
         return sorted(cleaned)
 
     def matching_auto_approve_label(self, labels: list[str]) -> str | None:
-        if not self.auto_approve_labels:
-            return None
         issue_labels = {label.strip().lower() for label in labels if label.strip()}
-        for label in self.auto_approve_labels:
-            if label in issue_labels:
-                return label
+        for rule in self.launch_rules:
+            if rule.tag in issue_labels:
+                return rule.tag
         return None
 
 

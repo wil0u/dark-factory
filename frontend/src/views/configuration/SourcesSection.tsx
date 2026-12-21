@@ -3,7 +3,7 @@ import { api } from '../../api';
 import { AddSourceForm, BUILTIN_AGENTS, technicalInput, type BuiltInAgentId } from '../../components/AddSourceForm';
 import { Icon } from '../../components/Icon';
 import { useSourceModels } from '../../components/ModelPicker';
-import type { FactoryState, SavedSecret, Settings, Ticket } from '../../types/factory';
+import type { AutoLaunchRule, FactoryState, SavedSecret, Settings, Ticket } from '../../types/factory';
 import { DIRTY_HINT, FeedbackLine, KIND_LABELS, Section, message, type Feedback } from './shared';
 
 type Verification =
@@ -115,21 +115,21 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
     }
   };
 
-  const changeAutoApproveLabels = async (sourceId: string, nextLabels: string[]): Promise<boolean> => {
+  const changeAutoApproveLabels = async (sourceId: string, nextRules: AutoLaunchRule[]): Promise<boolean> => {
     if (!settings) return false;
     setSourcesFeedback(null);
     setUpdatingAutoLabels(sourceId);
     try {
       const sources = settings.sources.map((source) =>
-        source.id === sourceId ? { ...source, auto_approve_labels: nextLabels } : source
+        source.id === sourceId ? { ...source, auto_approve_labels: [], auto_launch_rules: nextRules } : source
       );
       const saved = await api<Settings>('/settings', 'PUT', { ...settings, sources });
       show(saved);
-      const updated = saved.sources.find((source) => source.id === sourceId)?.auto_approve_labels ?? [];
+      const updated = saved.sources.find((source) => source.id === sourceId)?.auto_launch_rules ?? [];
       setSourcesFeedback({
         type: 'success',
         message: updated.length
-          ? `Tags de démarrage automatique de ${sourceId} : ${updated.join(', ')}.`
+          ? `Tags de démarrage automatique de ${sourceId} : ${updated.map(rule => rule.tag).join(', ')}.`
           : `Démarrage automatique désactivé pour ${sourceId} (manuel uniquement).`,
       });
       onSaved();
@@ -289,14 +289,21 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                         />
                         <AutoApproveLabelsRow
                           sourceId={source.id}
-                          labels={source.auto_approve_labels ?? []}
+                          rules={[
+                            ...(source.auto_launch_rules ?? []),
+                            ...(source.auto_approve_labels ?? []).filter(tag => !(source.auto_launch_rules ?? []).some(rule => rule.tag === tag))
+                              .map(tag => ({ tag, profile: null })),
+                          ]}
+                          profiles={settings.profiles.map(profile => profile.id)}
+                          forbidden={reported?.forbidden_auto_launch_tags ?? []}
                           disabled={dirty || updatingAutoLabels === source.id}
                           saving={updatingAutoLabels === source.id}
-                          onSave={(labels) => changeAutoApproveLabels(source.id, labels)}
+                          onSave={(rules) => changeAutoApproveLabels(source.id, rules)}
                         />
                         <dt>Workflow</dt>
                         <dd className="font-mono text-mono-xs break-all">{source.workflow}</dd>
                       </dl>
+                      {reported?.automation_error && <p role="alert" className="text-status-error-fg">{reported.automation_error.message}</p>}
                       {check?.status === 'ok' ? (
                         <span className="font-body text-body-sm text-status-success-fg">
                           Connecté en tant que <span className="font-mono text-mono-xs">{check.identity}</span>
@@ -410,126 +417,64 @@ function DefaultModel({
   );
 }
 
-/** Row of a source card: explicit tags that auto-start eligible tickets without manual approval. */
-function AutoApproveLabelsRow({
-  sourceId,
-  labels,
-  disabled,
-  saving,
-  onSave,
-}: {
+/** Migrates historical labels to explicit per-source profile rules when saved. */
+function AutoApproveLabelsRow({ sourceId, rules, profiles, forbidden, disabled, saving, onSave }: {
   sourceId: string;
-  labels: string[];
+  rules: AutoLaunchRule[];
+  profiles: string[];
+  forbidden: string[];
   disabled: boolean;
   saving: boolean;
-  onSave: (labels: string[]) => Promise<boolean>;
+  onSave: (rules: AutoLaunchRule[]) => Promise<boolean>;
 }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(labels.join(', '));
-  const serialized = labels.join(', ');
-
+  const [draft, setDraft] = useState<AutoLaunchRule[]>(rules);
+  const serialized = JSON.stringify(rules);
   useEffect(() => {
-    if (!editing) setDraft(serialized);
+    if (!editing) setDraft(JSON.parse(serialized));
   }, [editing, serialized]);
-
-  const submit = async () => {
-    const parsed = draft
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
-    if (await onSave(parsed)) setEditing(false);
-  };
-
-  return (
-    <>
-      <dt>
-        <label htmlFor={`source-auto-approve-${sourceId}`}>Démarrage auto</label>
-      </dt>
-      <dd className="flex flex-col gap-gutter-xs">
-        {editing ? (
-          <div className="flex flex-col gap-gutter-xs">
-            <div className="flex flex-wrap items-center gap-gutter-xs">
-              <input
-                {...technicalInput}
-                id={`source-auto-approve-${sourceId}`}
-                aria-label={`Tags de démarrage automatique pour ${sourceId}`}
-                value={draft}
-                placeholder="agent-ready"
-                disabled={saving}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void submit();
-                  } else if (e.key === 'Escape' && !saving) {
-                    setDraft(serialized);
-                    setEditing(false);
-                  }
-                }}
-                className="min-w-[12rem] flex-1 rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-sm py-0.5 font-mono text-mono-xs text-light-on-surface focus:border-light-primary focus:outline-none disabled:opacity-60"
-              />
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void submit()}
-                className="inline-flex items-center justify-center px-gutter-sm py-0.5 rounded bg-light-primary text-light-on-primary font-label text-label-sm whitespace-nowrap hover:bg-light-primary-container disabled:opacity-60"
-              >
-                {saving ? 'Enregistrement…' : 'Enregistrer'}
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => {
-                  setDraft(serialized);
-                  setEditing(false);
-                }}
-                className="font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface disabled:opacity-60"
-              >
-                Annuler
-              </button>
-            </div>
-            <span className="font-body text-body-xs text-light-on-surface-variant">
-              Tags exacts séparés par des virgules, sans joker (ex. : agent-ready). Vide : manuel uniquement. En mode local,
-              un démarrage automatique accorde les permissions ACP ponctuelles sans revue préalable.
-            </span>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-0.5">
-            <div className="flex flex-wrap items-center gap-gutter-xs">
-              {labels.length > 0 ? (
-                labels.map((label) => (
-                  <span
-                    key={label}
-                    className="px-gutter-sm rounded bg-status-info-bg text-status-info-fg font-mono text-mono-xs"
-                  >
-                    {label}
-                  </span>
-                ))
-              ) : (
-                <span>Manuel uniquement</span>
-              )}
-              <button
-                type="button"
-                disabled={disabled}
-                title={disabled ? DIRTY_HINT : undefined}
-                aria-label={`Modifier les tags de démarrage automatique pour ${sourceId}`}
-                onClick={() => {
-                  setDraft(serialized);
-                  setEditing(true);
-                }}
-                className="font-label text-label-sm text-light-primary hover:underline disabled:opacity-60"
-              >
-                Modifier
-              </button>
-            </div>
-            {labels.length > 0 && (
-              <span className="font-body text-body-xs text-light-on-surface-variant">
-                Un ticket éligible assigné à vous portant un de ces tags démarre automatiquement (permissions ACP accordées en mode local).
-              </span>
-            )}
-          </div>
-        )}
-      </dd>
-    </>
-  );
+  const tags = draft.map(rule => rule.tag.trim().toLowerCase());
+  const error = tags.some(tag => !tag || tag.length > 100 || /[,\*]/.test(tag))
+    ? 'Chaque règle nécessite un tag exact, sans virgule ni joker (100 caractères maximum).'
+    : new Set(tags).size !== tags.length ? 'Chaque tag ne peut apparaître qu’une fois.'
+    : tags.some(tag => forbidden.includes(tag)) ? 'Un tag ajouté automatiquement ou nécessaire à l’éligibilité ne peut pas déclencher une exécution.'
+    : draft.some(rule => rule.profile && !profiles.includes(rule.profile)) ? 'Un profil sélectionné est indisponible.' : '';
+  const update = (index: number, patch: Partial<AutoLaunchRule>) => setDraft(prev => prev.map((rule, i) => i === index ? { ...rule, ...patch } : rule));
+  return <>
+    <dt>Démarrage auto</dt>
+    <dd className="flex flex-col gap-gutter-sm">
+      {editing ? <>
+        <p>Les tickets déjà tagués et éligibles pourront démarrer immédiatement après l’enregistrement.
+          En mode local, les permissions ACP ponctuelles sont accordées automatiquement.</p>
+        {draft.map((rule, index) => <div key={index} className="flex flex-wrap gap-gutter-xs items-center">
+          <input {...technicalInput} aria-label={`Tag de la règle ${index + 1} pour ${sourceId}`} value={rule.tag} disabled={saving}
+            onChange={e => update(index, { tag: e.target.value })}
+            className="rounded border border-light-outline-variant bg-light-surface-container-lowest p-gutter-xs font-mono text-mono-xs" />
+          <select aria-label={`Profil de la règle ${index + 1} pour ${sourceId}`} value={rule.profile || ''} disabled={saving}
+            onChange={e => update(index, { profile: e.target.value || null })}
+            className="rounded border border-light-outline-variant bg-light-surface-container-lowest p-gutter-xs">
+            <option value="">Profil par défaut de la source</option>
+            {rule.profile && !profiles.includes(rule.profile) && <option value={rule.profile}>{rule.profile} (indisponible)</option>}
+            {profiles.map(profile => <option key={profile} value={profile}>{profile}</option>)}
+          </select>
+          <button type="button" disabled={saving} onClick={() => setDraft(prev => prev.filter((_, i) => i !== index))}>Supprimer</button>
+        </div>)}
+        <button type="button" disabled={saving || draft.length >= 20} className="text-light-primary text-left"
+          onClick={() => setDraft(prev => [...prev, { tag: '', profile: null }])}>+ Ajouter une règle</button>
+        {error && <p role="alert" className="text-status-error-fg">{error}</p>}
+        <div className="flex gap-gutter-sm">
+          <button type="button" disabled={saving || Boolean(error)} className="text-light-primary"
+            onClick={async () => { if (await onSave(draft.map((rule, index) => ({ ...rule, tag: tags[index] })))) setEditing(false); }}>
+            {saving ? 'Enregistrement…' : 'Enregistrer'}</button>
+          <button type="button" disabled={saving} onClick={() => setEditing(false)}>Annuler</button>
+        </div>
+      </> : <>
+        {rules.length ? rules.map(rule => <p key={rule.tag}><code>{rule.tag}</code> → {rule.profile || 'Profil par défaut de la source'}</p>) : <span>Manuel uniquement</span>}
+        {rules.length > 0 && <p>Tickets assignés à vous uniquement ; permissions ACP accordées en mode local.</p>}
+        <button type="button" disabled={disabled} title={disabled ? DIRTY_HINT : undefined}
+          aria-label={`Modifier les tags de démarrage automatique pour ${sourceId}`} className="text-light-primary text-left"
+          onClick={() => setEditing(true)}>Modifier</button>
+      </>}
+    </dd>
+  </>;
 }

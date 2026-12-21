@@ -253,6 +253,7 @@ async def initialize(conn, timeout):
     )
     if initialized.protocol_version != 1:
         raise FactoryError("protocol_incompatible", "Agent must support ACP v1")
+    return initialized
 
 
 class DiscoveryClient(Client):
@@ -347,7 +348,18 @@ class ACPSession:
             self.conn = connect_to_agent(
                 self.client, self.proc.stdin, self.proc.stdout, use_unstable_protocol=False
             )
-            await initialize(self.conn, self.config.read_timeout_ms / 1000)
+            initialized = await initialize(self.conn, self.config.read_timeout_ms / 1000)
+            capabilities = initialized.agent_capabilities
+            agent_metadata = {
+                "agent_info": initialized.agent_info.model_dump(mode="json", by_alias=True, exclude_none=True)
+                if initialized.agent_info
+                else {},
+                "resume_capabilities": {
+                    "load": bool(capabilities.load_session),
+                    "list": capabilities.session_capabilities is not None
+                    and capabilities.session_capabilities.list is not None,
+                },
+            }
             cwd = (
                 self.backend.workspace_path(self.name)
                 if hasattr(self.backend, "workspace_path")
@@ -365,6 +377,7 @@ class ACPSession:
                 {
                     "event": "session_started",
                     "session_id": self.session_id,
+                    **agent_metadata,
                     **({"mcp_servers": [s.name for s in servers]} if servers else {}),
                 }
             )

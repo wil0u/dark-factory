@@ -37,6 +37,7 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
     <ModelPicker
       id={id}
       sourceId={ticket.source_id}
+      profileId={continues ? run?.profile_id : undefined}
       value={model}
       onChange={setModel}
       inherited={continues ? run?.model : null}
@@ -55,7 +56,7 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
       className="px-gutter-lg sm:px-gutter-xl py-gutter-md border-t border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-md"
     >
       {run?.error && !active && (
-        <AgentError error={run.error} sourceId={ticket.source_id} />
+        <AgentError error={run.error} sourceId={ticket.source_id} profileId={run.profile_id} />
       )}
 
       {['detected', 'stale', 'ignored'].includes(ticket.status) && (
