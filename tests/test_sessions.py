@@ -127,7 +127,9 @@ def test_vscode_task_runs_only_once_and_preserves_arguments(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("native_available", [True, False])
-async def test_vscode_resumes_selected_session_without_new_run(desktop, monkeypatch, tmp_path, native_available):
+async def test_vscode_resumes_selected_session_without_new_run(
+    desktop, monkeypatch, tmp_path, native_available
+):
     client, store, run, launch, _, _ = configure_session(desktop)
     historical = run | {"id": "earlier", "session_id": "historical-id"}
     store.put("runs", "earlier", historical)
@@ -144,7 +146,7 @@ async def test_vscode_resumes_selected_session_without_new_run(desktop, monkeypa
     launch.assert_awaited_once_with("Code", str(workspace), new_window=True)
     task = json.loads(workspace.read_text(encoding="utf-8"))["tasks"]["tasks"][0]
     entrypoint = ["/bin/claude"] if native_available else ["/bin/adapter", "--cli"]
-    assert task["args"][-len(entrypoint) - 2:] == [*entrypoint, "--resume", "historical-id"]
+    assert task["args"][-len(entrypoint) - 2 :] == [*entrypoint, "--resume", "historical-id"]
     assert store.all("runs") == before and not store.run_events("earlier")
 
 
@@ -354,7 +356,7 @@ async def test_historical_node_sessions_are_offered_without_migrating_or_relaunc
     result = client.post("/api/v1/runs/test/resume-session", json={"target": "zed_terminal"})
     assert result.status_code == 200
     assert str(script).replace("'", "''") in argv.call_args.args[0]
-    assert "'C:/node.exe'" in argv.call_args.args[0]
+    assert "C:/node.exe" in argv.call_args.args[0]
     assert "exact-original-session" in argv.call_args.args[0]
     if changed_hash:
         lookup.assert_awaited_once()

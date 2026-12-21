@@ -530,3 +530,20 @@ def test_sign_in_routes_keep_the_device_code_and_save_the_refresh_token(tmp_path
             ).status_code
             == 422
         )
+
+
+def test_source_summary_names_the_file_or_the_list():
+    from types import SimpleNamespace
+
+    from dark_factory.orchestrator import source_summary
+
+    def summary(tracker):
+        return source_summary(SimpleNamespace(config=SimpleNamespace(tracker=tracker)))
+
+    excel = summary(config("m365_excel", file="Backlog/tickets.xlsx", table="Tickets"))
+    assert excel == {
+        "kind": "m365_excel",
+        "remote": "Backlog/tickets.xlsx · Tickets",
+        "secret": "keyring:m365-test",
+    }
+    assert summary(config("m365_list", list="Backlog"))["remote"] == "Backlog"

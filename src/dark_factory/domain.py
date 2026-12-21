@@ -222,6 +222,22 @@ def check_model(value: str) -> str:
     return value
 
 
+HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def check_color(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise FactoryError("invalid_color", "Source color must be a #RRGGBB hex value")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not HEX_COLOR.fullmatch(cleaned):
+        raise FactoryError("invalid_color", "Source color must be a #RRGGBB hex value")
+    return cleaned.lower()
+
+
 class AutoLaunchRule(BaseModel):
     tag: str
     profile: str | None = None
@@ -243,6 +259,7 @@ class Source(BaseModel):
     repository: str
     base_ref: str = "HEAD"
     profile: str = "dcode"
+    color: str | None = None
     auto_approve_labels: list[str] = Field(default_factory=list, max_length=20)
     auto_launch_rules: list[AutoLaunchRule] = Field(default_factory=list, max_length=20)
 
@@ -269,6 +286,11 @@ class Source(BaseModel):
         if len({rule.tag for rule in rules}) != len(rules):
             raise ValueError("Duplicate automatic launch tag")
         return rules
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def valid_color(cls, value: Any) -> str | None:
+        return check_color(value)
 
     @field_validator("auto_approve_labels")
     @classmethod

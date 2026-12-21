@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
@@ -21,7 +21,7 @@ from .instance import InstanceLock
 from .orchestrator import Orchestrator
 from .plans import COMMENT_LIMIT, PLAN_LIMIT
 from .publish import publish_pull_request
-from .sources import SourceDraft, check_source, create_source
+from .sources import SourceDraft, SourceUpdate, check_source, create_source, update_source
 from .store import Store
 
 SECRET_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
@@ -214,13 +214,28 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     async def update_layout(value: LayoutUpdate):
         return store.update_layout(value.model_dump(exclude_none=True))
 
+    def filter_by_source(items: list[dict], source_id: list[str] | None) -> list[dict]:
+        if not source_id:
+            return items
+        wanted = {part.strip() for raw in source_id for part in raw.split(",") if part.strip()}
+        if not wanted:
+            return items
+        return [
+            item
+            for item in items
+            if wanted.intersection(
+                item.get("source_ids") or ([item["source_id"]] if item.get("source_id") else [])
+            )
+        ]
+
     @app.get("/api/v1/issues")
-    async def issues():
-        return [item for item in store.all("issues") if item.get("visible", True)]
+    async def issues(source_id: list[str] | None = Query(default=None)):
+        visible = [item for item in store.all("issues") if item.get("visible", True)]
+        return filter_by_source(visible, source_id)
 
     @app.get("/api/v1/board/others")
-    async def other_tickets():
-        return app.state.orchestrator.other_tickets()
+    async def other_tickets(source_id: list[str] | None = Query(default=None)):
+        return filter_by_source(app.state.orchestrator.other_tickets(), source_id)
 
     @app.post("/api/v1/sources/{source_id}/issues/{issue_id}/assign")
     async def assign_to_me(source_id: str, issue_id: str):
@@ -414,6 +429,10 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
             raise FactoryError("invalid_secret", "Secret name is invalid")
         return {"name": name, "exists": await asyncio.to_thread(app.state.orchestrator.secrets.exists, name)}
 
+    @app.get("/api/v1/sources")
+    async def list_sources():
+        return app.state.orchestrator.state()["sources"]
+
     @app.post("/api/v1/sources/check")
     async def check_new_source(draft: SourceDraft):
         return await check_source(draft, app.state.orchestrator.secrets)
@@ -421,6 +440,10 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.post("/api/v1/sources")
     async def add_source(draft: SourceDraft):
         return await create_source(draft, app.state.orchestrator, directory)
+
+    @app.patch("/api/v1/sources/{source_id}")
+    async def patch_source(source_id: str, value: SourceUpdate):
+        return await update_source(source_id, value, app.state.orchestrator)
 
     @app.post("/api/v1/sources/{source_id}/issues", status_code=201)
     async def create_issue(source_id: str, value: IssueInput):

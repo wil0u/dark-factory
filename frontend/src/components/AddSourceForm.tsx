@@ -1,8 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import type { Settings } from '../types/factory';
+import { pickUnusedSourceColor } from '../utils/sourceColors';
 import { Icon } from './Icon';
 import { MicrosoftSignIn } from './MicrosoftSignIn';
+import { SourceColorPicker } from './SourceColorPicker';
 
 type Kind = 'github' | 'gitlab' | 'azure_devops' | 'm365_excel' | 'm365_list';
 const MICROSOFT: Kind[] = ['m365_excel', 'm365_list'];
@@ -152,7 +154,15 @@ export function Field({ id, label, hint, children }: { id: string; label: string
   );
 }
 
-export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: Settings) => void; onCancel: () => void }) {
+export function AddSourceForm({
+  existingSources,
+  onCreated,
+  onCancel,
+}: {
+  existingSources?: { id: string; color?: string | null }[];
+  onCreated: (settings: Settings) => void;
+  onCancel: () => void;
+}) {
   const [kind, setKind] = useState<Kind>('github');
   const [remote, setRemote] = useState('');
   const [url, setUrl] = useState('');
@@ -181,6 +191,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
   const [id, setId] = useState('');
   const [idEdited, setIdEdited] = useState(false);
   const [agent, setAgent] = useState<BuiltInAgentId>('claude');
+  const [color, setColor] = useState(() => pickUnusedSourceColor(existingSources));
   const [customTokenName, setCustomTokenName] = useState<string | null>(null);
   const [tokenSaved, setTokenSaved] = useState<boolean | null>(null);
   const [token, setToken] = useState('');
@@ -283,6 +294,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
       active_states: FREE_STATES.includes(kind) ? list(activeStates) : [],
       terminal_states: FREE_STATES.includes(kind) ? list(terminalStates) : [],
       active_filter: list(filter),
+      color,
       auto_approve_labels: list(autoApproveLabels),
     };
   };
@@ -577,6 +589,24 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
             <input {...technicalInput} id="source-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} className={inputClass} />
           </Field>
         )}
+
+        <div className="sm:col-span-2 flex flex-col gap-gutter-xs pt-gutter-xs border-t border-light-outline-variant/60">
+          <span className="font-label text-label-md text-light-on-surface">Couleur d’identification</span>
+          <span className="font-body text-body-sm text-light-on-surface-variant">
+            Permet de repérer visuellement les tickets de cette source dans la liste et les filtres.
+          </span>
+          <SourceColorPicker
+            idPrefix="add-source-color"
+            value={color}
+            onChange={(next) => {
+              setColor(next);
+              changed();
+            }}
+            previewLabel={id.trim() || 'ma-source'}
+            previewKind={kind}
+            disabled={busy}
+          />
+        </div>
       </div>
 
       {status.type === 'checked' && (
