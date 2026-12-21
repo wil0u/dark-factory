@@ -37,7 +37,7 @@ export function ResumeSessions({ issueId, version }: { issueId: string; version:
     try {
       const result = await api<{ session_id: string; title?: string; date?: string; command?: string; instructions?: string }>(
         `/runs/${session.run_id}/resume-session`, 'POST', { target });
-      if (target === 'zed' || target === 'zed_terminal') {
+      if (target === 'zed' || target === 'zed_terminal' || target === 'vscode') {
         setFeedback([result.title, result.session_id, result.date, result.instructions].filter(Boolean).join(' · '));
       } else {
         const text = result.command || result.session_id;
@@ -66,6 +66,7 @@ export function ResumeSessions({ issueId, version }: { issueId: string; version:
         {session.unavailable && <p>{session.unavailable}</p>}
         <div className="flex flex-wrap gap-gutter-sm">
           {session.targets.includes('zed_terminal') && <button className={secondaryButton} disabled={busy} onClick={() => void perform('zed_terminal')}>Zed + terminal de reprise</button>}
+          {session.targets.includes('vscode') && <button className={secondaryButton} disabled={busy} onClick={() => void perform('vscode')}>Reprendre dans VS Code</button>}
           {session.targets.includes('zed') && <button className={secondaryButton} disabled={busy} onClick={() => void perform('zed')}>Reprendre dans Zed</button>}
           {session.targets.includes('claude_code') && <button className={secondaryButton} disabled={busy} onClick={() => void perform('claude_code')}>Copier la commande Claude Code</button>}
           <button className={secondaryButton} disabled={busy} onClick={() => void perform('acp_id')}>Copier l’identifiant ACP</button>

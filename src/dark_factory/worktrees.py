@@ -61,9 +61,10 @@ def desktop_environment() -> dict[str, str]:
     return local_environment({k: os.environ[k] for k in desktop if k in os.environ})
 
 
-async def launch(executable: str, path: str) -> None:
+async def launch(executable: str, path: str, *, new_window: bool = False) -> None:
     process = await asyncio.create_subprocess_exec(
         executable,
+        *(["--new-window"] if new_window else []),
         path,
         env=desktop_environment(),
         stdin=asyncio.subprocess.DEVNULL,

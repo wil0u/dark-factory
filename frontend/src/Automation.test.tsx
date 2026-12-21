@@ -35,8 +35,22 @@ it('migrates historical tags, selects a configured profile, deletes and validate
 
 const available = [
   { run_id: 'latest', session_id: 'latest-id', date: '2026-12-20', status: 'failed', profile_id: 'claude', targets: ['zed', 'zed_terminal', 'claude_code', 'acp_id'], unavailable: null },
-  { run_id: 'historical', session_id: 'original-exact-id', date: '2026-12-19', status: 'awaiting_review', profile_id: 'reviewer', targets: ['zed', 'zed_terminal', 'claude_code', 'acp_id'], unavailable: null },
+  { run_id: 'historical', session_id: 'original-exact-id', date: '2026-12-19', status: 'awaiting_review', profile_id: 'reviewer', targets: ['zed', 'zed_terminal', 'vscode', 'claude_code', 'acp_id'], unavailable: null },
 ];
+
+it('opens the selected historical session in VS Code without copying', async () => {
+  const user = userEvent.setup();
+  const clipboard = vi.spyOn(navigator.clipboard, 'writeText');
+  const api = vi.spyOn(apiModule, 'api').mockImplementation(async path => path.endsWith('/sessions') ? available : {
+    session_id: 'original-exact-id', instructions: 'Ouverture demandée à VS Code.',
+  });
+  render(<ResumeSessions issueId="ticket" version="failed" />);
+  await user.selectOptions(await screen.findByRole('combobox', { name: 'Session ACP' }), 'historical');
+  await user.click(screen.getByRole('button', { name: 'Reprendre dans VS Code' }));
+  expect(api).toHaveBeenLastCalledWith('/runs/historical/resume-session', 'POST', { target: 'vscode' });
+  expect(screen.getByRole('status').textContent).toContain('Ouverture demandée à VS Code.');
+  expect(clipboard).not.toHaveBeenCalled();
+});
 
 it('selects the latest available session and copies the exact historical Claude command', async () => {
   const user = userEvent.setup();

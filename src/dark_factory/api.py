@@ -31,7 +31,7 @@ class OpenWorktree(BaseModel, extra="forbid"):
 
 
 class ResumeSession(BaseModel, extra="forbid"):
-    target: Literal["zed", "zed_terminal", "claude_code", "acp_id"]
+    target: Literal["zed", "zed_terminal", "vscode", "claude_code", "acp_id"]
 
 
 class Decision(BaseModel):

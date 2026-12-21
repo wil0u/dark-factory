@@ -1,5 +1,9 @@
 import asyncio
+import json
 import shlex
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -95,6 +99,55 @@ def test_node_adapter_resume_keeps_the_script_but_omits_private_arguments(tmp_pa
         sessions.claude_command(AgentProfile(command=["node", "unrelated.js"]), "id", "/work")
 
 
+def test_vscode_task_runs_only_once_and_preserves_arguments(tmp_path, monkeypatch):
+    monkeypatch.setattr(sessions.tempfile, "tempdir", str(tmp_path))
+    worktree = tmp_path / "worktree with spaces"
+    worktree.mkdir()
+    output = tmp_path / "calls.txt"
+    script = tmp_path / "check launch.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        "assert pathlib.Path.cwd() == pathlib.Path(sys.argv[2])\n"
+        "with pathlib.Path(sys.argv[1]).open('a') as output:\n"
+        "    output.write(sys.argv[3] + '\\n')\n"
+    )
+    workspace = sessions.vscode_workspace(
+        str(worktree), [sys.executable, str(script), str(output), str(worktree), "exact-id"]
+    )
+    assert not workspace.is_relative_to(worktree)
+    data = json.loads(workspace.read_text(encoding="utf-8"))
+    task = data["tasks"]["tasks"][0]
+    assert data["folders"] == [{"path": str(worktree)}]
+    assert task["type"] == "process" and task["runOptions"] == {"runOn": "folderOpen"}
+    assert task["presentation"]["focus"] is True and task["args"][-1] == "exact-id"
+    for _ in range(2):
+        subprocess.run([task["command"], *task["args"]], cwd=worktree, check=True)
+    assert output.read_text() == "exact-id\n"
+    assert list(worktree.iterdir()) == []
+
+
+@pytest.mark.parametrize("native_available", [True, False])
+async def test_vscode_resumes_selected_session_without_new_run(desktop, monkeypatch, tmp_path, native_available):
+    client, store, run, launch, _, _ = configure_session(desktop)
+    historical = run | {"id": "earlier", "session_id": "historical-id"}
+    store.put("runs", "earlier", historical)
+    before = store.all("runs")
+    monkeypatch.setattr(sessions.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(sessions, "find_session", AsyncMock(return_value={}))
+    executables = {"claude-agent-acp": "/bin/adapter"}
+    if native_available:
+        executables["claude"] = "/bin/claude"
+    monkeypatch.setattr(sessions.shutil, "which", lambda name, **_: executables.get(name))
+    result = client.post("/api/v1/runs/earlier/resume-session", json={"target": "vscode"})
+    assert result.status_code == 200 and result.json()["session_id"] == "historical-id"
+    workspace = Path(launch.await_args.args[1])
+    launch.assert_awaited_once_with("Code", str(workspace), new_window=True)
+    task = json.loads(workspace.read_text(encoding="utf-8"))["tasks"]["tasks"][0]
+    entrypoint = ["/bin/claude"] if native_available else ["/bin/adapter", "--cli"]
+    assert task["args"][-len(entrypoint) - 2:] == [*entrypoint, "--resume", "historical-id"]
+    assert store.all("runs") == before and not store.run_events("earlier")
+
+
 def configure_session(desktop):
     client, store, run, launch = desktop
     profile = claude_profile().model_copy(update={"secret_env": {}})
@@ -126,7 +179,7 @@ async def test_resume_api_preserves_run_and_uses_selected_historical_session(des
     monkeypatch.setattr(sessions.shutil, "which", lambda *a, **k: "claude-agent-acp")
     values = client.get("/api/v1/issues/ticket/sessions").json()
     assert [v["session_id"] for v in values] == ["exact-original-session", "historical-id"]
-    assert values[0]["targets"] == ["acp_id", "zed", "zed_terminal", "claude_code"]
+    assert values[0]["targets"] == ["acp_id", "zed", "zed_terminal", "vscode", "claude_code"]
     response = client.post("/api/v1/runs/earlier/resume-session", json={"target": "claude_code"})
     assert response.status_code == 200 and "historical-id" in response.json()["command"]
     assert lookup.call_args.args[1]["id"] == "earlier"
@@ -138,7 +191,7 @@ async def test_resume_api_preserves_run_and_uses_selected_historical_session(des
     assert not store.run_events("test")
 
 
-@pytest.mark.parametrize("target", ["claude_code", "zed_terminal"])
+@pytest.mark.parametrize("target", ["claude_code", "zed_terminal", "vscode"])
 async def test_resume_rejects_active_missing_changed_and_foreign_workspaces(desktop, monkeypatch, target):
     client, store, run, _, engine, profile = configure_session(desktop)
     endpoint = "/api/v1/runs/test/resume-session"
@@ -259,7 +312,7 @@ async def test_native_claude_resume_is_available_without_acp_history_support(zed
     client, store, run, editor, _, _, lookup, _, terminal = zed_terminal
     store.put("runs", run["id"], run | {"resume_capabilities": {"list": False, "load": False}})
     summary = client.get("/api/v1/issues/ticket/sessions").json()[0]
-    assert summary["targets"] == ["acp_id", "zed_terminal", "claude_code"]
+    assert summary["targets"] == ["acp_id", "zed_terminal", "vscode", "claude_code"]
     result = client.post("/api/v1/runs/test/resume-session", json={"target": "zed_terminal"})
     assert result.status_code == 200
     lookup.assert_not_awaited()

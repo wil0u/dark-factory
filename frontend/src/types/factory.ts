@@ -251,7 +251,7 @@ export interface AcpSession {
   status: string;
   profile_id: string | null;
   agent?: { name?: string; title?: string; version?: string };
-  targets: ('zed' | 'zed_terminal' | 'claude_code' | 'acp_id')[];
+  targets: ('zed' | 'zed_terminal' | 'vscode' | 'claude_code' | 'acp_id')[];
   unavailable: string | null;
 }
 
