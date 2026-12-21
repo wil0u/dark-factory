@@ -194,6 +194,8 @@ export function AddSourceForm({
   const [color, setColor] = useState(() => pickUnusedSourceColor(existingSources));
   const [customTokenName, setCustomTokenName] = useState<string | null>(null);
   const [tokenSaved, setTokenSaved] = useState<boolean | null>(null);
+  // A Microsoft 365 sign-in saves the secret itself: a vault check answered later must not undo it.
+  const [signedInAs, setSignedInAs] = useState<string | null>(null);
   const [token, setToken] = useState('');
   const [status, setStatus] = useState<Status>({ type: 'idle' });
 
@@ -216,6 +218,7 @@ export function AddSourceForm({
       window.clearTimeout(timer);
     };
   }, [tokenName, validTokenName]);
+  const secretSaved = signedInAs !== null && signedInAs === tokenName ? true : tokenSaved;
   const changed = () => status.type !== 'busy' && setStatus({ type: 'idle' });
 
   const chooseKind = (value: Kind) => {
@@ -334,7 +337,7 @@ export function AddSourceForm({
   const ready =
     !conflictingTags.length &&
     remoteReady &&
-    Boolean(id.trim() && repository.trim() && validTokenName && (token || tokenSaved)) &&
+    Boolean(id.trim() && repository.trim() && validTokenName && (token || secretSaved)) &&
     (!FREE_STATES.includes(kind) || (list(activeStates).length > 0 && list(terminalStates).length > 0));
 
   return (
@@ -561,12 +564,12 @@ export function AddSourceForm({
             onChange={(e) => setCustomTokenName(e.target.value)}
             className={inputClass}
           />
-          {validTokenName && tokenSaved !== null && (
+          {validTokenName && secretSaved !== null && (
             <span
               role="note"
-              className={`font-body text-body-sm ${tokenSaved ? 'text-status-success-fg' : 'text-light-on-surface-variant'}`}
+              className={`font-body text-body-sm ${secretSaved ? 'text-status-success-fg' : 'text-light-on-surface-variant'}`}
             >
-              {tokenSaved
+              {secretSaved
                 ? '✓ Déjà enregistré dans le coffre : laissez Token vide pour le garder, ou collez-en un nouveau pour le remplacer.'
                 : MICROSOFT.includes(kind)
                   ? 'Nouveau secret : connectez-vous à Microsoft 365 ci-contre.'
@@ -581,7 +584,7 @@ export function AddSourceForm({
               clientId={clientId}
               tokenName={tokenName}
               disabled={!clientReady || !validTokenName || busy}
-              onSignedIn={() => setTokenSaved(true)}
+              onSignedIn={() => setSignedInAs(tokenName)}
             />
           </Field>
         ) : (
