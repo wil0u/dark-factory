@@ -639,9 +639,15 @@ describe('secrets per source', () => {
 describe('Microsoft 365 sources', () => {
   it('signs in with the account, then sends the Excel table and its columns', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    // The vault answers after the sign-in: its late "absent" must not undo the sign-in.
+    let lateChecks = 0;
     const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string) => {
       if (path === '/settings') return { execution_mode: 'local', sources: [], profiles: [] };
-      if (path.startsWith('/secrets/')) return { name: path.slice(9), exists: false };
+      if (path.startsWith('/secrets/')) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (path === '/secrets/m365-tickets') lateChecks += 1;
+        return { name: path.slice(9), exists: false };
+      }
       if (path === '/microsoft/login')
         return { login_id: 'L1', user_code: 'ABCD-EFGH', verification_uri: 'https://microsoft.com/devicelogin', expires_in: 900, interval: 0 };
       if (path === '/microsoft/login/L1') return { status: 'done' };
@@ -673,6 +679,9 @@ describe('Microsoft 365 sources', () => {
       token_name: 'm365-tickets',
     });
     expect(await screen.findByText(/Connecté : le jeton est enregistré/)).toBeTruthy();
+    await waitFor(() => expect(lateChecks).toBeGreaterThan(0), { timeout: 2000 });
+    expect(await screen.findByText(/Déjà enregistré dans le coffre/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Ajouter la source' }) as HTMLButtonElement).disabled).toBe(false);
 
     await user.click(screen.getByRole('button', { name: 'Ajouter la source' }));
     expect(api).toHaveBeenCalledWith(
