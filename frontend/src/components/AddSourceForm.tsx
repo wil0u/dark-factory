@@ -2,8 +2,12 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import type { Settings } from '../types/factory';
 import { Icon } from './Icon';
+import { MicrosoftSignIn } from './MicrosoftSignIn';
 
-type Kind = 'github' | 'gitlab' | 'azure_devops';
+type Kind = 'github' | 'gitlab' | 'azure_devops' | 'm365_excel' | 'm365_list';
+const MICROSOFT: Kind[] = ['m365_excel', 'm365_list'];
+/** Sources whose states are the user's own values, not fixed by the tracker. */
+const FREE_STATES: Kind[] = ['azure_devops', ...MICROSOFT];
 
 export type BuiltInAgentId = 'claude' | 'antigravity' | 'dcode';
 
@@ -96,6 +100,20 @@ const KINDS: Record<Kind, { label: string; filter: string; filterHint: string; t
     token: 'azure',
     tokenHint: 'Un token par source : lecture des work items (vso.work), ou lecture et écriture (vso.work_write) pour créer des tickets ; limité à l’organisation.',
   },
+  m365_excel: {
+    label: 'Excel (Microsoft 365)',
+    filter: 'Tags lançables',
+    filterHint: 'Optionnel. Valeurs de la colonne des tags ; vide : toute ligne dans un état actif.',
+    token: 'm365',
+    tokenHint: 'Rempli par « Se connecter à Microsoft 365 » : le jeton de votre compte, jamais affiché.',
+  },
+  m365_list: {
+    label: 'Liste SharePoint',
+    filter: 'Tags lançables',
+    filterHint: 'Optionnel. Valeurs de la colonne des tags ; vide : tout élément dans un état actif.',
+    token: 'm365',
+    tokenHint: 'Rempli par « Se connecter à Microsoft 365 » : le jeton de votre compte, jamais affiché.',
+  },
 };
 
 export const inputClass =
@@ -148,6 +166,15 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
   const [areaPath, setAreaPath] = useState('');
   const [iterationPath, setIterationPath] = useState('');
   const [filter, setFilter] = useState('');
+  // Microsoft 365: the app registered in Entra ID, where the tickets are, and which columns hold what.
+  const [tenant, setTenant] = useState('organizations');
+  const [clientId, setClientId] = useState('');
+  const [site, setSite] = useState('');
+  const [file, setFile] = useState('');
+  const [table, setTable] = useState('');
+  const [msList, setMsList] = useState('');
+  const [columns, setColumns] = useState({ id: 'ID', title: 'Titre', state: 'Statut', description: 'Description', labels: '', assignee: '' });
+  const setColumn = (role: keyof typeof columns, value: string) => setColumns((current) => ({ ...current, [role]: value }));
   const [autoApproveLabels, setAutoApproveLabels] = useState('');
   const [repository, setRepository] = useState('');
   const [baseRef, setBaseRef] = useState('HEAD');
@@ -182,6 +209,9 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
 
   const chooseKind = (value: Kind) => {
     if (value === 'gitlab' && !url) setUrl('https://gitlab.com');
+    // SharePoint always knows the title column by its internal name, whatever the site's language.
+    if (value === 'm365_list' && columns.title === 'Titre') setColumn('title', 'Title');
+    if (value === 'm365_excel' && columns.title === 'Title') setColumn('title', 'Titre');
     setKind(value);
   };
 
@@ -190,9 +220,35 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
     if (!idEdited) setId(sourceId(githubRepository(value)));
   };
 
+  const microsoftProvider = () =>
+    Object.fromEntries(
+      (
+        [
+          ['tenant', tenant],
+          ['client_id', clientId],
+          ['site', site],
+          ...(kind === 'm365_excel'
+            ? [
+                ['file', file],
+                ['table', table],
+                ['id_column', columns.id],
+              ]
+            : [['list', msList]]),
+          ['title_column', columns.title],
+          ['state_column', columns.state],
+          ['description_column', columns.description],
+          ['labels_column', columns.labels],
+          ['assignee_column', columns.assignee],
+        ] as [string, string][]
+      )
+        .map(([key, value]) => [key, value.trim()])
+        .filter(([, value]) => value)
+    );
+
   const draft = () => {
-    const provider: Record<string, string> =
-      kind === 'github'
+    const provider: Record<string, string> = MICROSOFT.includes(kind)
+      ? microsoftProvider()
+      : kind === 'github'
         ? { repository: githubRepository(remote) }
         : kind === 'gitlab'
           ? { url, project, board_id: board }
@@ -224,8 +280,8 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
       token_name: tokenName.trim(),
       token: token || null,
       provider,
-      active_states: kind === 'azure_devops' ? list(activeStates) : [],
-      terminal_states: kind === 'azure_devops' ? list(terminalStates) : [],
+      active_states: FREE_STATES.includes(kind) ? list(activeStates) : [],
+      terminal_states: FREE_STATES.includes(kind) ? list(terminalStates) : [],
       active_filter: list(filter),
       auto_approve_labels: list(autoApproveLabels),
     };
@@ -254,15 +310,20 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
   const busy = status.type === 'busy';
   const conflictingTags = kind === 'azure_devops' ? [] : list(autoApproveLabels).filter(tag =>
     list(filter).some(active => active.trim().toLowerCase() === tag.trim().toLowerCase()));
+  const clientReady = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(clientId.trim());
   const remoteReady =
-    kind === 'github'
+    kind === 'm365_excel'
+      ? clientReady && Boolean(file.trim() && table.trim())
+      : kind === 'm365_list'
+        ? clientReady && Boolean(msList.trim() && (msList.trim().startsWith('https://') || site.trim()))
+        : kind === 'github'
       ? /^[^/\s]+\/[^/\s]+$/.test(githubRepository(remote))
       : Boolean(url.trim() && project.trim() && board.trim() && (kind === 'gitlab' || (team.trim() && backlog.trim())));
   const ready =
     !conflictingTags.length &&
     remoteReady &&
     Boolean(id.trim() && repository.trim() && validTokenName && (token || tokenSaved)) &&
-    (kind !== 'azure_devops' || (list(activeStates).length > 0 && list(terminalStates).length > 0));
+    (!FREE_STATES.includes(kind) || (list(activeStates).length > 0 && list(terminalStates).length > 0));
 
   return (
     <form
@@ -296,7 +357,68 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
           </select>
         </Field>
 
-        {kind === 'github' ? (
+        {MICROSOFT.includes(kind) ? (
+          <>
+            <Field id="source-client-id" label="ID d'application (client)" hint="Application Entra ID avec « Autoriser les flux de clients publics » et la permission déléguée Sites.ReadWrite.All.">
+              <input {...technicalInput} id="source-client-id" value={clientId} placeholder="00000000-0000-0000-0000-000000000000" onChange={(e) => setClientId(e.target.value)} className={inputClass} />
+            </Field>
+            <Field id="source-tenant" label="Tenant" hint="ID ou domaine du tenant, ex. contoso.com ; organizations : tout compte professionnel.">
+              <input {...technicalInput} id="source-tenant" value={tenant} onChange={(e) => setTenant(e.target.value)} className={inputClass} />
+            </Field>
+            {kind === 'm365_excel' ? (
+              <>
+                <Field id="source-file" label="Fichier Excel" hint="Le lien du fichier (Partager › Copier le lien), ou son chemin dans la bibliothèque du site.">
+                  <input {...technicalInput} id="source-file" value={file} placeholder="https://contoso.sharepoint.com/:x:/r/sites/…" onChange={(e) => {
+                    setFile(e.target.value);
+                    if (!idEdited) setId(sourceId(e.target.value.split('?')[0].replace(/\.xlsx$/i, '')));
+                  }} className={inputClass} />
+                </Field>
+                <Field id="source-site" label="Site SharePoint" hint="Seulement avec un chemin. Vide : votre OneDrive.">
+                  <input {...technicalInput} id="source-site" value={site} placeholder="https://contoso.sharepoint.com/sites/equipe" onChange={(e) => setSite(e.target.value)} className={inputClass} />
+                </Field>
+                <Field id="source-table" label="Tableau" hint="Nom du tableau Excel (Création de tableau › Nom du tableau), ex. Tickets.">
+                  <input {...technicalInput} id="source-table" value={table} onChange={(e) => setTable(e.target.value)} className={inputClass} />
+                </Field>
+                <Field id="source-column-id" label="Colonne ID" hint="Un identifiant unique par ligne, rempli par l'équipe.">
+                  <input {...technicalInput} id="source-column-id" value={columns.id} onChange={(e) => setColumn('id', e.target.value)} className={inputClass} />
+                </Field>
+              </>
+            ) : (
+              <>
+                <Field id="source-list" label="Liste" hint="L'adresse de la liste, ou son nom avec le site ci-contre.">
+                  <input {...technicalInput} id="source-list" value={msList} placeholder="https://contoso.sharepoint.com/sites/equipe/Lists/Backlog" onChange={(e) => {
+                    setMsList(e.target.value);
+                    if (!idEdited) setId(sourceId(e.target.value.replace(/\/AllItems\.aspx.*$/i, '')));
+                  }} className={inputClass} />
+                </Field>
+                <Field id="source-site" label="Site SharePoint" hint="Seulement si la liste est donnée par son nom.">
+                  <input {...technicalInput} id="source-site" value={site} placeholder="https://contoso.sharepoint.com/sites/equipe" onChange={(e) => setSite(e.target.value)} className={inputClass} />
+                </Field>
+              </>
+            )}
+            <Field id="source-column-title" label="Colonne titre">
+              <input {...technicalInput} id="source-column-title" value={columns.title} onChange={(e) => setColumn('title', e.target.value)} className={inputClass} />
+            </Field>
+            <Field id="source-column-state" label="Colonne état">
+              <input {...technicalInput} id="source-column-state" value={columns.state} onChange={(e) => setColumn('state', e.target.value)} className={inputClass} />
+            </Field>
+            <Field id="source-column-description" label="Colonne description" hint="Optionnelle.">
+              <input {...technicalInput} id="source-column-description" value={columns.description} onChange={(e) => setColumn('description', e.target.value)} className={inputClass} />
+            </Field>
+            <Field id="source-column-labels" label="Colonne tags" hint="Optionnelle. Valeurs séparées par des virgules, ou choix multiple.">
+              <input {...technicalInput} id="source-column-labels" value={columns.labels} onChange={(e) => setColumn('labels', e.target.value)} className={inputClass} />
+            </Field>
+            <Field id="source-column-assignee" label="Colonne responsable" hint="Optionnelle. Vide : tous les tickets sont les vôtres. Sinon, votre e-mail ou nom (Excel), ou une colonne Personne (SharePoint).">
+              <input {...technicalInput} id="source-column-assignee" value={columns.assignee} onChange={(e) => setColumn('assignee', e.target.value)} className={inputClass} />
+            </Field>
+            <Field id="source-active-states" label="États actifs" hint="Valeurs de la colonne état, séparées par des virgules, ex. : À faire, En cours.">
+              <input {...technicalInput} id="source-active-states" value={activeStates} onChange={(e) => setActiveStates(e.target.value)} className={inputClass} />
+            </Field>
+            <Field id="source-terminal-states" label="États terminaux" hint="Ex. : Terminé, Abandonné.">
+              <input {...technicalInput} id="source-terminal-states" value={terminalStates} onChange={(e) => setTerminalStates(e.target.value)} className={inputClass} />
+            </Field>
+          </>
+        ) : kind === 'github' ? (
           <Field id="source-remote" label="Dépôt GitHub" hint="propriétaire/nom, ou l'URL du dépôt.">
             <input {...technicalInput}
               id="source-remote"
@@ -318,7 +440,7 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
           </Field>
         )}
 
-        {kind !== 'github' && (
+        {(kind === 'gitlab' || kind === 'azure_devops') && (
           <>
             <Field id="source-project" label={kind === 'gitlab' ? 'Projet (groupe/projet)' : 'Projet'}>
               <input {...technicalInput}
@@ -434,13 +556,27 @@ export function AddSourceForm({ onCreated, onCancel }: { onCreated: (settings: S
             >
               {tokenSaved
                 ? '✓ Déjà enregistré dans le coffre : laissez Token vide pour le garder, ou collez-en un nouveau pour le remplacer.'
-                : 'Nouveau secret : collez le token ci-contre.'}
+                : MICROSOFT.includes(kind)
+                  ? 'Nouveau secret : connectez-vous à Microsoft 365 ci-contre.'
+                  : 'Nouveau secret : collez le token ci-contre.'}
             </span>
           )}
         </Field>
-        <Field id="source-token" label="Token" hint="Enregistré dans le coffre système, jamais réaffiché.">
-          <input {...technicalInput} id="source-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} className={inputClass} />
-        </Field>
+        {MICROSOFT.includes(kind) ? (
+          <Field id="source-token" label="Compte Microsoft 365" hint="Votre compte : Dark Factory lit et modifie ce que vous pouvez lire et modifier.">
+            <MicrosoftSignIn
+              tenant={tenant}
+              clientId={clientId}
+              tokenName={tokenName}
+              disabled={!clientReady || !validTokenName || busy}
+              onSignedIn={() => setTokenSaved(true)}
+            />
+          </Field>
+        ) : (
+          <Field id="source-token" label="Token" hint="Enregistré dans le coffre système, jamais réaffiché.">
+            <input {...technicalInput} id="source-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} className={inputClass} />
+          </Field>
+        )}
       </div>
 
       {status.type === 'checked' && (

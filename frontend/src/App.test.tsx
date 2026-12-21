@@ -634,6 +634,70 @@ describe('secrets per source', () => {
   });
 });
 
+describe('Microsoft 365 sources', () => {
+  it('signs in with the account, then sends the Excel table and its columns', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string) => {
+      if (path === '/settings') return { execution_mode: 'local', sources: [], profiles: [] };
+      if (path.startsWith('/secrets/')) return { name: path.slice(9), exists: false };
+      if (path === '/microsoft/login')
+        return { login_id: 'L1', user_code: 'ABCD-EFGH', verification_uri: 'https://microsoft.com/devicelogin', expires_in: 900, interval: 0 };
+      if (path === '/microsoft/login/L1') return { status: 'done' };
+      if (path === '/sources' && method === 'POST') return { execution_mode: 'local', sources: [], profiles: [] };
+      return [];
+    });
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
+    await user.selectOptions(screen.getByLabelText('Type de source'), 'm365_excel');
+    const signIn = screen.getByRole('button', { name: 'Se connecter à Microsoft 365' }) as HTMLButtonElement;
+    expect(signIn.disabled).toBe(true); // No application ID yet.
+
+    await user.type(screen.getByLabelText("ID d'application (client)"), '11111111-2222-3333-4444-555555555555');
+    await user.type(screen.getByLabelText('Fichier Excel'), 'Backlog/tickets.xlsx');
+    await user.type(screen.getByLabelText('Tableau'), 'Tickets');
+    await user.type(screen.getByLabelText('Colonne tags'), 'Tags');
+    await user.type(screen.getByLabelText('États actifs'), 'À faire');
+    await user.type(screen.getByLabelText('États terminaux'), 'Terminé');
+    await user.type(screen.getByLabelText('Dossier local du dépôt'), '/w/app');
+    expect((screen.getByLabelText('Nom du secret') as HTMLInputElement).value).toBe('m365-tickets');
+    expect((screen.getByRole('button', { name: 'Ajouter la source' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(signIn);
+    expect(open).toHaveBeenCalledWith('https://microsoft.com/devicelogin', '_blank', 'noopener');
+    expect(api).toHaveBeenCalledWith('/microsoft/login', 'POST', {
+      tenant: 'organizations',
+      client_id: '11111111-2222-3333-4444-555555555555',
+      token_name: 'm365-tickets',
+    });
+    expect(await screen.findByText(/Connecté : le jeton est enregistré/)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Ajouter la source' }));
+    expect(api).toHaveBeenCalledWith(
+      '/sources',
+      'POST',
+      expect.objectContaining({
+        kind: 'm365_excel',
+        token_name: 'm365-tickets',
+        token: null,
+        active_states: ['À faire'],
+        terminal_states: ['Terminé'],
+        provider: {
+          tenant: 'organizations',
+          client_id: '11111111-2222-3333-4444-555555555555',
+          file: 'Backlog/tickets.xlsx',
+          table: 'Tickets',
+          id_column: 'ID',
+          title_column: 'Titre',
+          state_column: 'Statut',
+          description_column: 'Description',
+          labels_column: 'Tags',
+        },
+      })
+    );
+  });
+});
+
 describe('technical inputs', () => {
   it('are never capitalized or corrected by the system', async () => {
     vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) =>

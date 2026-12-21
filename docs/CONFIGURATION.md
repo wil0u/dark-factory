@@ -216,6 +216,50 @@ Création : `POST /repos/{o}/{r}/issues`, assignée à l’utilisateur du token 
 - [Pagination](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api)
 - [Limites de débit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
 
+## Microsoft 365 : Excel et listes SharePoint
+
+`kind: m365_excel` (les lignes d’un tableau Excel) ou `kind: m365_list` (les éléments d’une liste SharePoint), lus via Microsoft Graph (`src/dark_factory/microsoft.py`).
+
+**Connexion avec le compte de l’utilisateur.** Dark Factory agit avec les droits de la personne connectée (permissions déléguées), par le flux *device code* : un code à saisir sur `https://microsoft.com/devicelogin`. Prérequis, une fois par organisation : une application Entra ID (Inscriptions d’applications) avec **Autoriser les flux de clients publics** activé et les permissions déléguées `User.Read`, `Sites.ReadWrite.All` et `offline_access`. Selon la politique du tenant, un administrateur doit donner son consentement.
+
+- Interface : Configuration › Sources › Ajouter, type « Excel (Microsoft 365) » ou « Liste SharePoint », puis **Se connecter à Microsoft 365**. Le serveur garde le *device code* ; la page ne reçoit que le code à saisir.
+- CLI : `dark-factory m365-login --client-id <GUID> --tenant contoso.com --secret m365-backlog`.
+
+Le coffre ne contient que le *refresh token*, sous le nom du secret de la source. L’adaptateur l’échange contre des jetons d’accès d’une heure et enregistre le nouveau *refresh token* que Microsoft renvoie. Une connexion révoquée ou expirée (`invalid_grant`) donne `tracker_auth_error` : il faut se reconnecter depuis le formulaire ou avec la commande.
+
+Clés de `provider` communes : `client_id` (requis), `tenant` (ID ou domaine ; défaut `organizations`), `token_ref`, `active_labels` (tags rendant un ticket lançable ; vide = tous), et les colonnes, désignées par leur nom affiché :
+
+| Clé | Défaut | Rôle |
+|---|---|---|
+| `title_column` | `Title` | Titre du ticket, requis |
+| `state_column` | `Status` | État ; comparé à `active_states` et `terminal_states`, sans casse |
+| `description_column` | `Description` | Optionnelle. Le texte enrichi (HTML) est réduit à son texte |
+| `labels_column` | — | Optionnelle. Valeurs séparées par `,` ou `;`, ou colonne à choix multiple |
+| `assignee_column` | — | Optionnelle. Vide : tous les tickets sont ceux de l’utilisateur |
+
+Une colonne requise ou nommée explicitement mais absente donne `tracker_config_error`. Les états sont libres : `active_states` et `terminal_states` sont obligatoires, comme pour Azure DevOps.
+
+**Excel** (`m365_excel`). `file` : le lien du fichier (Partager › Copier le lien, résolu par `/shares`), ou son chemin dans la bibliothèque du site `site`, ou dans le OneDrive de l’utilisateur sans `site`. `table` : le nom du tableau Excel (une plage simple ne suffit pas). `id_column` (défaut `ID`) : un identifiant unique par ligne, rempli par l’équipe, car Excel ne donne pas d’identité stable à une ligne. Une ligne sans ID est ignorée ; un ID présent sur plusieurs lignes est ignoré sur toutes. Le tableau est lu en une requête (`/range`). Une écriture retrouve d’abord la ligne par son ID, puis ne réécrit que les cellules modifiées. `id=xl:<hash-instance>:<ID>`. La colonne responsable contient un e-mail ou un nom, comparé à ceux du compte. Création : nouvelle ligne avec l’ID numérique suivant, le premier état actif, l’e-mail de l’utilisateur.
+
+**Liste SharePoint** (`m365_list`). `list` : l’adresse de la liste (le site en est déduit), ou son nom (affiché ou d’URL) avec `site`. Les noms affichés des colonnes sont traduits en noms internes (`/columns`). `Title` désigne toujours la colonne titre, quelle que soit la langue du site. `id=spl:<hash-instance>:<ID élément>`. Les états sont filtrés par Dark Factory : un filtre côté SharePoint exigerait une colonne indexée. Une colonne **Personne** est comparée à l’identifiant de l’utilisateur dans la liste des utilisateurs du site ; sinon, la colonne texte est comparée à son e-mail ou à son nom. « M’attribuer », la création et le retrait des tags de démarrage écrivent dans les champs de l’élément.
+
+Limites : pas de commentaires (la publication d’un plan sur le ticket n’est pas proposée), pas de diagnostic d’écriture, pas de priorité. Graph applique ses limites de débit (`429` et `Retry-After`).
+
+- [Flux device code](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-device-code)
+- [Tableaux Excel dans Graph](https://learn.microsoft.com/graph/api/resources/table)
+- [Éléments de liste](https://learn.microsoft.com/graph/api/resources/listitem)
+- [Accès par lien de partage](https://learn.microsoft.com/graph/api/shares-get)
+
+### Donner aux agents l’accès à Excel, SharePoint et OneDrive
+
+C’est distinct de la source de tickets : il s’agit de laisser l’agent lire un document pendant son travail. On déclare pour cela un serveur MCP Microsoft 365 dans le profil (voir « Serveurs MCP des agents »). Par exemple [`@softeria/ms-365-mcp-server`](https://github.com/softeria/ms-365-mcp-server), en stdio, avec `--org-mode` pour SharePoint :
+
+```json
+{"name": "ms365", "command": "npx", "args": ["-y", "@softeria/ms-365-mcp-server", "--org-mode"]}
+```
+
+Ce serveur gère sa propre connexion et ne réutilise pas le jeton de la source. Il faut se connecter une fois sur le poste avec `npx @softeria/ms-365-mcp-server --login` : son jeton est mis en cache dans le coffre du système. Il fonctionne donc en mode local. En Podman, il faut l’installer dans l’image et lui fournir un jeton. Les sessions de planification refusent les outils d’écriture.
+
 ## Erreurs et secrets
 
 Les adaptateurs exposent des erreurs `FactoryError` avec `code`, `message`, `retryable` et éventuellement `retry_after`. Catégories : configuration, authentification, HTTP, transport, payload, pagination, rate limit. `429` respecte `Retry-After`, plafonné à une heure. Un échec de réconciliation conserve les workers actifs ; un fetch candidat en échec ne lance rien.

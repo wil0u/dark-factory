@@ -5,6 +5,7 @@ import hmac
 import json
 import re
 import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -14,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import sessions, worktrees
+from . import microsoft, sessions, worktrees
 from .domain import FactoryError, Settings
 from .instance import InstanceLock
 from .orchestrator import Orchestrator
@@ -82,6 +83,14 @@ class IssueInput(BaseModel):
 class SecretInput(BaseModel):
     name: str
     value: str = Field(min_length=1, max_length=16000)
+
+
+class MicrosoftLogin(BaseModel, extra="forbid"):
+    """Sign-in of a Microsoft 365 source with the user's account; its refresh token goes to `token_name`."""
+
+    tenant: str = Field(default="organizations", max_length=100)
+    client_id: str = Field(max_length=36)
+    token_name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,100}$")
 
 
 class LayoutUpdate(BaseModel, extra="forbid"):
@@ -365,6 +374,39 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
             {"name": name, "exists": found, "sources": used.get(name, [])}
             for name, found in zip(names, secrets_found, strict=True)
         ]
+
+    # Device codes stay on the server: the page only gets the code to type and an opaque ID.
+    logins: dict[str, dict] = {}
+
+    @app.post("/api/v1/microsoft/login")
+    async def microsoft_login(value: MicrosoftLogin):
+        if app.state.orchestrator.demo:
+            raise FactoryError("demo_disabled", "Sources cannot be added in demonstration mode")
+        started = await microsoft.start_device_login(value.tenant, value.client_id)
+        for key in [k for k, v in logins.items() if v["expires_at"] < time.monotonic()]:
+            del logins[key]
+        login_id = secrets.token_urlsafe(16)
+        logins[login_id] = {
+            **value.model_dump(),
+            "device_code": started.pop("device_code"),
+            "expires_at": time.monotonic() + started["expires_in"],
+        }
+        return {"login_id": login_id, **started}
+
+    @app.post("/api/v1/microsoft/login/{login_id}")
+    async def microsoft_login_poll(login_id: str):
+        """One poll of a sign-in: pending, slow_down, done (secret saved), expired or denied."""
+        login = logins.get(login_id)
+        if login is None or login["expires_at"] < time.monotonic():
+            logins.pop(login_id, None)
+            return {"status": "expired"}
+        result = await microsoft.poll_device_login(login["tenant"], login["client_id"], login["device_code"])
+        if result["status"] == "done":
+            app.state.orchestrator.secrets.save(login["token_name"], result["refresh_token"])
+            store.add_secret_name(login["token_name"])
+        if result["status"] in {"done", "expired", "denied"}:
+            logins.pop(login_id, None)
+        return {"status": result["status"]}
 
     @app.get("/api/v1/secrets/{name}")
     async def secret_status(name: str):

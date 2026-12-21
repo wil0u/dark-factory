@@ -1,6 +1,6 @@
 import type { FactoryState, Ticket } from '../types/factory';
 
-export const KIND_LABELS: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab', azure_devops: 'Azure DevOps', demo: 'Démo' };
+export const KIND_LABELS: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab', azure_devops: 'Azure DevOps', m365_excel: 'Excel', m365_list: 'SharePoint', demo: 'Démo' };
 
 function sourceIds(ticket: Ticket) {
   return ticket.source_ids?.length ? ticket.source_ids : [ticket.source_id];
