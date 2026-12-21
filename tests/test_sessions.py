@@ -355,9 +355,15 @@ async def test_historical_node_sessions_are_offered_without_migrating_or_relaunc
     assert "zed_terminal" in result.json()[0]["targets"]
     result = client.post("/api/v1/runs/test/resume-session", json={"target": "zed_terminal"})
     assert result.status_code == 200
-    assert str(script).replace("'", "''") in argv.call_args.args[0]
-    assert "C:/node.exe" in argv.call_args.args[0]
-    assert "exact-original-session" in argv.call_args.args[0]
+    # Each shell quotes in its own way: PowerShell always, POSIX only when a value needs it.
+    if sys.platform == "win32":
+
+        def quote(value):
+            return "'" + value.replace("'", "''") + "'"
+    else:
+        quote = shlex.quote
+    expected = ["C:/node.exe", str(script), "--cli", "--resume", "exact-original-session"]
+    assert " ".join(quote(arg) for arg in expected) in argv.call_args.args[0]
     if changed_hash:
         lookup.assert_awaited_once()
     else:
