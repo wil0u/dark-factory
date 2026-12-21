@@ -35,10 +35,11 @@ def test_rules_normalize_migrate_and_resolve_without_changing_old_hashes():
         source.resolve_launch(["ready", "legacy"])
     plain = Source(id="a", workflow="w", repository="r")
     assert routing_hash(plain) == digest(
-        plain.model_dump(exclude={"auto_approve_labels", "auto_launch_rules"})
+        plain.model_dump(exclude={"color", "auto_approve_labels", "auto_launch_rules"})
     )
     assert routing_hash(source.model_copy(update={"auto_launch_rules": []})) == digest(
-        source.model_dump(exclude={"auto_launch_rules"}) | {"auto_approve_labels": source.auto_approve_labels}
+        source.model_dump(exclude={"color", "auto_launch_rules"})
+        | {"auto_approve_labels": source.auto_approve_labels}
     )
 
 

@@ -207,6 +207,122 @@ def test_base_ref_case_is_checked_against_existing_refs(repo):
     assert error.value.code == "invalid_base_ref" and "'dev'" in error.value.message
 
 
+def test_source_color_persists_validates_and_is_backward_compatible(client, repo):
+    # Legacy source without color stays valid and exposes color=None.
+    created = client.post("/api/v1/sources", json=draft(repo, id="legacy"))
+    assert created.status_code == 200, created.text
+    assert created.json()["sources"][0]["color"] is None
+
+    # Creating a source with uppercase #RRGGBB normalizes and exposes it on every source endpoint.
+    colored = client.post("/api/v1/sources", json=draft(repo, id="colored", color="#2563EB"))
+    assert colored.status_code == 200, colored.text
+    colored_source = next(s for s in colored.json()["sources"] if s["id"] == "colored")
+    assert colored_source["color"] == "#2563eb"
+
+    state_sources = {s["id"]: s for s in client.get("/api/v1/state").json()["sources"]}
+    assert state_sources["legacy"]["color"] is None
+    assert state_sources["colored"]["color"] == "#2563eb"
+
+    listed_sources = {s["id"]: s for s in client.get("/api/v1/sources").json()}
+    assert listed_sources["legacy"]["color"] is None
+    assert listed_sources["colored"]["color"] == "#2563eb"
+
+    # PATCH /sources/{id} updates color immediately and supports clearing back to None.
+    patched = client.patch("/api/v1/sources/legacy", json={"color": "#059669"})
+    assert patched.status_code == 200, patched.text
+    assert next(s for s in patched.json()["sources"] if s["id"] == "legacy")["color"] == "#059669"
+    assert (
+        next(s for s in client.get("/api/v1/state").json()["sources"] if s["id"] == "legacy")["color"]
+        == "#059669"
+    )
+
+    cleared = client.patch("/api/v1/sources/legacy", json={"color": None})
+    assert cleared.status_code == 200
+    assert next(s for s in cleared.json()["sources"] if s["id"] == "legacy")["color"] is None
+
+    missing = client.patch("/api/v1/sources/nope", json={"color": "#059669"})
+    assert missing.status_code == 404 and missing.json()["error"]["code"] == "source_not_found"
+
+
+@pytest.mark.parametrize("bad_color", ["red", "#123", "2563eb", "#gggggg", "#1234567", 123456])
+def test_invalid_source_color_returns_400_on_create_and_edit(client, repo, bad_color):
+    assert client.post("/api/v1/sources", json=draft(repo, id="ok")).status_code == 200
+
+    check = client.post("/api/v1/sources/check", json=draft(repo, id="bad", color=bad_color))
+    assert check.status_code == 400 and check.json()["error"]["code"] == "invalid_color"
+
+    create = client.post("/api/v1/sources", json=draft(repo, id="bad", color=bad_color))
+    assert create.status_code == 400 and create.json()["error"]["code"] == "invalid_color"
+
+    patch = client.patch("/api/v1/sources/ok", json={"color": bad_color})
+    assert patch.status_code == 400 and patch.json()["error"]["code"] == "invalid_color"
+
+    settings = client.get("/api/v1/settings").json()
+    settings["sources"][0]["color"] = bad_color
+    put_settings = client.put("/api/v1/settings", json=settings)
+    assert put_settings.status_code == 400 and put_settings.json()["error"]["code"] == "invalid_color"
+
+
+def test_legacy_stored_settings_without_color_load_cleanly(tmp_path):
+    from dark_factory.store import Store
+
+    store = Store(tmp_path / "legacy-data")
+    store.db.execute(
+        "INSERT OR REPLACE INTO metadata VALUES ('settings', ?)",
+        (
+            '{"execution_mode":"local","sources":[{"id":"old","workflow":"/w/a.md","repository":"/r/a"}],"profiles":[]}',
+        ),
+    )
+    store.db.commit()
+    loaded = store.settings()
+    assert len(loaded.sources) == 1
+    assert loaded.sources[0].id == "old" and loaded.sources[0].color is None
+    store.close()
+
+
+def test_issues_endpoint_supports_source_id_filter(client):
+    store = client.app.state.orchestrator.store
+    store.put(
+        "issues", "i1", {"id": "i1", "source_id": "alpha", "visible": True, "issue": {"identifier": "A-1"}}
+    )
+    store.put(
+        "issues",
+        "i2",
+        {
+            "id": "i2",
+            "source_id": "beta",
+            "source_ids": ["alpha", "beta"],
+            "visible": True,
+            "issue": {"identifier": "B-1"},
+        },
+    )
+    store.put(
+        "issues", "i3", {"id": "i3", "source_id": "gamma", "visible": True, "issue": {"identifier": "G-1"}}
+    )
+    store.put(
+        "issues",
+        "i4",
+        {"id": "i4", "source_id": "alpha", "visible": False, "issue": {"identifier": "A-hidden"}},
+    )
+
+    all_ids = {item["id"] for item in client.get("/api/v1/issues").json()}
+    assert all_ids == {"i1", "i2", "i3"}
+
+    alpha_ids = {item["id"] for item in client.get("/api/v1/issues?source_id=alpha").json()}
+    assert alpha_ids == {"i1", "i2"}
+
+    beta_ids = {item["id"] for item in client.get("/api/v1/issues?source_id=beta").json()}
+    assert beta_ids == {"i2"}
+
+    repeated_ids = {item["id"] for item in client.get("/api/v1/issues?source_id=beta&source_id=gamma").json()}
+    assert repeated_ids == {"i2", "i3"}
+
+    csv_ids = {item["id"] for item in client.get("/api/v1/issues?source_id=alpha,gamma").json()}
+    assert csv_ids == {"i1", "i2", "i3"}
+
+    assert client.get("/api/v1/issues?source_id=unknown").json() == []
+
+
 def test_create_source_persists_and_exposes_auto_approve_labels(client, repo):
     bad = client.post("/api/v1/sources", json=draft(repo, auto_approve_labels=["agent-*"]))
     assert bad.status_code == 422

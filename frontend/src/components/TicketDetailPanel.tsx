@@ -2,6 +2,7 @@ import type { DetailTab, Plan, Run, Ticket } from '../types/factory';
 import { ACTIVE_STATUSES, formatDuration, modeLabel, runDurationSec } from '../utils/formatters';
 import { Icon } from './Icon';
 import type { PlanHandlers } from './plan/PlanDetailPanel';
+import { SourceBadge } from './SourceBadge';
 import { TicketBadge } from './StatusBadge';
 import { AssignmentActions } from './ticket/AssignmentActions';
 import { DecisionActions, type Decision } from './ticket/DecisionActions';
@@ -17,6 +18,7 @@ export type { Decision };
 interface TicketDetailPanelProps {
   ticket: Ticket | null;
   sourceKind?: string | null;
+  sourceColor?: string;
   sourceLabel?: string;
   assignmentSource?: string;
   onAssigned?: (ticket: Ticket) => Promise<void>;
@@ -46,6 +48,7 @@ const TABS: { id: DetailTab; label: string }[] = [
 export function TicketDetailPanel({
   ticket,
   sourceKind,
+  sourceColor,
   sourceLabel,
   assignmentSource,
   onAssigned,
@@ -106,6 +109,14 @@ export function TicketDetailPanel({
           <div className="flex flex-col gap-gutter-xs min-w-0 grow basis-48">
             <div className="flex flex-wrap items-center gap-gutter-sm [overflow-wrap:anywhere]">
               <span className="font-mono text-mono-md text-light-on-surface font-medium">{ticket.issue.identifier}</span>
+              {sourceColor && (
+                <SourceBadge
+                  sourceId={ticket.source_id}
+                  kind={sourceKind}
+                  color={sourceColor}
+                  tooltip={sourceLabel}
+                />
+              )}
               <TicketBadge ticket={ticket} />
             </div>
             <h2 className="font-headline text-headline-md text-light-on-surface break-words">{ticket.issue.title}</h2>

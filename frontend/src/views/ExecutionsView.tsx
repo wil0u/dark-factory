@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../components/common';
+import { SourceBadge } from '../components/SourceBadge';
 import { StatusBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
 import { useOpenItem } from '../components/Layout';
 import { TicketDetailPanel, type Decision } from '../components/TicketDetailPanel';
 import type { DetailTab, FactoryState, Run, Ticket } from '../types/factory';
 import { ACTIVE_STATUSES, formatDuration, modeLabel, runDurationSec } from '../utils/formatters';
+import { buildSourcesById, resolveSourceColor } from '../utils/sourceColors';
 
 interface ExecutionsViewProps {
   tickets: Ticket[];
@@ -43,6 +45,7 @@ export function ExecutionsView({
   const [filter, setFilter] = useState<RunFilter>('all');
   const openItem = useOpenItem(onSelectTicket);
   const [activeTab, setActiveTab] = useState<DetailTab>('activite');
+  const sourcesById = useMemo(() => buildSourcesById(sources), [sources]);
   const withRun = useMemo(() => tickets.filter((t) => t.run_id), [tickets]);
 
   const counts = useMemo(
@@ -129,17 +132,19 @@ export function ExecutionsView({
                 filteredRuns.map((ticket) => {
                   const run = runs[ticket.run_id!];
                   const isSelected = selectedRun?.id === ticket.id;
+                  const sourceColor = resolveSourceColor(ticket.source_id, sourcesById);
                   return (
                     <button
                       key={ticket.id}
                       type="button"
                       onClick={() => openItem(ticket.id)}
                       aria-current={isSelected ? 'true' : undefined}
-                      className={`w-full text-left px-gutter-lg py-gutter-md flex flex-col gap-gutter-xs transition-colors duration-100 ${
+                      style={{ '--source-color': sourceColor } as CSSProperties}
+                      className={`ticket-source-accent w-full text-left px-gutter-lg py-gutter-md flex flex-col gap-gutter-xs transition-colors duration-100 ${
                         isSelected && opened
-                          ? 'bg-light-secondary-container/35 border-l-2 border-light-primary'
+                          ? 'bg-light-secondary-container/35'
                           : isSelected
-                            ? 'hover:bg-light-surface-container-low lg:bg-light-secondary-container/35 lg:border-l-2 lg:border-light-primary'
+                            ? 'hover:bg-light-surface-container-low lg:bg-light-secondary-container/35'
                             : 'hover:bg-light-surface-container-low'
                       }`}
                     >
@@ -149,8 +154,12 @@ export function ExecutionsView({
                       </div>
                       <p className="font-title text-title-sm text-light-on-surface break-words">{ticket.issue.title}</p>
                       <div className="flex items-center justify-between gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
-                        <span>
-                          <span className="font-mono text-mono-xs">{ticket.source_id}</span>
+                        <span className="flex flex-wrap items-center gap-gutter-xs">
+                          <SourceBadge
+                            sourceId={ticket.source_id}
+                            kind={sourcesById.get(ticket.source_id)?.kind}
+                            color={sourceColor}
+                          />
                           {run && <> · {modeLabel(run.execution_mode || 'podman')}</>}
                         </span>
                         {run?.started_at && (
@@ -167,7 +176,8 @@ export function ExecutionsView({
         detail={
           <TicketDetailPanel
             ticket={selectedRun}
-            sourceKind={sources?.find((source) => source.id === selectedRun?.source_id)?.kind}
+            sourceKind={selectedRun ? sourcesById.get(selectedRun.source_id)?.kind : undefined}
+            sourceColor={selectedRun ? resolveSourceColor(selectedRun.source_id, sourcesById) : undefined}
             runSummary={selectedRun?.run_id ? runs[selectedRun.run_id] : undefined}
             runTick={selectedRun?.run_id ? runTicks[selectedRun.run_id] : 0}
             activeTab={activeTab}
