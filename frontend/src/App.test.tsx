@@ -710,11 +710,46 @@ describe('Microsoft 365 sources', () => {
 });
 
 describe('local Excel file source', () => {
-  it('reads a file synchronized by OneDrive without any secret', async () => {
-    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string) => {
+  const preview = {
+    file: 'tickets.xlsx',
+    modified: '2026-12-21T10:00:00Z',
+    tables: [{ name: 'Backlog', sheet: 'Suivi' }],
+    sheets: ['Suivi', 'Notes'],
+    area: { kind: 'table', name: 'Backlog' },
+    header: ['Intitulé', 'État', 'Responsable'],
+    rows: [
+      ['Ajouter l\u2019export', 'À faire', 'Ada'],
+      ['Mettre à jour le logo', 'Terminé', 'Bob'],
+    ],
+    total_rows: 2,
+    columns: { id: null, title: 'Intitulé', state: 'État', description: null, labels: null, assignee: 'Responsable' },
+    distinct: { État: ['À faire', 'Terminé'], Responsable: ['Ada', 'Bob'] },
+    terminal_values: ['Terminé'],
+    recommendations: [
+      { code: 'add_id', message: "Aucune colonne d'identifiant : ajoutez une colonne ID.", add: { role: 'id', name: 'ID' } },
+    ],
+  };
+
+  it('opens the file, suggests the columns, says what is missing and adds the ID column on confirmation', async () => {
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string, body?: unknown) => {
       if (path === '/settings') return { execution_mode: 'local', sources: [], profiles: [] };
-      if (path === '/sources/check') return { user: { id: 'local', name: 'ada' }, boards: [], issues: 2, dispatchable: 1 };
-      if (path === '/sources' && method === 'POST') return { execution_mode: 'local', sources: [], profiles: [] };
+      if (path === '/sources/excel/preview') return preview;
+      if (path === '/sources/excel/columns')
+        return {
+          added: ['ID'],
+          rows: 2,
+          backup: '/data/excel-backups/tickets-1.xlsx',
+          preview: { ...preview, header: [...preview.header, 'ID'], columns: { ...preview.columns, id: 'ID' }, recommendations: [] },
+        };
+      if (path === '/sources/excel/agent')
+        return {
+          columns: { id: null, title: 'Intitulé', state: 'État', description: null, labels: null, assignee: null },
+          active_states: ['À faire'],
+          terminal_states: ['Terminé'],
+          new_columns: [{ name: 'Tags', role: 'labels', reason: 'Pour choisir les lignes confiées à l\u2019agent' }],
+          notes: 'Le fichier est presque prêt.',
+        };
+      if (path === '/sources' && method === 'POST') return { execution_mode: 'local', sources: [], profiles: [], body };
       return [];
     });
     const user = userEvent.setup();
@@ -722,26 +757,54 @@ describe('local Excel file source', () => {
     await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
     await user.selectOptions(screen.getByLabelText('Type de source'), 'excel_file');
     expect(screen.queryByLabelText('Nom du secret')).toBeNull();
-    expect(screen.queryByLabelText('Token')).toBeNull();
-    const check = screen.getByRole('button', { name: 'Vérifier la connexion' }) as HTMLButtonElement;
-    expect(check.disabled).toBe(true);
+    expect(screen.getByRole('note', { name: 'Informations manquantes' }).textContent).toContain('le chemin complet du fichier .xlsx');
 
     // Windows "Copy as path" wraps the path in quotes.
     fireEvent.change(screen.getByLabelText('Fichier Excel sur ce poste'), {
       target: { value: '"C:\\Users\\ada\\OneDrive - Contoso\\Backlog\\tickets.xlsx"' },
     });
-    await user.type(screen.getByLabelText('Tableau ou feuille'), 'Tickets');
-    await user.type(screen.getByLabelText('Colonne responsable'), 'Responsable');
-    expect(check.disabled).toBe(true); // Who am I in that column?
-    await user.type(screen.getByLabelText('Vous, dans la colonne responsable'), 'ada@contoso.com');
-    expect(check.disabled).toBe(false);
-    await user.type(screen.getByLabelText('États actifs'), 'À faire');
-    await user.type(screen.getByLabelText('États terminaux'), 'Terminé');
-    await user.type(screen.getByLabelText('Dossier local du dépôt'), '/w/app');
-    expect((screen.getByLabelText('Nom de la source') as HTMLInputElement).value).toBe('tickets');
+    expect(await screen.findByText(/Aperçu de tickets.xlsx · 2 lignes/)).toBeTruthy();
+    // Suggested columns and status values; no ID column in this file.
+    expect((screen.getByLabelText('Colonne titre') as HTMLInputElement).value).toBe('Intitulé');
+    expect((screen.getByLabelText('Colonne état') as HTMLInputElement).value).toBe('État');
+    expect((screen.getByLabelText('Colonne ID') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('États actifs') as HTMLInputElement).value).toBe('À faire');
+    expect((screen.getByLabelText('États terminaux') as HTMLInputElement).value).toBe('Terminé');
+    const missing = () => screen.getByRole('note', { name: 'Informations manquantes' }).textContent;
+    expect(missing()).toContain('la colonne ID');
+    expect(missing()).toContain('votre nom ou e-mail dans la colonne responsable');
 
-    await user.click(check);
-    expect(await screen.findByText(/2 tickets actifs/)).toBeTruthy();
+    // A status chip cycles: active -> terminal.
+    await user.click(screen.getByRole('button', { name: 'À faire : active' }));
+    expect((screen.getByLabelText('États terminaux') as HTMLInputElement).value).toBe('Terminé, À faire');
+    await user.click(screen.getByRole('button', { name: 'À faire : terminale' }));
+    await user.click(screen.getByRole('button', { name: 'À faire : ignorée' }));
+    expect((screen.getByLabelText('États actifs') as HTMLInputElement).value).toBe('À faire');
+
+    // The responsible column is not needed here.
+    await user.selectOptions(screen.getByLabelText('Rôle de la colonne Responsable'), '');
+    expect((screen.getByLabelText('Colonne responsable') as HTMLInputElement).value).toBe('');
+
+    // Adding the ID column asks for confirmation first.
+    await user.click(screen.getByRole('button', { name: 'Ajouter au fichier' }));
+    expect(api).not.toHaveBeenCalledWith('/sources/excel/columns', 'POST', expect.anything());
+    await user.click(screen.getByRole('button', { name: "Confirmer l'ajout" }));
+    expect(api).toHaveBeenCalledWith('/sources/excel/columns', 'POST', {
+      path: 'C:\\Users\\ada\\OneDrive - Contoso\\Backlog\\tickets.xlsx',
+      table: '',
+      add: [{ role: 'id', name: 'ID' }],
+    });
+    expect(await screen.findByText(/Colonne « ID » ajoutée sur 2 ligne/)).toBeTruthy();
+    expect((screen.getByLabelText('Colonne ID') as HTMLInputElement).value).toBe('ID');
+
+    // The agent's advice is shown, then applied on request.
+    await user.click(screen.getByRole('button', { name: "Demander à l'agent" }));
+    expect(await screen.findByText('Le fichier est presque prêt.')).toBeTruthy();
+    expect(api).toHaveBeenCalledWith('/sources/excel/agent', 'POST', expect.objectContaining({ agent: 'claude' }));
+    await user.click(screen.getByRole('button', { name: 'Appliquer les suggestions' }));
+
+    await user.type(screen.getByLabelText('Dossier local du dépôt'), '/w/app');
+    expect(screen.queryByRole('note', { name: 'Informations manquantes' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Ajouter la source' }));
     expect(api).toHaveBeenCalledWith(
       '/sources',
@@ -749,22 +812,16 @@ describe('local Excel file source', () => {
       expect.objectContaining({
         kind: 'excel_file',
         token_name: null,
-        token: null,
         active_states: ['À faire'],
         terminal_states: ['Terminé'],
         provider: {
           path: 'C:\\Users\\ada\\OneDrive - Contoso\\Backlog\\tickets.xlsx',
-          table: 'Tickets',
           id_column: 'ID',
-          title_column: 'Titre',
-          state_column: 'Statut',
-          description_column: 'Description',
-          assignee_column: 'Responsable',
-          me: 'ada@contoso.com',
+          title_column: 'Intitulé',
+          state_column: 'État',
         },
       })
     );
-    expect(api).not.toHaveBeenCalledWith(expect.stringMatching(/^\/secrets\//));
   });
 });
 

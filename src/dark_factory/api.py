@@ -15,13 +15,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import microsoft, sessions, worktrees
+from . import excel_setup, microsoft, sessions, worktrees
 from .domain import FactoryError, Settings
 from .instance import InstanceLock
 from .orchestrator import Orchestrator
 from .plans import COMMENT_LIMIT, PLAN_LIMIT
 from .publish import publish_pull_request
-from .sources import SourceDraft, SourceUpdate, check_source, create_source, update_source
+from .sources import AGENTS, SourceDraft, SourceUpdate, check_source, create_source, update_source
 from .store import Store
 
 SECRET_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
@@ -91,6 +91,27 @@ class MicrosoftLogin(BaseModel, extra="forbid"):
     tenant: str = Field(default="organizations", max_length=100)
     client_id: str = Field(max_length=36)
     token_name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,100}$")
+
+
+class ExcelArea(BaseModel, extra="forbid"):
+    """A local Excel file, and the table or sheet holding the tickets (empty: see excel_file.locate)."""
+
+    path: str = Field(min_length=1, max_length=4096)
+    table: str = Field(default="", max_length=255)
+
+
+class ExcelAddition(BaseModel, extra="forbid"):
+    role: Literal["id", "state", "labels"]
+    name: str | None = Field(default=None, max_length=100)
+    value: str | None = Field(default=None, max_length=200)
+
+
+class ExcelColumns(ExcelArea):
+    add: list[ExcelAddition] = Field(min_length=1, max_length=3)
+
+
+class ExcelAsk(ExcelArea):
+    agent: Literal["claude", "antigravity", "dcode"] = "claude"
 
 
 class LayoutUpdate(BaseModel, extra="forbid"):
@@ -432,6 +453,38 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.get("/api/v1/sources")
     async def list_sources():
         return app.state.orchestrator.state()["sources"]
+
+    @app.post("/api/v1/sources/excel/preview")
+    async def excel_preview(value: ExcelArea):
+        """Header, sample rows and suggested columns of a local Excel file. Reads only."""
+        return await asyncio.to_thread(excel_setup.preview, value.path, value.table)
+
+    @app.post("/api/v1/sources/excel/columns")
+    async def excel_add_columns(value: ExcelColumns):
+        """Adds columns to the file, on the operator's confirmation, after a backup copy."""
+        if app.state.orchestrator.demo:
+            raise FactoryError("demo_disabled", "Files are not modified in demonstration mode")
+        result = await asyncio.to_thread(
+            excel_setup.add_columns,
+            value.path,
+            value.table,
+            [item.model_dump() for item in value.add],
+            directory / "excel-backups",
+        )
+        return {**result, "preview": await asyncio.to_thread(excel_setup.preview, value.path, value.table)}
+
+    @app.post("/api/v1/sources/excel/agent")
+    async def excel_ask_agent(value: ExcelAsk):
+        """The agent's suggestions for the columns: it sees the header and ten rows, and no tool."""
+        orchestrator = app.state.orchestrator
+        name, header, rows = await asyncio.to_thread(excel_setup.sample, value.path, value.table)
+        if not header:
+            raise FactoryError("tracker_payload_error", "The file has no header row")
+        profile = next(
+            (p for p in orchestrator.settings.profiles if p.id == value.agent), AGENTS[value.agent]
+        )
+        answer = await orchestrator.ask(profile, excel_setup.agent_prompt(header, rows, name))
+        return excel_setup.parse_agent_answer(answer, header)
 
     @app.post("/api/v1/sources/check")
     async def check_new_source(draft: SourceDraft):

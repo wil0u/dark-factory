@@ -23,16 +23,12 @@ log = logging.getLogger(__name__)
 SUFFIXES = {".xlsx", ".xlsm"}
 
 
-def read_table(path: Path, name: str) -> list[list]:
-    """Values of a table (header row first): an Excel table by name, else a sheet by name.
-
-    Without a name: the workbook's only table, else the first sheet.
-    """
+def open_workbook(path: Path, *, data_only=True):
+    """The workbook, or a clear error. data_only: the values Excel computed, not the formulas."""
     import openpyxl  # Loaded with the first local Excel source only.
 
     try:
-        # data_only: the values Excel computed and saved, never the formulas themselves.
-        workbook = openpyxl.load_workbook(path, data_only=True)
+        return openpyxl.load_workbook(path, data_only=data_only, keep_vba=path.suffix.lower() == ".xlsm")
     except FileNotFoundError as exc:
         raise FactoryError(
             "source_file_missing", f"Excel file not found: {path}. Is OneDrive running?", retryable=True
@@ -42,27 +38,53 @@ def read_table(path: Path, name: str) -> list[list]:
         raise FactoryError(
             "source_file_unreadable", f"Excel file cannot be read right now: {path.name}", retryable=True
         ) from exc
+
+
+def locate(workbook, name: str, file_name: str = "the workbook"):
+    """The area holding the tickets: (sheet, table or None, (min_row, min_col, max_row, max_col)).
+
+    An Excel table by name, else a sheet by name. Without a name: the workbook's only table,
+    else the first sheet, from A1 to its last used cell.
+    """
+    from openpyxl.utils.cell import range_boundaries
+
+    tables = {
+        table_name.lower(): (sheet, sheet.tables[table_name])
+        for sheet in workbook.worksheets
+        for table_name in sheet.tables
+    }
+    wanted = name.strip().lower()
+    if wanted in tables or (not wanted and len(tables) == 1):
+        sheet, table = tables[wanted] if wanted else next(iter(tables.values()))
+        min_col, min_row, max_col, max_row = range_boundaries(table.ref)
+        return sheet, table, (min_row, min_col, max_row, max_col)
+    sheets = {sheet.title.lower(): sheet for sheet in workbook.worksheets}
+    if wanted and wanted not in sheets:
+        raise FactoryError("tracker_config_error", f"No table or sheet named {name!r} in {file_name}")
+    sheet = sheets[wanted] if wanted else workbook.worksheets[0]
+    return sheet, None, (1, 1, max(sheet.max_row, 1), max(sheet.max_column, 1))
+
+
+def area_values(sheet, bounds) -> list[list]:
+    """Values of an area, header row first, without the empty rows that end it."""
+    min_row, min_col, max_row, max_col = bounds
+    rows = [
+        list(row)
+        for row in sheet.iter_rows(
+            min_row=min_row, min_col=min_col, max_row=max_row, max_col=max_col, values_only=True
+        )
+    ]
+    while len(rows) > 1 and all(value in (None, "") for value in rows[-1]):
+        rows.pop()
+    return [] if rows and all(value in (None, "") for value in rows[0]) and len(rows) == 1 else rows
+
+
+def read_table(path: Path, name: str) -> list[list]:
+    """Values of a table (header row first): see `locate` for which area."""
+    workbook = open_workbook(path)
     try:
-        tables = {
-            table_name.lower(): (sheet, sheet.tables[table_name].ref)
-            for sheet in workbook.worksheets
-            for table_name in sheet.tables
-        }
-        wanted = name.strip().lower()
-        if wanted in tables:
-            sheet, ref = tables[wanted]
-            return [[cell.value for cell in row] for row in sheet[ref]]
-        sheets = {sheet.title.lower(): sheet for sheet in workbook.worksheets}
-        if wanted and wanted not in sheets:
-            raise FactoryError("tracker_config_error", f"No table or sheet named {name!r} in {path.name}")
-        if not wanted and len(tables) == 1:
-            sheet, ref = next(iter(tables.values()))
-            return [[cell.value for cell in row] for row in sheet[ref]]
-        sheet = sheets[wanted] if wanted else workbook.worksheets[0]
-        rows = [list(row) for row in sheet.iter_rows(values_only=True)]
-        while rows and all(value in (None, "") for value in rows[-1]):
-            rows.pop()
-        return rows
+        sheet, _, bounds = locate(workbook, name, path.name)
+        return area_values(sheet, bounds)
     finally:
         workbook.close()
 
