@@ -77,6 +77,9 @@ export function modeLabel(mode?: string | null): string {
 
 const eventLabel: Record<string, [string, ActivityEntry['tone']]> = {
   auto_approved: ['Démarrage automatique', 'info'],
+  auto_approve_failed: ['Démarrage automatique bloqué', 'error'],
+  auto_launch_tags_removed: ['Tags déclencheurs retirés', 'success'],
+  auto_launch_tag_cleanup_failed: ['Retrait des tags impossible, nouvelle tentative prévue', 'error'],
   preparing_workspace: ['Préparation de l’espace de travail', 'default'],
   session_started: ['Agent démarré', 'default'],
   turn_completed: ['Tour de l’agent terminé', 'default'],

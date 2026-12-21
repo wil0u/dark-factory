@@ -264,11 +264,14 @@ export function AddSourceForm({
   };
 
   const busy = status.type === 'busy';
+  const conflictingTags = kind === 'azure_devops' ? [] : list(autoApproveLabels).filter(tag =>
+    list(filter).some(active => active.trim().toLowerCase() === tag.trim().toLowerCase()));
   const remoteReady =
     kind === 'github'
       ? /^[^/\s]+\/[^/\s]+$/.test(githubRepository(remote))
       : Boolean(url.trim() && project.trim() && board.trim() && (kind === 'gitlab' || (team.trim() && backlog.trim())));
   const ready =
+    !conflictingTags.length &&
     remoteReady &&
     Boolean(id.trim() && repository.trim() && validTokenName && (token || tokenSaved)) &&
     (kind !== 'azure_devops' || (list(activeStates).length > 0 && list(terminalStates).length > 0));
@@ -391,6 +394,10 @@ export function AddSourceForm({
           />
         </Field>
 
+        {conflictingTags.length > 0 && <p role="alert" className="text-status-error-fg">
+          Un tag ajouté automatiquement ou nécessaire à l’éligibilité ne peut pas déclencher une exécution : {conflictingTags.join(', ')}.
+        </p>}
+        {list(autoApproveLabels).length > 0 && <p>Les tickets déjà tagués et éligibles pourront démarrer immédiatement après l’enregistrement.</p>}
         <Field id="source-repository" label="Dossier local du dépôt" hint="Chemin absolu du clone Git où l'agent travaillera.">
           <input {...technicalInput}
             id="source-repository"

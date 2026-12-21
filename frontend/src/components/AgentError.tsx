@@ -13,7 +13,7 @@ export function AuthenticationHelp({ sourceId, profileId, initial, onChecked }: 
   const [connection, setConnection] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
-  const path = sourceId
+  const path = sourceId && !profileId
     ? `/sources/${encodeURIComponent(sourceId)}/authentication`
     : `/profiles/${encodeURIComponent(profileId ?? '')}/authentication`;
 
@@ -82,12 +82,12 @@ export function AuthenticationHelp({ sourceId, profileId, initial, onChecked }: 
   );
 }
 
-export function AgentError({ error, sourceId }: { error: PublicError; sourceId: string }) {
+export function AgentError({ error, sourceId, profileId }: { error: PublicError; sourceId: string; profileId?: string }) {
   const auth = error.code === 'agent_auth_required';
   return (
     <div role="alert" className="p-gutter-md rounded bg-light-error-container text-light-on-error-container font-body text-body-sm break-words flex flex-col gap-gutter-sm">
       <p>{auth ? 'L’agent demande une authentification. Vérifiez sa connexion avant de relancer.' : error.message}</p>
-      {auth && <AuthenticationHelp key={sourceId} sourceId={sourceId} />}
+      {auth && <AuthenticationHelp key={profileId || sourceId} sourceId={sourceId} profileId={profileId} />}
     </div>
   );
 }

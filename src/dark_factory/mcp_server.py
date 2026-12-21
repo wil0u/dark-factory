@@ -36,9 +36,8 @@ WRITE_INSTRUCTIONS = (
     "Dark Factory runs coding agents on tickets a person approved. These tools read its local "
     "journal: the tickets it tracks, their status, their implementation plans, and the runs "
     "(executions) of agents on them. "
-    "create_ticket also opens a ticket on a source's tracker; it never launches an agent directly: "
-    "a person approves that in the app, unless the ticket carries a tag configured in the source's "
-    "auto_approve_labels."
+    "create_ticket also opens a ticket on a source's tracker; a person approves launching it in the app. "
+    "Automatic launch tags are forbidden in create_ticket."
 )
 # Activity entries returned with a run: the last ones tell where it stopped.
 RUN_EVENT_TAIL = 40
@@ -210,18 +209,15 @@ class FactoryTools:
                 else "No source is configured in Dark Factory"
             )
         labels = [label.strip() for label in args.labels if label.strip()]
+        if source.matching_auto_approve_label(labels):
+            raise ToolError("Les tags de déclenchement automatique sont interdits à create_ticket")
         try:
             issue = asyncio.run(self.open_ticket(source, title, args.description, labels))
         except FactoryError as exc:
             raise ToolError(f"Ticket not created: {exc.message}") from exc
         except Exception as exc:  # Upstream errors may carry tokens or URLs: only their type.
             raise ToolError(f"Ticket not created ({type(exc).__name__})") from exc
-        matched = source.matching_auto_approve_label(issue.labels)
-        note = (
-            f"Dark Factory will auto-start it at its next refresh (matched auto_approve_labels tag {matched!r})."
-            if matched
-            else "Dark Factory shows it at its next refresh; a person launches it from the app."
-        )
+        note = "Dark Factory shows it at its next refresh; a person launches it from the app."
         return {
             "id": issue.id,
             "identifier": issue.identifier,
@@ -238,6 +234,9 @@ class FactoryTools:
         from .trackers import build_tracker
 
         tracker = Workflow(Path(source.workflow)).config.tracker
+        from .automation import validate_rules
+
+        validate_rules(source, tracker, self.store.settings().profiles)
         if tracker.kind == "demo":
             raise FactoryError("demo_disabled", "Demo sources only create tickets from the app")
         factory = self.tracker_factory or (lambda config: build_tracker(config, Secrets()))
@@ -246,6 +245,9 @@ class FactoryTools:
             if not getattr(adapter, "can_create", False):
                 raise FactoryError("create_unsupported", "This source cannot create tickets")
             await adapter.current_user()  # Some trackers assign the new ticket to the token's user.
+            if tracker.kind == "gitlab":
+                await adapter.scope()
+            validate_rules(source, tracker, self.store.settings().profiles, adapter)
             return await adapter.create_issue(title, description, labels)
         finally:
             await adapter.close()
@@ -308,6 +310,9 @@ def run_summary(run: dict) -> dict:
         "tokens": run.get("tokens"),
         "trigger": run.get("trigger", "manual"),
         "trigger_label": run.get("trigger_label"),
+        "trigger_labels": run.get("trigger_labels", []),
+        "profile_id": run.get("profile_id"),
+        "tag_cleanup": run.get("tag_cleanup"),
     }
 
 

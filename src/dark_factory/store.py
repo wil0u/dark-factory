@@ -48,8 +48,56 @@ class Store:
             CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS plans_issue_id ON plans (json_extract(value, '$.issue_id'));
             CREATE INDEX IF NOT EXISTS plans_status ON plans (json_extract(value, '$.status'));
+            CREATE TABLE IF NOT EXISTS consumed_tags (
+                source_id TEXT NOT NULL, issue_id TEXT NOT NULL, tag TEXT NOT NULL, run_id TEXT NOT NULL,
+                PRIMARY KEY (source_id, issue_id, tag));
+            CREATE INDEX IF NOT EXISTS consumed_tags_run_id ON consumed_tags (run_id);
         """)
+        if not self.db.execute("SELECT 1 FROM metadata WHERE key='consumed_tags_migrated'").fetchone():
+            for run in self.all("runs"):
+                if run.get("trigger") == "auto" and run.get("trigger_label"):
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO consumed_tags VALUES (?,?,?,?)",
+                        (run["source_id"], run["issue_id"], run["trigger_label"], run["id"]),
+                    )
+            self.db.execute("INSERT INTO metadata VALUES ('consumed_tags_migrated','true')")
         self.db.commit()
+
+    def consumed_tags(self, source_id: str, issue_id: str) -> set[str]:
+        return {
+            row[0]
+            for row in self.db.execute(
+                "SELECT tag FROM consumed_tags WHERE source_id=? AND issue_id=?", (source_id, issue_id)
+            )
+        }
+
+    def claimed_tags(self, run_id: str) -> set[str]:
+        return {row[0] for row in self.db.execute("SELECT tag FROM consumed_tags WHERE run_id=?", (run_id,))}
+
+    def complete_tag_cleanup(self, run: dict):
+        with self.db:
+            self.db.execute("UPDATE runs SET value=? WHERE id=?", (json.dumps(run), run["id"]))
+            self.db.execute("DELETE FROM consumed_tags WHERE run_id=?", (run["id"],))
+
+    def confirm_tag_absence(self, source_id: str, issue_id: str, labels: list[str]):
+        present = {label.strip().lower() for label in labels}
+        for tag in self.consumed_tags(source_id, issue_id) - present:
+            self.db.execute(
+                "DELETE FROM consumed_tags WHERE source_id=? AND issue_id=? AND tag=?",
+                (source_id, issue_id, tag),
+            )
+        self.db.commit()
+
+    def queue_run(self, run: dict, item: dict):
+        """The claim, queued run and ticket decision commit together, or all roll back."""
+        with self.db:
+            for tag in run.get("trigger_labels", []):
+                self.db.execute(
+                    "INSERT INTO consumed_tags VALUES (?,?,?,?)",
+                    (run["source_id"], run["issue_id"], tag, run["id"]),
+                )
+            self.db.execute("INSERT INTO runs VALUES (?,?)", (run["id"], json.dumps(run)))
+            self.db.execute("INSERT OR REPLACE INTO issues VALUES (?,?)", (item["id"], json.dumps(item)))
 
     def settings(self) -> Settings:
         row = self.db.execute("SELECT value FROM metadata WHERE key='settings'").fetchone()

@@ -231,7 +231,10 @@ def test_source_color_persists_validates_and_is_backward_compatible(client, repo
     patched = client.patch("/api/v1/sources/legacy", json={"color": "#059669"})
     assert patched.status_code == 200, patched.text
     assert next(s for s in patched.json()["sources"] if s["id"] == "legacy")["color"] == "#059669"
-    assert next(s for s in client.get("/api/v1/state").json()["sources"] if s["id"] == "legacy")["color"] == "#059669"
+    assert (
+        next(s for s in client.get("/api/v1/state").json()["sources"] if s["id"] == "legacy")["color"]
+        == "#059669"
+    )
 
     cleared = client.patch("/api/v1/sources/legacy", json={"color": None})
     assert cleared.status_code == 200
@@ -279,14 +282,28 @@ def test_legacy_stored_settings_without_color_load_cleanly(tmp_path):
 
 def test_issues_endpoint_supports_source_id_filter(client):
     store = client.app.state.orchestrator.store
-    store.put("issues", "i1", {"id": "i1", "source_id": "alpha", "visible": True, "issue": {"identifier": "A-1"}})
+    store.put(
+        "issues", "i1", {"id": "i1", "source_id": "alpha", "visible": True, "issue": {"identifier": "A-1"}}
+    )
     store.put(
         "issues",
         "i2",
-        {"id": "i2", "source_id": "beta", "source_ids": ["alpha", "beta"], "visible": True, "issue": {"identifier": "B-1"}},
+        {
+            "id": "i2",
+            "source_id": "beta",
+            "source_ids": ["alpha", "beta"],
+            "visible": True,
+            "issue": {"identifier": "B-1"},
+        },
     )
-    store.put("issues", "i3", {"id": "i3", "source_id": "gamma", "visible": True, "issue": {"identifier": "G-1"}})
-    store.put("issues", "i4", {"id": "i4", "source_id": "alpha", "visible": False, "issue": {"identifier": "A-hidden"}})
+    store.put(
+        "issues", "i3", {"id": "i3", "source_id": "gamma", "visible": True, "issue": {"identifier": "G-1"}}
+    )
+    store.put(
+        "issues",
+        "i4",
+        {"id": "i4", "source_id": "alpha", "visible": False, "issue": {"identifier": "A-hidden"}},
+    )
 
     all_ids = {item["id"] for item in client.get("/api/v1/issues").json()}
     assert all_ids == {"i1", "i2", "i3"}

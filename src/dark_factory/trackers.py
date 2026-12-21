@@ -113,6 +113,8 @@ class HTTPTracker:
             error.status = response.status_code
             raise error
         try:
+            if response.status_code == 204:
+                return None, response.headers
             return response.json(), response.headers
         except ValueError as exc:
             raise FactoryError("tracker_payload_error", "Provider returned invalid JSON") from exc
@@ -179,6 +181,22 @@ class HTTPTracker:
 
 
 class GitLabAdapter(HTTPTracker):
+    async def remove_labels(self, issue, labels):
+        if not await self.fetch_issues_by_ids([issue.id]):
+            raise FactoryError("issue_not_found", "Ticket introuvable pour le retrait des tags.")
+        path = f"{self.root}/issues/{quote(str(issue.native_ref['iid']), safe='')}"
+        current, _ = await self.request("GET", path)
+        selected = [
+            label for label in current.get("labels", []) if label.strip().lower() in normalize(labels)
+        ]
+        if selected:
+            await self.write(
+                "PUT",
+                path,
+                json={"remove_labels": ",".join(selected)},
+                denied="Le token GitLab ne permet pas de retirer les tags.",
+            )
+
     WRITE_DENIED = "The GitLab token cannot create issues: it needs the api scope and at least Planner access"
     COMMENT_DENIED = "The GitLab token cannot comment on issues: it needs the api scope"
 
@@ -407,6 +425,21 @@ class GitLabAdapter(HTTPTracker):
 
 
 class GitHubAdapter(HTTPTracker):
+    async def remove_labels(self, issue, labels):
+        current = await self.fetch_issues_by_ids([issue.id])
+        if not current:
+            raise FactoryError("issue_not_found", "Ticket introuvable pour le retrait des tags.")
+        path = f"{self.root}/issues/{quote(str(issue.native_ref['number']), safe='')}/labels"
+        existing = await self.pages(path)
+        for label in existing:
+            name = label["name"]
+            if name.strip().lower() in normalize(labels):
+                await self.write(
+                    "DELETE",
+                    path + "/" + quote(name, safe=""),
+                    denied="Le token GitHub ne permet pas de retirer les tags.",
+                )
+
     """Issues of one GitHub repository. Writes only on an explicit operator action."""
 
     API_VERSION = "2022-11-28"
@@ -602,6 +635,40 @@ def wiql_string(value):
 
 
 class AzureAdapter(HTTPTracker):
+    async def remove_labels(self, issue, labels):
+        if not await self.fetch_issues_by_ids([issue.id]):
+            raise FactoryError("issue_not_found", "Ticket introuvable pour le retrait des tags.")
+        path = f"{self.root}/_apis/wit/workitems/{quote(str(issue.native_ref['work_item_id']), safe='')}"
+        for attempt in range(3):
+            current, _ = await self.request("GET", path, params={"api-version": "7.1"})
+            existing = [
+                tag.strip() for tag in current["fields"].get("System.Tags", "").split(";") if tag.strip()
+            ]
+            kept = [tag for tag in existing if tag.lower() not in normalize(labels)]
+            if kept == existing:
+                return
+            try:
+                await self.request(
+                    "PATCH",
+                    path,
+                    params={"api-version": "7.1"},
+                    headers={"Content-Type": "application/json-patch+json"},
+                    json=[
+                        {"op": "test", "path": "/rev", "value": current["rev"]},
+                        {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(kept)},
+                    ],
+                )
+                return
+            except FactoryError as exc:
+                if getattr(exc, "status", None) not in {409, 412}:
+                    raise
+                if attempt == 2:
+                    raise FactoryError(
+                        "tag_revision_conflict",
+                        "Les tags Azure ont changé ; retrait différé.",
+                        retryable=True,
+                    ) from exc
+
     WRITE_DENIED = (
         "The Azure DevOps token cannot create work items: it needs Work items read and write (vso.work_write)"
     )
@@ -855,6 +922,11 @@ class AzureAdapter(HTTPTracker):
 
 class DemoAdapter:
     can_create = True
+
+    async def remove_labels(self, issue, labels):
+        for current in self.issues:
+            if current.id == issue.id:
+                current.labels = [tag for tag in current.labels if tag not in normalize(labels)]
 
     def __init__(self):
         self.comments: dict[str, list[str]] = {}

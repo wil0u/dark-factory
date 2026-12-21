@@ -4,24 +4,24 @@ import type { AgentModels } from '../types/factory';
 import { Icon } from './Icon';
 
 /** Models offered by the agent of a source: declared in its profile, or announced over ACP. */
-export function useSourceModels(sourceId: string | undefined) {
+export function useSourceModels(sourceId: string | undefined, profileId?: string) {
   const [value, setValue] = useState<AgentModels | null>(null);
   const [loading, setLoading] = useState(false);
   const [version, setVersion] = useState(0);
 
   useEffect(() => {
     setValue(null);
-    if (!sourceId) return;
+    if (!sourceId && !profileId) return;
     let alive = true;
     setLoading(true);
-    api<AgentModels>(`/sources/${encodeURIComponent(sourceId)}/models${version ? '?refresh=true' : ''}`)
+    api<AgentModels>(`${profileId ? `/profiles/${encodeURIComponent(profileId)}` : `/sources/${encodeURIComponent(sourceId!)}`}/models${version ? '?refresh=true' : ''}`)
       .then((result) => alive && setValue(Array.isArray(result?.models) ? result : null))
       .catch(() => alive && setValue(null))
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
-  }, [sourceId, version]);
+  }, [sourceId, profileId, version]);
 
   return { value, loading, refresh: () => setVersion((v) => v + 1) };
 }
@@ -37,6 +37,7 @@ export function defaultLabel(models: AgentModels, inherited?: string | null, inh
 export function ModelPicker({
   id,
   sourceId,
+  profileId,
   value,
   onChange,
   inherited,
@@ -46,6 +47,7 @@ export function ModelPicker({
 }: {
   id: string;
   sourceId: string;
+  profileId?: string;
   value: string;
   onChange: (model: string) => void;
   /** Model of the run a resume or a correction continues. */
@@ -55,7 +57,7 @@ export function ModelPicker({
   label?: string;
   disabled?: boolean;
 }) {
-  const { value: models, loading, refresh } = useSourceModels(sourceId);
+  const { value: models, loading, refresh } = useSourceModels(sourceId, profileId);
   // An agent that cannot change models, or offers none we know of, gets no selector.
   if (!models || models.selection === 'none' || !models.models.length) return null;
   return (
