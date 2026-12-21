@@ -265,6 +265,26 @@ Clés de `provider` :
 
 Les valeurs lues sont celles qu’Excel a calculées et enregistrées, pas les formules. `id=xlf:<hash-instance>:<ID>`. Un fichier absent (OneDrive arrêté ou déconnecté) ou illisible pendant sa mise à jour donne une erreur réessayable : `source_file_missing` ou `source_file_unreadable`. Le nom du board affiche la date de dernière modification du fichier, pour repérer une copie qui ne se met plus à jour. Conseil : clic droit › « Toujours conserver sur cet appareil », pour que OneDrive garde le fichier sur le disque.
 
+#### Aperçu et aide à la configuration
+
+Dès qu’un chemin valide est saisi, le formulaire ouvre le fichier en lecture (`POST /api/v1/sources/excel/preview`) et affiche :
+
+- les tableaux et les feuilles du classeur, pour choisir la zone ;
+- l’en-tête et les 8 premières lignes, avec pour chaque colonne un menu de rôle (ID, Titre, Statut, Description, Tags, Responsable) ;
+- les valeurs de la colonne statut sous forme de pastilles. Chaque clic fait passer une valeur d’ignorée à active, puis à terminale.
+
+Des règles proposent les rôles à partir des noms de colonnes (`N°`, `Intitulé`, `État`…) puis, à défaut, à partir des valeurs : entiers uniques pour l’ID, peu de valeurs dont une terminée pour le statut. Les valeurs ressemblant à « terminé », « fait », « clos » ou « abandonné » sont proposées comme états terminaux. Une recommandation signale ce qui manque ou pose problème : pas d’ID, IDs vides ou en double, pas de titre, pas de statut, et en option une colonne de tags. Sous les boutons, le formulaire liste aussi les informations encore manquantes, pour tous les types de source.
+
+**Demander à l’agent** (`POST /api/v1/sources/excel/agent`) : l’agent choisi pour la source reçoit l’en-tête et 10 lignes, sans aucun outil (chaque demande de permission est refusée), et répond en JSON. Il propose un rôle par colonne, les états actifs et terminaux, les colonnes à créer et des conseils. Seuls les noms de colonnes réellement présents dans l’en-tête sont retenus. « Appliquer les suggestions » les reporte dans le formulaire. Cette demande n’est disponible qu’en mode local (ou démo), et l’échantillon part chez le fournisseur du modèle.
+
+**Ajouter au fichier** (`POST /api/v1/sources/excel/columns`) : seule écriture faite par Dark Factory, toujours après confirmation. Elle ajoute une colonne `ID` (numérotée à partir de 1), `Statut` (à « À faire ») ou `Tags` (vide), à droite des données, pour les lignes non vides, et étend le tableau Excel s’il y en a un. L’écriture est refusée :
+
+- si le fichier est ouvert dans Excel sur ce poste (fichier verrou `~$…`) ;
+- si la colonne existe déjà, ou si la colonne à droite des données n’est pas vide ;
+- si le fichier a changé depuis sa lecture.
+
+Une copie est gardée avant l’écriture, dans `<data-dir>/excel-backups/`, hors du dossier synchronisé. OneDrive envoie ensuite la modification à SharePoint. Attention : la bibliothèque utilisée (`openpyxl`) peut ne pas conserver les graphiques et les images du classeur.
+
 ### Donner aux agents l’accès à Excel, SharePoint et OneDrive
 
 C’est distinct de la source de tickets : il s’agit de laisser l’agent lire un document pendant son travail. On déclare pour cela un serveur MCP Microsoft 365 dans le profil (voir « Serveurs MCP des agents »). Par exemple [`@softeria/ms-365-mcp-server`](https://github.com/softeria/ms-365-mcp-server), en stdio, avec `--org-mode` pour SharePoint :

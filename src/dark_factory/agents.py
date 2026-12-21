@@ -296,6 +296,54 @@ async def discover_models(command, env, cwd, timeout):
         await proc.wait()
 
 
+class AskClient(DiscoveryClient):
+    """Keeps the agent's reply to a single question; refuses every tool, like discovery."""
+
+    def __init__(self):
+        self.text = ""
+
+    async def session_update(self, session_id, update, **kwargs):
+        event = update.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if event.get("sessionUpdate") == "agent_message_chunk":
+            self.text = (self.text + event.get("content", {}).get("text", ""))[-200000:]
+
+
+async def ask_agent(command, env, cwd, prompt, timeout):
+    """One question to the agent in an empty directory, without tools: its text answer.
+
+    For setup help (such as suggesting the columns of a spreadsheet), never for code work.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        *command,
+        cwd=cwd,
+        env=env,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        limit=10 * 1024 * 1024,
+        **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
+    )
+    client = AskClient()
+    conn = connect_to_agent(client, proc.stdin, proc.stdout, use_unstable_protocol=False)
+    try:
+        await initialize(conn, 30)
+        session = await asyncio.wait_for(conn.new_session(cwd=str(cwd), mcp_servers=[]), 30)
+        result = await asyncio.wait_for(
+            conn.prompt(session_id=session.session_id, prompt=[TextContentBlock(text=prompt)]), timeout
+        )
+        if result.stop_reason != "end_turn" and not client.text:
+            raise FactoryError("turn_" + result.stop_reason, "Agent stopped: " + result.stop_reason)
+        return client.text
+    except TimeoutError as exc:
+        raise FactoryError("response_timeout", "The agent did not answer in time") from exc
+    finally:
+        with contextlib.suppress(Exception):
+            await conn.close()
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+
+
 class ACPSession:
     def __init__(self, backend, name, profile, config, emit, mcp_servers=(), *, read_only=False, model=None):
         self.backend, self.profile = backend, profile.with_model(model)

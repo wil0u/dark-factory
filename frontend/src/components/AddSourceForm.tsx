@@ -3,6 +3,7 @@ import { api } from '../api';
 import type { Settings } from '../types/factory';
 import { pickUnusedSourceColor } from '../utils/sourceColors';
 import { Icon } from './Icon';
+import { ExcelFilePreview, type Columns } from './ExcelFilePreview';
 import { MicrosoftSignIn } from './MicrosoftSignIn';
 import { SourceColorPicker } from './SourceColorPicker';
 
@@ -195,7 +196,7 @@ export function AddSourceForm({
   // Local Excel file: its path on this computer, and who "I" am in its assignee column.
   const [path, setPath] = useState('');
   const [me, setMe] = useState('');
-  const [columns, setColumns] = useState({ id: 'ID', title: 'Titre', state: 'Statut', description: 'Description', labels: '', assignee: '' });
+  const [columns, setColumns] = useState<Columns>({ id: 'ID', title: 'Titre', state: 'Statut', description: 'Description', labels: '', assignee: '' });
   const setColumn = (role: keyof typeof columns, value: string) => setColumns((current) => ({ ...current, [role]: value }));
   const [autoApproveLabels, setAutoApproveLabels] = useState('');
   const [repository, setRepository] = useState('');
@@ -372,11 +373,49 @@ export function AddSourceForm({
         : kind === 'github'
       ? /^[^/\s]+\/[^/\s]+$/.test(githubRepository(remote))
       : Boolean(url.trim() && project.trim() && board.trim() && (kind === 'gitlab' || (team.trim() && backlog.trim())));
-  const ready =
-    !conflictingTags.length &&
-    remoteReady &&
-    Boolean(id.trim() && repository.trim() && (!needsSecret || (validTokenName && (token || secretSaved)))) &&
-    (!FREE_STATES.includes(kind) || (list(activeStates).length > 0 && list(terminalStates).length > 0));
+  // What is still missing, said in words: a greyed-out button alone does not tell what to fill in.
+  const checkMissing: string[] = [];
+  const need = (missing: boolean, what: string, into = checkMissing) => missing && into.push(what);
+  if (kind === 'github') need(!remoteReady, 'le dépôt GitHub (propriétaire/nom)');
+  if (kind === 'gitlab' || kind === 'azure_devops') {
+    need(!url.trim(), kind === 'gitlab' ? "l'URL GitLab" : "l'URL de l'organisation");
+    need(!project.trim(), 'le projet');
+    if (kind === 'azure_devops') need(!team.trim(), "l'équipe");
+    need(!board.trim(), 'le board');
+    if (kind === 'azure_devops') need(!backlog.trim(), 'le backlog');
+  }
+  if (MICROSOFT.includes(kind)) {
+    need(!clientReady, "l'ID d'application (client), au format 00000000-0000-0000-0000-000000000000");
+    if (kind === 'm365_excel') {
+      need(!file.trim(), 'le fichier Excel');
+      need(!table.trim(), 'le tableau');
+    } else need(!(msList.trim() && (msList.trim().startsWith('https://') || site.trim())), "l'adresse de la liste (ou son nom et le site)");
+  }
+  if (kind === 'excel_file') {
+    need(!pathReady, 'le chemin complet du fichier .xlsx');
+    if (pathReady) {
+      need(!columns.id.trim(), 'la colonne ID');
+      need(!columns.title.trim(), 'la colonne titre');
+      need(!columns.state.trim(), 'la colonne statut');
+      need(Boolean(columns.assignee.trim()) && !me.trim(), 'votre nom ou e-mail dans la colonne responsable');
+    }
+  }
+  if (TABLES.includes(kind)) {
+    need(!list(activeStates).length, 'au moins un état actif');
+    need(!list(terminalStates).length, 'au moins un état terminal');
+  }
+  if (needsSecret) need(!validTokenName, 'le nom du secret');
+  const saveMissing = [...checkMissing];
+  if (kind === 'azure_devops') {
+    need(!list(activeStates).length, 'au moins un état actif', saveMissing);
+    need(!list(terminalStates).length, 'au moins un état terminal', saveMissing);
+  }
+  need(!id.trim(), 'le nom de la source', saveMissing);
+  need(!repository.trim(), 'le dossier local du dépôt', saveMissing);
+  if (needsSecret && validTokenName)
+    need(!(token || secretSaved), MICROSOFT.includes(kind) ? 'la connexion à Microsoft 365' : 'le token', saveMissing);
+  const ready = !conflictingTags.length && remoteReady && saveMissing.length === 0;
+  const canCheck = remoteReady && checkMissing.length === 0;
 
   return (
     <form
@@ -427,6 +466,22 @@ export function AddSourceForm({
                 <Field id="source-column-id" label="Colonne ID" hint="Un identifiant unique par ligne, rempli par l'équipe.">
                   <input {...technicalInput} id="source-column-id" value={columns.id} onChange={(e) => setColumn('id', e.target.value)} className={inputClass} />
                 </Field>
+                <ExcelFilePreview
+                  path={path}
+                  ready={pathReady}
+                  table={table}
+                  onTable={setTable}
+                  columns={columns}
+                  onColumns={(changes) => setColumns((current) => ({ ...current, ...changes }))}
+                  activeStates={activeStates}
+                  terminalStates={terminalStates}
+                  onStates={(active, terminal) => {
+                    setActiveStates(active);
+                    setTerminalStates(terminal);
+                  }}
+                  agent={agent}
+                  agentLabel={BUILTIN_AGENTS[agent].label}
+                />
               </>
             )}
             {MICROSOFT.includes(kind) && (
@@ -696,10 +751,18 @@ export function AddSourceForm({
         </div>
       )}
 
+      {(checkMissing.length > 0 || saveMissing.length > 0) && (
+        <p role="note" aria-label="Informations manquantes" className="font-body text-body-sm text-light-on-surface-variant">
+          {checkMissing.length > 0
+            ? `Pour vérifier la connexion, renseignez : ${checkMissing.join(' ; ')}.`
+            : `Pour ajouter la source, renseignez : ${saveMissing.join(' ; ')}.`}
+        </p>
+      )}
+
       <div className="flex flex-wrap items-center justify-end gap-gutter-sm">
         <button
           type="button"
-          disabled={!remoteReady || (needsSecret && !validTokenName) || busy}
+          disabled={!canCheck || busy}
           onClick={check}
           className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
         >

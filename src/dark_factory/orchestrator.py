@@ -15,7 +15,7 @@ from acp import RequestError
 
 from . import automation
 from .agent_auth import authentication, authentication_checks
-from .agents import ACPSession, discover_models
+from .agents import ACPSession, ask_agent, discover_models
 from .config import Workflow, normalize
 from .domain import FactoryError, Issue, Settings, Workspace, check_model, digest, now, workspace_key
 from .execution import build_backend, source_sha
@@ -181,6 +181,24 @@ class Orchestrator:
         except Exception as exc:
             error = safe_error(exc)
         return self.models_view(profile, cached, error)
+
+    async def ask(self, profile, prompt, timeout=180):
+        """One tool-less question to a profile's agent, for setup help. Local and demo modes only."""
+        from .local import local_environment
+
+        with tempfile.TemporaryDirectory(prefix="df-ask-") as directory:
+            command = self.discovery_command(profile, directory)
+            if command is None:
+                raise FactoryError("ask_unavailable", "Asking the agent needs the local execution mode")
+            env = (
+                {}
+                if self.execution_mode == "demo"
+                else {key: self.secrets.resolve(ref) for key, ref in profile.secret_env.items()}
+            )
+            try:
+                return await ask_agent(command, local_environment(env), directory, prompt, timeout)
+            except FileNotFoundError as exc:
+                raise FactoryError("agent_not_found", "Agent executable is missing") from exc
 
     async def discover_before_launch(self, issue_id, model, *, continues=False):
         """Learn the agent's models before a launch that sets one, so a refusal comes before it starts.
