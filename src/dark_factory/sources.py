@@ -13,7 +13,7 @@ import yaml
 from pydantic import BaseModel, Field, field_validator
 
 from .config import TrackerConfig, Workflow
-from .domain import AgentProfile, FactoryError, Settings, Source
+from .domain import AgentProfile, FactoryError, Settings, Source, check_color
 from .local import local_environment
 from .trackers import build_tracker
 
@@ -82,7 +82,13 @@ class SourceDraft(BaseModel):
     active_states: list[str] = Field(default_factory=list)
     terminal_states: list[str] = Field(default_factory=list)
     active_filter: list[str] = Field(default_factory=list)
+    color: str | None = None
     auto_approve_labels: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def valid_color(cls, value) -> str | None:
+        return check_color(value)
 
     @field_validator("active_states", "terminal_states", "active_filter")
     @classmethod
@@ -246,6 +252,7 @@ async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Se
         repository=str(repository),
         base_ref=draft.base_ref,
         profile=draft.agent,
+        color=draft.color,
         auto_approve_labels=draft.auto_approve_labels,
     )
     updated = settings.model_copy(update={"sources": [*settings.sources, source], "profiles": profiles})
@@ -256,3 +263,16 @@ async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Se
         raise
     orchestrator.store.add_secret_name(draft.token_name)
     return orchestrator.settings
+
+
+class SourceUpdate(BaseModel, extra="forbid"):
+    color: str | None = None
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def valid_color(cls, value) -> str | None:
+        return check_color(value)
+
+
+async def update_source(source_id: str, update: SourceUpdate, orchestrator) -> Settings:
+    return await orchestrator.update_source_color(source_id, update.color)

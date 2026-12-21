@@ -228,19 +228,28 @@ def vscode_workspace(directory, argv):
                 "}\n"
                 "$program = $args[0]\n"
                 "$arguments = @($args | Select-Object -Skip 1)\n"
-                "& $program @arguments\nexit $LASTEXITCODE\n", encoding="utf-8"
+                "& $program @arguments\nexit $LASTEXITCODE\n",
+                encoding="utf-8",
             )
             system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
             command = str(system_root / "System32/WindowsPowerShell/v1.0/powershell.exe")
-            args = ["-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File", str(script), str(marker), *argv]
+            args = [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "RemoteSigned",
+                "-File",
+                str(script),
+                str(marker),
+                *argv,
+            ]
         else:
             script = root / "resume.sh"
             script.write_text(
-                '#!/bin/sh\nmarker=$1\nshift\n'
+                "#!/bin/sh\nmarker=$1\nshift\n"
                 'if ! mkdir "$marker" 2>/dev/null; then\n'
                 '    [ -d "$marker" ] && exit 0\n'
                 '    echo "Impossible de créer le marqueur de reprise." >&2\n'
-                '    exit 1\n'
+                "    exit 1\n"
                 'fi\nexec "$@"\n',
                 encoding="utf-8",
             )

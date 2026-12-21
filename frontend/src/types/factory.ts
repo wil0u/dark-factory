@@ -187,6 +187,8 @@ export interface FactoryState {
     remote?: string | null;
     /** Local checkout, independent of the remote board or project. */
     repository?: string | null;
+    /** Optional #RRGGBB visual color assigned to this source. */
+    color?: string | null;
     secret?: string | null;
     /** The tracker accepts tickets created from the interface. */
     can_create?: boolean;
@@ -235,6 +237,7 @@ export interface Settings {
     repository: string;
     base_ref?: string;
     profile?: string;
+    color?: string | null;
     auto_approve_labels?: string[];
     auto_launch_rules?: AutoLaunchRule[];
   }[];

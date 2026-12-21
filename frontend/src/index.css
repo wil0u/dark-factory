@@ -230,3 +230,52 @@
     animation: none !important;
   }
 }
+
+.ticket-source-accent {
+  border-left: 3px solid var(--source-color, var(--color-light-outline-variant));
+}
+
+.source-badge {
+  background-color: color-mix(in srgb, var(--source-color) 14%, transparent);
+  border-color: color-mix(in srgb, var(--source-color) 38%, transparent);
+  color: color-mix(in srgb, var(--source-color) 72%, var(--color-light-on-surface));
+}
+
+:root[data-theme="dark"] .source-badge {
+  background-color: color-mix(in srgb, var(--source-color) 22%, transparent);
+  border-color: color-mix(in srgb, var(--source-color) 48%, transparent);
+  color: color-mix(in srgb, var(--source-color) 55%, var(--color-light-on-surface));
+}
+
+button.source-badge:hover {
+  background-color: color-mix(in srgb, var(--source-color) 24%, transparent);
+  border-color: color-mix(in srgb, var(--source-color) 58%, transparent);
+}
+
+button.source-badge[aria-pressed="true"] {
+  background-color: color-mix(in srgb, var(--source-color) 26%, transparent);
+  border-color: var(--source-color);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--source-color) 40%, transparent);
+}
+
+.source-filter-pill {
+  border-color: var(--color-light-outline-variant);
+  background-color: var(--color-light-surface-container-lowest);
+  color: var(--color-light-on-surface);
+}
+
+.source-filter-pill:hover {
+  background-color: color-mix(in srgb, var(--source-color) 12%, var(--color-light-surface-container-lowest));
+  border-color: color-mix(in srgb, var(--source-color) 42%, var(--color-light-outline-variant));
+}
+
+.source-filter-pill[aria-pressed="true"] {
+  background-color: color-mix(in srgb, var(--source-color) 18%, var(--color-light-surface-container-lowest));
+  border-color: var(--source-color);
+  color: color-mix(in srgb, var(--source-color) 75%, var(--color-light-on-surface));
+}
+
+:root[data-theme="dark"] .source-filter-pill[aria-pressed="true"] {
+  background-color: color-mix(in srgb, var(--source-color) 26%, var(--color-light-surface-container-lowest));
+  color: color-mix(in srgb, var(--source-color) 55%, var(--color-light-on-surface));
+}
