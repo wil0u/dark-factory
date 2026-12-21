@@ -709,6 +709,65 @@ describe('Microsoft 365 sources', () => {
   });
 });
 
+describe('local Excel file source', () => {
+  it('reads a file synchronized by OneDrive without any secret', async () => {
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string) => {
+      if (path === '/settings') return { execution_mode: 'local', sources: [], profiles: [] };
+      if (path === '/sources/check') return { user: { id: 'local', name: 'ada' }, boards: [], issues: 2, dispatchable: 1 };
+      if (path === '/sources' && method === 'POST') return { execution_mode: 'local', sources: [], profiles: [] };
+      return [];
+    });
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
+    await user.selectOptions(screen.getByLabelText('Type de source'), 'excel_file');
+    expect(screen.queryByLabelText('Nom du secret')).toBeNull();
+    expect(screen.queryByLabelText('Token')).toBeNull();
+    const check = screen.getByRole('button', { name: 'Vérifier la connexion' }) as HTMLButtonElement;
+    expect(check.disabled).toBe(true);
+
+    // Windows "Copy as path" wraps the path in quotes.
+    fireEvent.change(screen.getByLabelText('Fichier Excel sur ce poste'), {
+      target: { value: '"C:\\Users\\ada\\OneDrive - Contoso\\Backlog\\tickets.xlsx"' },
+    });
+    await user.type(screen.getByLabelText('Tableau ou feuille'), 'Tickets');
+    await user.type(screen.getByLabelText('Colonne responsable'), 'Responsable');
+    expect(check.disabled).toBe(true); // Who am I in that column?
+    await user.type(screen.getByLabelText('Vous, dans la colonne responsable'), 'ada@contoso.com');
+    expect(check.disabled).toBe(false);
+    await user.type(screen.getByLabelText('États actifs'), 'À faire');
+    await user.type(screen.getByLabelText('États terminaux'), 'Terminé');
+    await user.type(screen.getByLabelText('Dossier local du dépôt'), '/w/app');
+    expect((screen.getByLabelText('Nom de la source') as HTMLInputElement).value).toBe('tickets');
+
+    await user.click(check);
+    expect(await screen.findByText(/2 tickets actifs/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Ajouter la source' }));
+    expect(api).toHaveBeenCalledWith(
+      '/sources',
+      'POST',
+      expect.objectContaining({
+        kind: 'excel_file',
+        token_name: null,
+        token: null,
+        active_states: ['À faire'],
+        terminal_states: ['Terminé'],
+        provider: {
+          path: 'C:\\Users\\ada\\OneDrive - Contoso\\Backlog\\tickets.xlsx',
+          table: 'Tickets',
+          id_column: 'ID',
+          title_column: 'Titre',
+          state_column: 'Statut',
+          description_column: 'Description',
+          assignee_column: 'Responsable',
+          me: 'ada@contoso.com',
+        },
+      })
+    );
+    expect(api).not.toHaveBeenCalledWith(expect.stringMatching(/^\/secrets\//));
+  });
+});
+
 describe('technical inputs', () => {
   it('are never capitalized or corrected by the system', async () => {
     vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) =>

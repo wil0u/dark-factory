@@ -156,6 +156,46 @@ def split_labels(value) -> list[str]:
     return [cell_text(label) for label in values if cell_text(label)]
 
 
+def table_header(names, columns: dict, required) -> tuple[list[str], dict[str, int]]:
+    """Header of an Excel table, and each column's position by lowercase name.
+
+    A column the ticket needs (`required(role)`) and absent from the header is a configuration error.
+    """
+    header = [cell_text(name) for name in names]
+    index = {}
+    for position, name in enumerate(header):
+        index.setdefault(name.lower(), position)
+    for role, name in columns.items():
+        if name and name.lower() not in index and required(role):
+            raise FactoryError("tracker_config_error", f"Column {name!r} is missing from the Excel table")
+    return header, index
+
+
+def table_records(index: dict[str, int], rows, columns: dict) -> list[dict]:
+    """Rows as {column role: value, row: position}, skipping blank IDs and duplicated IDs.
+
+    Excel rows have no identity of their own: the ID column, filled by the team, names each ticket.
+    """
+
+    def cell(row, role):
+        name = columns[role]
+        position = index.get(name.lower()) if name else None
+        return row[position] if position is not None and position < len(row) else None
+
+    records, seen, duplicated = [], set(), set()
+    for position, row in enumerate(rows):
+        native = cell_text(cell(row, "id"))
+        if not native:
+            continue
+        if native in seen:
+            duplicated.add(native)
+        seen.add(native)
+        records.append({"row": position, **{role: cell(row, role) for role in columns}, "id": native})
+    if duplicated:
+        log.warning("Excel IDs used by several rows are ignored")
+    return [record for record in records if record["id"] not in duplicated]
+
+
 class GraphTracker(HTTPTracker):
     """Shared by the Excel and SharePoint list sources: sign-in, paging and column mapping."""
 
@@ -350,35 +390,11 @@ class ExcelAdapter(GraphTracker):
         values = (data or {}).get("values")
         if not isinstance(values, list) or not values:
             raise FactoryError("tracker_payload_error", "The Excel table returned no header")
-        header = [cell_text(name) for name in values[0]]
-        index = {name.lower(): position for position, name in enumerate(header)}
-        for role, name in self.columns.items():
-            if name and name.lower() not in index and self.required(role):
-                raise FactoryError("tracker_config_error", f"Column {name!r} is missing from the Excel table")
+        header, index = table_header(values[0], self.columns, self.required)
         return header, index, values[1:]
 
     def records(self, index, rows):
-        """Rows as {column role: value, row: position}, skipping blank IDs and duplicated IDs."""
-
-        def cell(row, role):
-            name = self.columns[role]
-            position = index.get(name.lower()) if name else None
-            return row[position] if position is not None and position < len(row) else None
-
-        records, seen, duplicated = [], set(), set()
-        for position, row in enumerate(rows):
-            native = cell_text(cell(row, "id"))
-            if not native:
-                continue
-            if native in seen:
-                duplicated.add(native)
-            seen.add(native)
-            records.append(
-                {"row": position, **{role: cell(row, role) for role in self.columns}, "id": native}
-            )
-        if duplicated:
-            log.warning("Excel IDs used by several rows are ignored")
-        return [record for record in records if record["id"] not in duplicated]
+        return table_records(index, rows, self.columns)
 
     def to_issue(self, record):
         scope = self._scope
