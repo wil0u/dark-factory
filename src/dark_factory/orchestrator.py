@@ -1320,6 +1320,10 @@ def source_summary(workflow):
         remote = " · ".join(str(provider[k]) for k in ("file", "table") if provider.get(k))
     elif tracker.kind == "m365_list":
         remote = provider.get("list")
+    elif tracker.kind == "excel_file":
+        remote = " · ".join(
+            x for x in (Path(str(provider.get("path", ""))).name, str(provider.get("table") or "")) if x
+        )
     else:
         remote = provider.get("project")
     ref = str(provider.get("token_ref", ""))

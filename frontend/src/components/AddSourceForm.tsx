@@ -6,10 +6,12 @@ import { Icon } from './Icon';
 import { MicrosoftSignIn } from './MicrosoftSignIn';
 import { SourceColorPicker } from './SourceColorPicker';
 
-type Kind = 'github' | 'gitlab' | 'azure_devops' | 'm365_excel' | 'm365_list';
+type Kind = 'github' | 'gitlab' | 'azure_devops' | 'm365_excel' | 'm365_list' | 'excel_file';
 const MICROSOFT: Kind[] = ['m365_excel', 'm365_list'];
+/** Sources whose tickets are rows or items: their columns are named in the form. */
+const TABLES: Kind[] = [...MICROSOFT, 'excel_file'];
 /** Sources whose states are the user's own values, not fixed by the tracker. */
-const FREE_STATES: Kind[] = ['azure_devops', ...MICROSOFT];
+const FREE_STATES: Kind[] = ['azure_devops', ...TABLES];
 
 export type BuiltInAgentId = 'claude' | 'antigravity' | 'dcode';
 
@@ -116,6 +118,13 @@ const KINDS: Record<Kind, { label: string; filter: string; filterHint: string; t
     token: 'm365',
     tokenHint: 'Rempli par « Se connecter à Microsoft 365 » : le jeton de votre compte, jamais affiché.',
   },
+  excel_file: {
+    label: 'Excel (fichier local, OneDrive)',
+    filter: 'Tags lançables',
+    filterHint: 'Optionnel. Valeurs de la colonne des tags ; vide : toute ligne dans un état actif.',
+    token: '',
+    tokenHint: '',
+  },
 };
 
 export const inputClass =
@@ -183,6 +192,9 @@ export function AddSourceForm({
   const [file, setFile] = useState('');
   const [table, setTable] = useState('');
   const [msList, setMsList] = useState('');
+  // Local Excel file: its path on this computer, and who "I" am in its assignee column.
+  const [path, setPath] = useState('');
+  const [me, setMe] = useState('');
   const [columns, setColumns] = useState({ id: 'ID', title: 'Titre', state: 'Statut', description: 'Description', labels: '', assignee: '' });
   const setColumn = (role: keyof typeof columns, value: string) => setColumns((current) => ({ ...current, [role]: value }));
   const [autoApproveLabels, setAutoApproveLabels] = useState('');
@@ -201,7 +213,9 @@ export function AddSourceForm({
 
   const spec = KINDS[kind];
   // One secret per source by default, named after it, unless the user picks another name.
-  const tokenName = customTokenName ?? (id.trim() ? `${spec.token}-${id.trim()}` : '');
+  // A local file is read without any secret.
+  const needsSecret = kind !== 'excel_file';
+  const tokenName = needsSecret ? (customTokenName ?? (id.trim() ? `${spec.token}-${id.trim()}` : '')) : '';
   const validTokenName = /^[A-Za-z0-9_.-]{1,100}$/.test(tokenName);
 
   useEffect(() => {
@@ -225,7 +239,7 @@ export function AddSourceForm({
     if (value === 'gitlab' && !url) setUrl('https://gitlab.com');
     // SharePoint always knows the title column by its internal name, whatever the site's language.
     if (value === 'm365_list' && columns.title === 'Titre') setColumn('title', 'Title');
-    if (value === 'm365_excel' && columns.title === 'Title') setColumn('title', 'Titre');
+    if (value !== 'm365_list' && columns.title === 'Title') setColumn('title', 'Titre');
     setKind(value);
   };
 
@@ -259,8 +273,29 @@ export function AddSourceForm({
         .filter(([, value]) => value)
     );
 
+  const fileProvider = () =>
+    Object.fromEntries(
+      (
+        [
+          ['path', path],
+          ['table', table],
+          ['id_column', columns.id],
+          ['title_column', columns.title],
+          ['state_column', columns.state],
+          ['description_column', columns.description],
+          ['labels_column', columns.labels],
+          ['assignee_column', columns.assignee],
+          ['me', columns.assignee.trim() ? me : ''],
+        ] as [string, string][]
+      )
+        .map(([key, value]) => [key, value.trim()])
+        .filter(([, value]) => value)
+    );
+
   const draft = () => {
-    const provider: Record<string, string> = MICROSOFT.includes(kind)
+    const provider: Record<string, string> = kind === 'excel_file'
+      ? fileProvider()
+      : MICROSOFT.includes(kind)
       ? microsoftProvider()
       : kind === 'github'
         ? { repository: githubRepository(remote) }
@@ -291,8 +326,8 @@ export function AddSourceForm({
       repository: repository.trim(),
       base_ref: baseRef.trim() || 'HEAD',
       agent,
-      token_name: tokenName.trim(),
-      token: token || null,
+      token_name: needsSecret ? tokenName.trim() : null,
+      token: needsSecret ? token || null : null,
       provider,
       active_states: FREE_STATES.includes(kind) ? list(activeStates) : [],
       terminal_states: FREE_STATES.includes(kind) ? list(terminalStates) : [],
@@ -326,8 +361,11 @@ export function AddSourceForm({
   const conflictingTags = kind === 'azure_devops' ? [] : list(autoApproveLabels).filter(tag =>
     list(filter).some(active => active.trim().toLowerCase() === tag.trim().toLowerCase()));
   const clientReady = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(clientId.trim());
+  const pathReady = /^(\/|[A-Za-z]:[\\/]|\\\\|~\/).+\.xls[xm]$/i.test(path.trim());
   const remoteReady =
-    kind === 'm365_excel'
+    kind === 'excel_file'
+      ? pathReady && (!columns.assignee.trim() || Boolean(me.trim()))
+      : kind === 'm365_excel'
       ? clientReady && Boolean(file.trim() && table.trim())
       : kind === 'm365_list'
         ? clientReady && Boolean(msList.trim() && (msList.trim().startsWith('https://') || site.trim()))
@@ -337,7 +375,7 @@ export function AddSourceForm({
   const ready =
     !conflictingTags.length &&
     remoteReady &&
-    Boolean(id.trim() && repository.trim() && validTokenName && (token || secretSaved)) &&
+    Boolean(id.trim() && repository.trim() && (!needsSecret || (validTokenName && (token || secretSaved)))) &&
     (!FREE_STATES.includes(kind) || (list(activeStates).length > 0 && list(terminalStates).length > 0));
 
   return (
@@ -372,8 +410,27 @@ export function AddSourceForm({
           </select>
         </Field>
 
-        {MICROSOFT.includes(kind) ? (
+        {TABLES.includes(kind) ? (
           <>
+            {kind === 'excel_file' && (
+              <>
+                <Field id="source-path" label="Fichier Excel sur ce poste" hint="Chemin complet du fichier synchronisé par OneDrive (clic droit › Copier en tant que chemin d'accès, ou ⌥ Copier sur Mac). Lu seulement, jamais modifié.">
+                  <input {...technicalInput} id="source-path" value={path} placeholder="C:\Users\moi\OneDrive - Société\Backlog\tickets.xlsx" onChange={(e) => {
+                    const value = e.target.value.replace(/^"(.*)"$/, '$1');
+                    setPath(value);
+                    if (!idEdited) setId(sourceId(value.split(/[\\/]/).pop()?.replace(/\.xls[xm]$/i, '') || ''));
+                  }} className={inputClass} />
+                </Field>
+                <Field id="source-table" label="Tableau ou feuille" hint="Optionnel. Nom du tableau Excel ou de la feuille ; vide : le seul tableau du fichier, sinon la première feuille.">
+                  <input {...technicalInput} id="source-table" value={table} onChange={(e) => setTable(e.target.value)} className={inputClass} />
+                </Field>
+                <Field id="source-column-id" label="Colonne ID" hint="Un identifiant unique par ligne, rempli par l'équipe.">
+                  <input {...technicalInput} id="source-column-id" value={columns.id} onChange={(e) => setColumn('id', e.target.value)} className={inputClass} />
+                </Field>
+              </>
+            )}
+            {MICROSOFT.includes(kind) && (
+              <>
             <Field id="source-client-id" label="ID d'application (client)" hint="Application Entra ID avec « Autoriser les flux de clients publics » et la permission déléguée Sites.ReadWrite.All.">
               <input {...technicalInput} id="source-client-id" value={clientId} placeholder="00000000-0000-0000-0000-000000000000" onChange={(e) => setClientId(e.target.value)} className={inputClass} />
             </Field>
@@ -411,6 +468,8 @@ export function AddSourceForm({
                 </Field>
               </>
             )}
+              </>
+            )}
             <Field id="source-column-title" label="Colonne titre">
               <input {...technicalInput} id="source-column-title" value={columns.title} onChange={(e) => setColumn('title', e.target.value)} className={inputClass} />
             </Field>
@@ -426,6 +485,11 @@ export function AddSourceForm({
             <Field id="source-column-assignee" label="Colonne responsable" hint="Optionnelle. Vide : tous les tickets sont les vôtres. Sinon, votre e-mail ou nom (Excel), ou une colonne Personne (SharePoint).">
               <input {...technicalInput} id="source-column-assignee" value={columns.assignee} onChange={(e) => setColumn('assignee', e.target.value)} className={inputClass} />
             </Field>
+            {kind === 'excel_file' && columns.assignee.trim() && (
+              <Field id="source-me" label="Vous, dans la colonne responsable" hint="Votre nom ou e-mail tel qu'il est écrit dans le fichier ; plusieurs, séparés par des virgules.">
+                <input {...technicalInput} id="source-me" value={me} placeholder="Ada Lovelace, ada@contoso.com" onChange={(e) => setMe(e.target.value)} className={inputClass} />
+              </Field>
+            )}
             <Field id="source-active-states" label="États actifs" hint="Valeurs de la colonne état, séparées par des virgules, ex. : À faire, En cours.">
               <input {...technicalInput} id="source-active-states" value={activeStates} onChange={(e) => setActiveStates(e.target.value)} className={inputClass} />
             </Field>
@@ -557,6 +621,7 @@ export function AddSourceForm({
           />
         </Field>
 
+        {needsSecret && (<>
         <Field id="source-token-name" label="Nom du secret" hint={spec.tokenHint}>
           <input {...technicalInput}
             id="source-token-name"
@@ -592,6 +657,7 @@ export function AddSourceForm({
             <input {...technicalInput} id="source-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} className={inputClass} />
           </Field>
         )}
+        </>)}
 
         <div className="sm:col-span-2 flex flex-col gap-gutter-xs pt-gutter-xs border-t border-light-outline-variant/60">
           <span className="font-label text-label-md text-light-on-surface">Couleur d’identification</span>
@@ -633,7 +699,7 @@ export function AddSourceForm({
       <div className="flex flex-wrap items-center justify-end gap-gutter-sm">
         <button
           type="button"
-          disabled={!remoteReady || !validTokenName || busy}
+          disabled={!remoteReady || (needsSecret && !validTokenName) || busy}
           onClick={check}
           className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg whitespace-nowrap hover:bg-light-surface-container-low transition-colors duration-100 disabled:opacity-60"
         >

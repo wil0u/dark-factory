@@ -250,6 +250,21 @@ Limites : pas de commentaires (la publication d’un plan sur le ticket n’est 
 - [Éléments de liste](https://learn.microsoft.com/graph/api/resources/listitem)
 - [Accès par lien de partage](https://learn.microsoft.com/graph/api/shares-get)
 
+### Excel en fichier local (OneDrive), sans application
+
+`kind: excel_file`. Cette source lit un classeur présent sur le poste, en général un fichier SharePoint synchronisé par OneDrive (« Synchroniser » ou « Ajouter un raccourci à Mon OneDrive »). Elle ne demande **ni application Entra ID ni secret** : OneDrive tient la copie locale à jour, dans les deux sens, et Dark Factory la relit à chaque lecture des tickets. Seuls les changements du fichier provoquent une nouvelle analyse, détectés par sa date de modification et sa taille.
+
+Elle est **en lecture seule**. Dark Factory n’écrit jamais dans le fichier, il n’y a donc pas de conflit possible avec l’équipe. En contrepartie, « M’attribuer », la création de tickets et le retrait des tags de démarrage ne sont pas proposés : ces changements se font dans Excel.
+
+Clés de `provider` :
+
+- `path` (requis) : chemin absolu du `.xlsx` ou `.xlsm`. Sous Windows, clic droit › « Copier en tant que chemin d’accès » ; les guillemets ajoutés sont retirés par le formulaire.
+- `table` : nom d’un tableau Excel, sinon d’une feuille. Vide : le seul tableau du classeur s’il n’y en a qu’un, sinon la première feuille, avec l’en-tête en première ligne.
+- `id_column` (défaut `ID`) et les colonnes `title_column`, `state_column`, `description_column`, `labels_column`, `assignee_column`, comme pour Excel Microsoft 365.
+- `me` : avec une colonne responsable, votre nom ou e-mail tel qu’il est écrit dans le fichier (plusieurs, séparés par des virgules). Requis dans ce cas.
+
+Les valeurs lues sont celles qu’Excel a calculées et enregistrées, pas les formules. `id=xlf:<hash-instance>:<ID>`. Un fichier absent (OneDrive arrêté ou déconnecté) ou illisible pendant sa mise à jour donne une erreur réessayable : `source_file_missing` ou `source_file_unreadable`. Le nom du board affiche la date de dernière modification du fichier, pour repérer une copie qui ne se met plus à jour. Conseil : clic droit › « Toujours conserver sur cet appareil », pour que OneDrive garde le fichier sur le disque.
+
 ### Donner aux agents l’accès à Excel, SharePoint et OneDrive
 
 C’est distinct de la source de tickets : il s’agit de laisser l’agent lire un document pendant son travail. On déclare pour cela un serveur MCP Microsoft 365 dans le profil (voir « Serveurs MCP des agents »). Par exemple [`@softeria/ms-365-mcp-server`](https://github.com/softeria/ms-365-mcp-server), en stdio, avec `--org-mode` pour SharePoint :

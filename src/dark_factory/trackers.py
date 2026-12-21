@@ -1035,12 +1035,20 @@ def microsoft(name):
     return factory
 
 
+def excel_file(config, secrets, transport=None):
+    """A local Excel file, such as a SharePoint file synchronized by OneDrive: no token, read-only."""
+    from .excel_file import ExcelFileAdapter
+
+    return ExcelFileAdapter(config)
+
+
 TRACKERS = {
     "azure_devops": AzureAdapter,
     "github": GitHubAdapter,
     "gitlab": GitLabAdapter,
     "m365_excel": microsoft("ExcelAdapter"),
     "m365_list": microsoft("SharePointListAdapter"),
+    "excel_file": excel_file,
 }
 
 

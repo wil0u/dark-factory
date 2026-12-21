@@ -46,6 +46,14 @@ KINDS = {
         "states": None,
         "filter": "active_labels",
     },
+    # A local Excel file (a SharePoint file synchronized by OneDrive): read-only, no secret.
+    "excel_file": {
+        "required": ["path"],
+        "optional": ["table", "me", "id_column", *M365_COLUMNS],
+        "states": None,
+        "filter": "active_labels",
+        "secret": False,
+    },
     "m365_list": {
         "required": ["client_id", "list"],
         "optional": ["tenant", "site", *M365_COLUMNS],
@@ -87,11 +95,12 @@ def clean_list(values: list[str]) -> list[str]:
 
 class SourceDraft(BaseModel):
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
-    kind: Literal["github", "gitlab", "azure_devops", "m365_excel", "m365_list"]
+    kind: Literal["github", "gitlab", "azure_devops", "m365_excel", "m365_list", "excel_file"]
     repository: str = Field(min_length=1, description="Local Git repository the agent works in")
     base_ref: str = Field(default="HEAD", min_length=1, max_length=200)
     agent: Literal["claude", "antigravity", "dcode"] = "claude"
-    token_name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,100}$")
+    # None only for a source without a secret (a local Excel file).
+    token_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{1,100}$")
     token: str | None = Field(default=None, max_length=16000)
     provider: dict[str, str | int] = Field(default_factory=dict)
     active_states: list[str] = Field(default_factory=list)
@@ -136,7 +145,10 @@ class SourceDraft(BaseModel):
             raise FactoryError(
                 "tracker_config_error", "Missing provider configuration: " + ", ".join(missing)
             )
-        provider["token_ref"] = f"keyring:{self.token_name}"
+        if self.secret:
+            if not self.token_name:
+                raise FactoryError("tracker_config_error", "A secret name is required for this source")
+            provider["token_ref"] = f"keyring:{self.token_name}"
         provider[spec["filter"]] = self.active_filter
         active, terminal = self.active_states, self.terminal_states
         if spec["states"] and not active:
@@ -148,6 +160,11 @@ class SourceDraft(BaseModel):
         return TrackerConfig(
             kind=self.kind, provider=provider, active_states=active, terminal_states=terminal
         )
+
+    @property
+    def secret(self) -> bool:
+        """Whether the source reads a token from the vault."""
+        return KINDS[self.kind].get("secret", True)
 
     def workflow_text(self) -> str:
         front = {
@@ -244,7 +261,7 @@ async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Se
     repository = Path(draft.repository).expanduser().resolve()
     await asyncio.to_thread(verify_repository, repository, draft.base_ref)
     text = draft.workflow_text()
-    if not draft.token:
+    if draft.secret and not draft.token:
         orchestrator.secrets.resolve(f"keyring:{draft.token_name}")  # Fails clearly if absent.
 
     path = directory / "workflows" / f"{draft.id}.md"
@@ -255,7 +272,7 @@ async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Se
     except FactoryError:
         path.unlink(missing_ok=True)
         raise
-    if draft.token:
+    if draft.secret and draft.token:
         orchestrator.secrets.save(draft.token_name, draft.token)
 
     profiles = list(settings.profiles)
@@ -276,7 +293,8 @@ async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Se
     except Exception:
         path.unlink(missing_ok=True)
         raise
-    orchestrator.store.add_secret_name(draft.token_name)
+    if draft.secret:
+        orchestrator.store.add_secret_name(draft.token_name)
     return orchestrator.settings
 
 

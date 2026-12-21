@@ -1,6 +1,6 @@
 # Dark Factory
 
-Application desktop Windows et backend Python pour implémenter des tickets avec un agent **ACP**, après accord humain. Sources prises en charge : **Azure DevOps Boards**, **GitLab Boards**, **issues GitHub**, et dans Microsoft 365 les **tableaux Excel** et **listes SharePoint** (voir [Configuration](docs/CONFIGURATION.md#microsoft-365--excel-et-listes-sharepoint)). Les décisions et résultats sont conservés localement dans SQLite.
+Application desktop Windows et backend Python pour implémenter des tickets avec un agent **ACP**, après accord humain. Sources prises en charge : **Azure DevOps Boards**, **GitLab Boards**, **issues GitHub**, et dans Microsoft 365 les **tableaux Excel** et **listes SharePoint**, ainsi que les **fichiers Excel locaux** synchronisés par OneDrive (voir [Configuration](docs/CONFIGURATION.md#microsoft-365--excel-et-listes-sharepoint)). Les décisions et résultats sont conservés localement dans SQLite.
 
 ## Démarrage rapide
 
