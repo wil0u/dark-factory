@@ -105,6 +105,28 @@ async def doctor(settings, directory):
     return result
 
 
+async def microsoft_login(tenant, client_id, secret_name):
+    """Signs a Microsoft 365 source in with the user's account, then saves its refresh token."""
+    from .microsoft import poll_device_login, start_device_login
+    from .secrets import Secrets
+
+    login = await start_device_login(tenant, client_id)
+    print(f"Ouvrez {login['verification_uri']} et saisissez le code {login['user_code']}", flush=True)
+    deadline, interval = time.monotonic() + login["expires_in"], login["interval"]
+    while time.monotonic() < deadline:
+        await asyncio.sleep(interval)
+        result = await poll_device_login(tenant, client_id, login["device_code"])
+        if result["status"] == "done":
+            Secrets().save(secret_name, result["refresh_token"])
+            print(f"Connecté : jeton enregistré dans le coffre sous keyring:{secret_name}")
+            return
+        if result["status"] == "slow_down":
+            interval += 5
+        elif result["status"] in {"expired", "denied"}:
+            break
+    raise SystemExit("Connexion Microsoft 365 abandonnée ou expirée")
+
+
 def main(argv=None):
     # Frozen demo subprocess reuses the GUI executable without opening a window.
     arguments = list(sys.argv[1:] if argv is None else argv)
@@ -119,7 +141,10 @@ def main(argv=None):
         return
     parser = argparse.ArgumentParser(description="Dark Factory — approved coding work over ACP")
     parser.add_argument(
-        "command", choices=["serve", "desktop", "doctor", "mcp"], nargs="?", default="desktop"
+        "command",
+        choices=["serve", "desktop", "doctor", "mcp", "m365-login"],
+        nargs="?",
+        default="desktop",
     )
     parser.add_argument("workflow", nargs="?", help="Optional WORKFLOW.md for a single source")
     parser.add_argument("--repository", help="Local Git repository for a positional workflow")
@@ -141,6 +166,9 @@ def main(argv=None):
         action="store_true",
         help="mcp: also offer create_ticket, which opens tickets on the sources' trackers",
     )
+    parser.add_argument("--tenant", default="organizations", help="m365-login: tenant ID or domain")
+    parser.add_argument("--client-id", help="m365-login: application (client) ID registered in Entra ID")
+    parser.add_argument("--secret", help="m365-login: vault name of the source's secret")
     parser.add_argument("--smoke-test-output", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(arguments)
     directory = (
@@ -151,6 +179,16 @@ def main(argv=None):
         from .mcp_server import main as mcp_main
 
         raise SystemExit(mcp_main(directory, allow_write=args.allow_write))
+    if args.command == "m365-login":
+        if not args.client_id or not args.secret:
+            parser.error("m365-login needs --client-id and --secret")
+        from .domain import FactoryError
+
+        try:
+            asyncio.run(microsoft_login(args.tenant, args.client_id, args.secret))
+        except FactoryError as exc:
+            raise SystemExit(exc.message) from exc
+        return
     directory.mkdir(parents=True, exist_ok=True)
     configure_logging(directory)
     if args.command == "doctor":

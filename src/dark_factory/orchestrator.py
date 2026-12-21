@@ -1316,6 +1316,10 @@ def source_summary(workflow):
         remote = provider.get("repository")
     elif tracker.kind == "azure_devops":
         remote = "/".join(str(provider[k]) for k in ("project", "team") if provider.get(k))
+    elif tracker.kind == "m365_excel":
+        remote = " · ".join(str(provider[k]) for k in ("file", "table") if provider.get(k))
+    elif tracker.kind == "m365_list":
+        remote = provider.get("list")
     else:
         remote = provider.get("project")
     ref = str(provider.get("token_ref", ""))

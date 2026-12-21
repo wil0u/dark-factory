@@ -5,6 +5,8 @@ export const KIND_LABELS: Record<string, string> = {
   github: 'GitHub',
   gitlab: 'GitLab',
   azure_devops: 'Azure DevOps',
+  m365_excel: 'Excel',
+  m365_list: 'SharePoint',
   demo: 'Démo',
 };
 

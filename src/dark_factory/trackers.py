@@ -1024,7 +1024,24 @@ def build_tracker(config: TrackerConfig, secrets: Secrets, *, demo=False, transp
     return TRACKERS[config.kind](config, secrets, transport)
 
 
-TRACKERS = {"azure_devops": AzureAdapter, "github": GitHubAdapter, "gitlab": GitLabAdapter}
+def microsoft(name):
+    """Microsoft 365 adapters subclass HTTPTracker: their module is loaded on first use."""
+
+    def factory(config, secrets, transport=None):
+        from . import microsoft as module
+
+        return getattr(module, name)(config, secrets, transport)
+
+    return factory
+
+
+TRACKERS = {
+    "azure_devops": AzureAdapter,
+    "github": GitHubAdapter,
+    "gitlab": GitLabAdapter,
+    "m365_excel": microsoft("ExcelAdapter"),
+    "m365_list": microsoft("SharePointListAdapter"),
+}
 
 
 def register_tracker(kind, factory):

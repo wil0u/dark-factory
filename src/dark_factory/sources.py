@@ -17,6 +17,8 @@ from .domain import AgentProfile, FactoryError, Settings, Source, check_color
 from .local import local_environment
 from .trackers import build_tracker
 
+M365_COLUMNS = ["title_column", "description_column", "state_column", "labels_column", "assignee_column"]
+
 KINDS = {
     "github": {
         "required": ["repository"],
@@ -36,6 +38,19 @@ KINDS = {
         "optional": ["work_item_type", "area_path", "iteration_path"],
         "states": None,  # Work item states depend on the process: the user gives them.
         "filter": "active_columns",
+    },
+    # Microsoft 365: the user's account (device code sign-in), states are the values of a column.
+    "m365_excel": {
+        "required": ["client_id", "file", "table"],
+        "optional": ["tenant", "site", "id_column", *M365_COLUMNS],
+        "states": None,
+        "filter": "active_labels",
+    },
+    "m365_list": {
+        "required": ["client_id", "list"],
+        "optional": ["tenant", "site", *M365_COLUMNS],
+        "states": None,
+        "filter": "active_labels",
     },
 }
 
@@ -72,7 +87,7 @@ def clean_list(values: list[str]) -> list[str]:
 
 class SourceDraft(BaseModel):
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
-    kind: Literal["github", "gitlab", "azure_devops"]
+    kind: Literal["github", "gitlab", "azure_devops", "m365_excel", "m365_list"]
     repository: str = Field(min_length=1, description="Local Git repository the agent works in")
     base_ref: str = Field(default="HEAD", min_length=1, max_length=200)
     agent: Literal["claude", "antigravity", "dcode"] = "claude"
