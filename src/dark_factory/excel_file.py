@@ -40,11 +40,22 @@ def open_workbook(path: Path, *, data_only=True):
         ) from exc
 
 
-def locate(workbook, name: str, file_name: str = "the workbook"):
+def header_row_number(value) -> int | None:
+    """The sheet row holding the column names, as numbered in Excel. None: the first one."""
+    text = str("" if value is None else value).strip()
+    if not text:
+        return None
+    if not text.isdecimal() or int(text) < 1:
+        raise FactoryError("tracker_config_error", "The header row must be a row number, 1 or more")
+    return int(text)
+
+
+def locate(workbook, name: str, file_name: str = "the workbook", header_row: int | None = None):
     """The area holding the tickets: (sheet, table or None, (min_row, min_col, max_row, max_col)).
 
     An Excel table by name, else a sheet by name. Without a name: the workbook's only table,
-    else the first sheet, from A1 to its last used cell.
+    else the first sheet, from A1 to its last used cell. In a sheet, `header_row` skips the titles
+    or notes above the column names; an Excel table has its own header, so it is ignored there.
     """
     from openpyxl.utils.cell import range_boundaries
 
@@ -62,7 +73,12 @@ def locate(workbook, name: str, file_name: str = "the workbook"):
     if wanted and wanted not in sheets:
         raise FactoryError("tracker_config_error", f"No table or sheet named {name!r} in {file_name}")
     sheet = sheets[wanted] if wanted else workbook.worksheets[0]
-    return sheet, None, (1, 1, max(sheet.max_row, 1), max(sheet.max_column, 1))
+    first, last = header_row or 1, max(sheet.max_row, 1)
+    if first > last:
+        raise FactoryError(
+            "tracker_config_error", f"Header row {first} is below the last row of {sheet.title!r} ({last})"
+        )
+    return sheet, None, (first, 1, last, max(sheet.max_column, 1))
 
 
 def area_values(sheet, bounds) -> list[list]:
@@ -79,11 +95,11 @@ def area_values(sheet, bounds) -> list[list]:
     return [] if rows and all(value in (None, "") for value in rows[0]) and len(rows) == 1 else rows
 
 
-def read_table(path: Path, name: str) -> list[list]:
+def read_table(path: Path, name: str, header_row: int | None = None) -> list[list]:
     """Values of a table (header row first): see `locate` for which area."""
     workbook = open_workbook(path)
     try:
-        sheet, _, bounds = locate(workbook, name, path.name)
+        sheet, _, bounds = locate(workbook, name, path.name, header_row)
         return area_values(sheet, bounds)
     finally:
         workbook.close()
@@ -106,6 +122,7 @@ class ExcelFileAdapter:
                 "tracker_config_error", "The Excel file must be an absolute path to a .xlsx or .xlsm file"
             )
         self.table = str(self.provider.get("table") or "").strip()
+        self.header_row = header_row_number(self.provider.get("header_row"))
         self.columns = {
             role: str(self.provider.get(f"{role}_column") or default).strip()
             for role, default in (
@@ -153,7 +170,7 @@ class ExcelFileAdapter:
         stat = self.stat()
         key = (stat.st_mtime_ns, stat.st_size)
         if self._cache is None or self._cache[0] != key:
-            values = read_table(self.path, self.table)
+            values = read_table(self.path, self.table, self.header_row)
             if not values:
                 raise FactoryError("tracker_payload_error", f"{self.path.name} has no header row")
             header, index = table_header(values[0], self.columns, self.required)

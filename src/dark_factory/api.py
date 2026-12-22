@@ -98,6 +98,7 @@ class ExcelArea(BaseModel, extra="forbid"):
 
     path: str = Field(min_length=1, max_length=4096)
     table: str = Field(default="", max_length=255)
+    header_row: int | None = Field(default=None, ge=1, le=1_048_576)  # Sheets only.
 
 
 class ExcelAddition(BaseModel, extra="forbid"):
@@ -457,7 +458,7 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.post("/api/v1/sources/excel/preview")
     async def excel_preview(value: ExcelArea):
         """Header, sample rows and suggested columns of a local Excel file. Reads only."""
-        return await asyncio.to_thread(excel_setup.preview, value.path, value.table)
+        return await asyncio.to_thread(excel_setup.preview, value.path, value.table, value.header_row)
 
     @app.post("/api/v1/sources/excel/columns")
     async def excel_add_columns(value: ExcelColumns):
@@ -470,14 +471,22 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
             value.table,
             [item.model_dump() for item in value.add],
             directory / "excel-backups",
+            value.header_row,
         )
-        return {**result, "preview": await asyncio.to_thread(excel_setup.preview, value.path, value.table)}
+        return {
+            **result,
+            "preview": await asyncio.to_thread(
+                excel_setup.preview, value.path, value.table, value.header_row
+            ),
+        }
 
     @app.post("/api/v1/sources/excel/agent")
     async def excel_ask_agent(value: ExcelAsk):
         """The agent's suggestions for the columns: it sees the header and ten rows, and no tool."""
         orchestrator = app.state.orchestrator
-        name, header, rows = await asyncio.to_thread(excel_setup.sample, value.path, value.table)
+        name, header, rows = await asyncio.to_thread(
+            excel_setup.sample, value.path, value.table, value.header_row
+        )
         if not header:
             raise FactoryError("tracker_payload_error", "The file has no header row")
         profile = next(

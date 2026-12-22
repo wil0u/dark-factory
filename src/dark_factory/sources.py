@@ -49,7 +49,7 @@ KINDS = {
     # A local Excel file (a SharePoint file synchronized by OneDrive): read-only, no secret.
     "excel_file": {
         "required": ["path"],
-        "optional": ["table", "me", "id_column", *M365_COLUMNS],
+        "optional": ["table", "header_row", "me", "id_column", *M365_COLUMNS],
         "states": None,
         "filter": "active_labels",
         "secret": False,

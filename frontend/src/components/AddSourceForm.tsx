@@ -196,6 +196,7 @@ export function AddSourceForm({
   // Local Excel file: its path on this computer, and who "I" am in its assignee column.
   const [path, setPath] = useState('');
   const [me, setMe] = useState('');
+  const [headerRow, setHeaderRow] = useState('');
   const [columns, setColumns] = useState<Columns>({ id: 'ID', title: 'Titre', state: 'Statut', description: 'Description', labels: '', assignee: '' });
   const setColumn = (role: keyof typeof columns, value: string) => setColumns((current) => ({ ...current, [role]: value }));
   const [autoApproveLabels, setAutoApproveLabels] = useState('');
@@ -280,6 +281,7 @@ export function AddSourceForm({
         [
           ['path', path],
           ['table', table],
+          ['header_row', headerRow],
           ['id_column', columns.id],
           ['title_column', columns.title],
           ['state_column', columns.state],
@@ -457,11 +459,12 @@ export function AddSourceForm({
                   <input {...technicalInput} id="source-path" value={path} placeholder="C:\Users\moi\OneDrive - Société\Backlog\tickets.xlsx" onChange={(e) => {
                     const value = e.target.value.replace(/^"(.*)"$/, '$1');
                     setPath(value);
+                    setHeaderRow('');
                     if (!idEdited) setId(sourceId(value.split(/[\\/]/).pop()?.replace(/\.xls[xm]$/i, '') || ''));
                   }} className={inputClass} />
                 </Field>
                 <Field id="source-table" label="Tableau ou feuille" hint="Optionnel. Nom du tableau Excel ou de la feuille ; vide : le seul tableau du fichier, sinon la première feuille.">
-                  <input {...technicalInput} id="source-table" value={table} onChange={(e) => setTable(e.target.value)} className={inputClass} />
+                  <input {...technicalInput} id="source-table" value={table} onChange={(e) => { setTable(e.target.value); setHeaderRow(''); }} className={inputClass} />
                 </Field>
                 <Field id="source-column-id" label="Colonne ID" hint="Un identifiant unique par ligne, rempli par l'équipe.">
                   <input {...technicalInput} id="source-column-id" value={columns.id} onChange={(e) => setColumn('id', e.target.value)} className={inputClass} />
@@ -470,7 +473,15 @@ export function AddSourceForm({
                   path={path}
                   ready={pathReady}
                   table={table}
-                  onTable={setTable}
+                  onTable={(value) => {
+                    setTable(value);
+                    setHeaderRow('');
+                  }}
+                  headerRow={headerRow}
+                  onHeaderRow={(value) => {
+                    setHeaderRow(value);
+                    changed();
+                  }}
                   columns={columns}
                   onColumns={(changes) => setColumns((current) => ({ ...current, ...changes }))}
                   activeStates={activeStates}

@@ -716,6 +716,8 @@ describe('local Excel file source', () => {
     tables: [{ name: 'Backlog', sheet: 'Suivi' }],
     sheets: ['Suivi', 'Notes'],
     area: { kind: 'table', name: 'Backlog' },
+    header_row: 1,
+    top_rows: [] as string[][],
     header: ['Intitulé', 'État', 'Responsable'],
     rows: [
       ['Ajouter l\u2019export', 'À faire', 'Ada'],
@@ -729,6 +731,32 @@ describe('local Excel file source', () => {
       { code: 'add_id', message: "Aucune colonne d'identifiant : ajoutez une colonne ID.", add: { role: 'id', name: 'ID' } },
     ],
   };
+
+  it('takes the column names from the header row chosen in a sheet', async () => {
+    const top_rows = [['Planning 2026'], ['ID', 'Titre', 'Statut']];
+    const sheet = { ...preview, tables: [], area: { kind: 'sheet', name: 'Suivi' }, top_rows, distinct: {}, recommendations: [] };
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, _method?: string, body?: unknown) => {
+      if (path === '/settings') return { execution_mode: 'local', sources: [], profiles: [] };
+      if (path !== '/sources/excel/preview') return [];
+      const chosen = (body as { header_row?: number }).header_row === 2;
+      return {
+        ...sheet,
+        header_row: chosen ? 2 : 1,
+        header: chosen ? top_rows[1] : ['Planning 2026'],
+        columns: chosen ? { ...preview.columns, id: 'ID', title: 'Titre', state: 'Statut', assignee: null } : {},
+      };
+    });
+    const user = userEvent.setup();
+    render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
+    await user.selectOptions(screen.getByLabelText('Type de source'), 'excel_file');
+    fireEvent.change(screen.getByLabelText('Fichier Excel sur ce poste'), { target: { value: '/x/plan.xlsx' } });
+
+    await user.selectOptions(await screen.findByLabelText('Ligne des en-têtes'), '2');
+    expect(await screen.findByLabelText('Rôle de la colonne Statut')).toBeTruthy();
+    expect((screen.getByLabelText('Colonne état') as HTMLInputElement).value).toBe('Statut');
+    expect(api).toHaveBeenCalledWith('/sources/excel/preview', 'POST', { path: '/x/plan.xlsx', table: '', header_row: 2 });
+  });
 
   it('opens the file, suggests the columns, says what is missing and adds the ID column on confirmation', async () => {
     const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string, method?: string, body?: unknown) => {

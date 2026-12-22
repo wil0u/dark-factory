@@ -19,6 +19,7 @@ from .microsoft import cell_text
 
 ROLES = ("id", "title", "state", "description", "labels", "assignee")
 SAMPLE_ROWS = 8
+HEADER_CHOICES = 20  # First rows of a sheet offered as the header row.
 DISTINCT_LIMIT = 20
 
 # Header names recognized for each role, without accents, lowercase.
@@ -176,7 +177,7 @@ def recommendations(header: list[str], rows: list[list], columns: dict) -> list[
     return result
 
 
-def preview(raw_path: str, table: str = "") -> dict:
+def preview(raw_path: str, table: str = "", header_row: int | None = None) -> dict:
     """What the form shows once a path is typed: areas, header, sample rows, suggestions."""
     path = check_path(raw_path)
     workbook = open_workbook(path)
@@ -185,8 +186,16 @@ def preview(raw_path: str, table: str = "") -> dict:
             {"name": name, "sheet": sheet.title} for sheet in workbook.worksheets for name in sheet.tables
         ]
         sheets = [sheet.title for sheet in workbook.worksheets]
-        sheet, found, bounds = locate(workbook, table, path.name)
+        sheet, found, bounds = locate(workbook, table, path.name, header_row)
         values = area_values(sheet, bounds)
+        top_rows = (
+            []
+            if found
+            else [
+                [cell_text(v)[:40] for v in row]
+                for row in sheet.iter_rows(max_row=min(sheet.max_row, HEADER_CHOICES), values_only=True)
+            ]
+        )
     finally:
         workbook.close()
     header = [cell_text(v) for v in values[0]] if values else []
@@ -203,6 +212,8 @@ def preview(raw_path: str, table: str = "") -> dict:
         "tables": tables,
         "sheets": sheets,
         "area": {"kind": "table" if found else "sheet", "name": found.displayName if found else sheet.title},
+        "header_row": bounds[0],
+        "top_rows": top_rows,
         "header": header,
         "rows": [[cell_text(v)[:200] for v in row] for row in rows[:SAMPLE_ROWS]],
         "total_rows": sum(1 for row in rows if any(cell_text(v) for v in row)),
@@ -213,7 +224,9 @@ def preview(raw_path: str, table: str = "") -> dict:
     }
 
 
-def add_columns(raw_path: str, table: str, additions: list[dict], backups: Path) -> dict:
+def add_columns(
+    raw_path: str, table: str, additions: list[dict], backups: Path, header_row: int | None = None
+) -> dict:
     """Appends columns to the right of the area, filled for the existing rows. Never overwrites a cell.
 
     Refused while Excel has the file open on this computer, or when the file changed since it was read.
@@ -230,7 +243,7 @@ def add_columns(raw_path: str, table: str, additions: list[dict], backups: Path)
     before = path.stat()
     workbook = open_workbook(path, data_only=False)
     try:
-        sheet, found, (min_row, min_col, max_row, max_col) = locate(workbook, table, path.name)
+        sheet, found, (min_row, min_col, max_row, max_col) = locate(workbook, table, path.name, header_row)
         header = [cell_text(sheet.cell(min_row, c).value) for c in range(min_col, max_col + 1)]
         existing = {name.lower() for name in header if name}
         last = max_row
@@ -345,11 +358,13 @@ def parse_agent_answer(text: str, header: list[str]) -> dict:
     }
 
 
-def sample(raw_path: str, table: str = "") -> tuple[str, list[str], list[list]]:
+def sample(
+    raw_path: str, table: str = "", header_row: int | None = None
+) -> tuple[str, list[str], list[list]]:
     path = check_path(raw_path)
     workbook = open_workbook(path)
     try:
-        sheet, _, bounds = locate(workbook, table, path.name)
+        sheet, _, bounds = locate(workbook, table, path.name, header_row)
         values = area_values(sheet, bounds)
     finally:
         workbook.close()

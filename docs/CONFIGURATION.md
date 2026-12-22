@@ -260,6 +260,7 @@ Clés de `provider` :
 
 - `path` (requis) : chemin absolu du `.xlsx` ou `.xlsm`. Sous Windows, clic droit › « Copier en tant que chemin d’accès » ; les guillemets ajoutés sont retirés par le formulaire.
 - `table` : nom d’un tableau Excel, sinon d’une feuille. Vide : le seul tableau du classeur s’il n’y en a qu’un, sinon la première feuille, avec l’en-tête en première ligne.
+- `header_row` : numéro, dans Excel, de la ligne qui contient les noms de colonnes, quand la feuille commence par un titre ou des notes. Vide : la ligne 1. Ignoré pour un tableau Excel, qui a son propre en-tête. Dans le formulaire, « Ligne des en-têtes » la propose parmi les 20 premières.
 - `id_column` (défaut `ID`) et les colonnes `title_column`, `state_column`, `description_column`, `labels_column`, `assignee_column`, comme pour Excel Microsoft 365.
 - `me` : avec une colonne responsable, votre nom ou e-mail tel qu’il est écrit dans le fichier (plusieurs, séparés par des virgules). Requis dans ce cas.
 

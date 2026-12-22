@@ -226,3 +226,33 @@ def test_routes_preview_ask_and_add(client, tmp_path, monkeypatch):
     assert added.status_code == 200, added.text
     assert added.json()["added"] == ["ID"] and added.json()["preview"]["columns"]["id"] == "ID"
     assert "excel-backups" in added.json()["backup"]
+
+
+def test_the_header_row_of_a_sheet_can_be_chosen(tmp_path):
+    header, rows = ["ID", "Titre", "Statut"], [[1, "Ajouter l'export CSV", "À faire"]]
+    path = workbook(tmp_path / "plan.xlsx", ["Planning 2026"], [[None], header, *rows], table=None)
+    first = excel_setup.preview(str(path))
+    assert first["header"][0] == "Planning 2026" and first["header_row"] == 1
+    assert first["top_rows"][2] == header
+
+    chosen = excel_setup.preview(str(path), "", 3)
+    assert chosen["header"] == header and chosen["total_rows"] == 1
+    assert chosen["columns"]["state"] == "Statut"
+
+    provider = {"path": str(path), "header_row": "3", "title_column": "Titre", "state_column": "Statut"}
+    config = TrackerConfig(
+        kind="excel_file", provider=provider, active_states=["À faire"], terminal_states=["Terminé"]
+    )
+    assert [r["title"] for r in ExcelFileAdapter(config).load()] == ["Ajouter l'export CSV"]
+
+    excel_setup.add_columns(str(path), "", [{"role": "labels"}], tmp_path / "backups", 3)
+    sheet = openpyxl.load_workbook(path)["Suivi"]
+    assert sheet["D3"].value == "Tags" and sheet["D1"].value is None
+
+    with pytest.raises(FactoryError, match="below the last row"):
+        excel_setup.preview(str(path), "", 40)
+
+
+def test_an_excel_table_keeps_its_own_header(tmp_path):
+    result = excel_setup.preview(str(workbook(tmp_path / "t.xlsx", *TEAM)), "", 3)
+    assert result["header_row"] == 1 and result["header"][0] == "N°" and result["top_rows"] == []
