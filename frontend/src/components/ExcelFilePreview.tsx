@@ -34,6 +34,8 @@ export interface Preview {
   tables: { name: string; sheet: string }[];
   sheets: string[];
   area: { kind: 'table' | 'sheet'; name: string };
+  header_row: number;
+  top_rows: string[][];
   header: string[];
   rows: string[][];
   total_rows: number;
@@ -70,6 +72,8 @@ export function ExcelFilePreview({
   ready,
   table,
   onTable,
+  headerRow,
+  onHeaderRow,
   columns,
   onColumns,
   activeStates,
@@ -82,6 +86,9 @@ export function ExcelFilePreview({
   ready: boolean;
   table: string;
   onTable: (value: string) => void;
+  /** Sheet row holding the column names; empty: the first one. */
+  headerRow: string;
+  onHeaderRow: (value: string) => void;
   columns: Columns;
   onColumns: (columns: Partial<Columns>) => void;
   activeStates: string;
@@ -105,7 +112,7 @@ export function ExcelFilePreview({
 
   const adopt = (data: Preview, force = false) => {
     setPreview(data);
-    const key = `${path}|${data.area.kind}:${data.area.name}`;
+    const key = `${path}|${data.area.kind}:${data.area.name}|${data.header_row}`;
     if (!force && applied.current === key) return;
     applied.current = key;
     const current = latest.current;
@@ -125,6 +132,8 @@ export function ExcelFilePreview({
     }
   };
 
+  const request = () => ({ path: path.trim(), table: table.trim(), ...(headerRow ? { header_row: Number(headerRow) } : {}) });
+
   useEffect(() => {
     setError(null);
     setAdvice(null);
@@ -137,7 +146,7 @@ export function ExcelFilePreview({
     const timer = window.setTimeout(async () => {
       setLoading(true);
       try {
-        const data = await api<Preview>('/sources/excel/preview', 'POST', { path: path.trim(), table: table.trim() });
+        const data = await api<Preview>('/sources/excel/preview', 'POST', request());
         if (current) adopt(data);
       } catch (e) {
         if (current) {
@@ -153,7 +162,7 @@ export function ExcelFilePreview({
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, table, ready]);
+  }, [path, table, headerRow, ready]);
 
   const roleOf = (name: string) => ROLES.find((role) => columns[role] && same(columns[role], name)) ?? '';
   const chooseRole = (name: string, role: Role | '') => {
@@ -187,7 +196,7 @@ export function ExcelFilePreview({
       const result = await api<{ added: string[]; rows: number; backup: string; preview: Preview }>(
         '/sources/excel/columns',
         'POST',
-        { path: path.trim(), table: table.trim(), add: [addition] }
+        { ...request(), add: [addition] }
       );
       setConfirming(null);
       setPreview(result.preview);
@@ -205,7 +214,7 @@ export function ExcelFilePreview({
     setAsking(true);
     setError(null);
     try {
-      setAdvice(await api<AgentAdvice>('/sources/excel/agent', 'POST', { path: path.trim(), table: table.trim(), agent }));
+      setAdvice(await api<AgentAdvice>('/sources/excel/agent', 'POST', { ...request(), agent }));
     } catch (e) {
       setError(message(e));
     } finally {
@@ -267,6 +276,25 @@ export function ExcelFilePreview({
           <Icon name="error" size={16} />
           <span className="min-w-0">{error}</span>
         </div>
+      )}
+      {preview && preview.top_rows.length > 1 && (
+        <label className="flex flex-wrap items-center gap-gutter-xs font-body text-body-sm text-light-on-surface-variant">
+          Ligne des en-têtes
+          <select
+            aria-label="Ligne des en-têtes"
+            value={String(preview.header_row)}
+            onChange={(e) => onHeaderRow(e.target.value)}
+            className="min-w-0 max-w-full rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-sm py-gutter-xs font-mono text-mono-sm"
+          >
+            {preview.top_rows.map((cells, position) => (
+              <option key={position} value={position + 1}>
+                Ligne {position + 1} : {cells.filter(Boolean).join(' · ').slice(0, 90) || '(vide)'}
+              </option>
+            ))}
+            {preview.header_row > preview.top_rows.length && <option value={preview.header_row}>Ligne {preview.header_row}</option>}
+          </select>
+          <span>Celle qui contient les noms des colonnes.</span>
+        </label>
       )}
       {written && (
         <div role="status" className="rounded bg-status-success-bg px-gutter-md py-gutter-sm font-body text-body-sm text-status-success-fg break-words">
