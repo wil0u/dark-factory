@@ -167,6 +167,12 @@ class AgentProfile(BaseModel):
     # Arguments that select a model on the command line, such as ["--model", "{model}"].
     # Without them, the model is chosen through the agent's ACP "model" option.
     model_arg: list[str] = Field(default_factory=list)
+    prompt: str | None = None
+
+    @field_validator("prompt")
+    @classmethod
+    def blank_prompt_inherits_workflow(cls, value: str | None) -> str | None:
+        return value if value and value.strip() else None
 
     @field_validator("command")
     @classmethod

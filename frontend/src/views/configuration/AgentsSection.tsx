@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
+import { Field, inputClass, technicalInput } from '../../components/AddSourceForm';
 import { Icon } from '../../components/Icon';
 import { AuthenticationHelp } from '../../components/AgentError';
 import type { AgentAuthentication, ExecutionMode, Settings } from '../../types/factory';
@@ -23,20 +24,35 @@ const optionalHint = (item: { kind?: string; detail?: string }) =>
 
 interface AgentsSectionProps {
   settings: Settings | null;
+  draft: Settings | null;
   /** The mode chosen in the pending draft, saved with the rest of the configuration. */
   draftMode: string;
   canEdit: boolean;
   dirty: boolean;
   onModeSelect: (mode: ExecutionMode) => void;
+  onPromptChange: (profileId: string, prompt: string) => void;
 }
 
-export function AgentsSection({ settings, draftMode, canEdit, dirty, onModeSelect }: AgentsSectionProps) {
+export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onModeSelect, onPromptChange }: AgentsSectionProps) {
   const [doctor, setDoctor] = useState<DoctorResult | null>(null);
   const [doctorError, setDoctorError] = useState('');
   const [runningDoctor, setRunningDoctor] = useState(false);
+  const [workflowPrompts, setWorkflowPrompts] = useState<Record<string, string>>({});
+  const [promptError, setPromptError] = useState('');
+  const draftProfiles = Array.isArray(draft?.profiles) ? draft.profiles : [];
 
   // A diagnostic describes the saved configuration only.
   useEffect(() => setDoctor(null), [settings]);
+
+  useEffect(() => {
+    if (!settings) return;
+    let active = true;
+    setPromptError('');
+    api<Record<string, string>>('/workflow-prompts')
+      .then((prompts) => { if (active) setWorkflowPrompts(prompts); })
+      .catch((e) => { if (active) setPromptError(message(e)); });
+    return () => { active = false; };
+  }, [settings]);
 
   const runDoctor = async () => {
     setRunningDoctor(true);
@@ -110,14 +126,21 @@ export function AgentsSection({ settings, draftMode, canEdit, dirty, onModeSelec
       <Section
         id="sec-profiles"
         title="Profils d'agents"
-        description="Chaque source utilise un profil : la commande ACP lancée pour ses tickets. Les réglages avancés se font dans l'onglet Avancé."
+        description="Le prompt du profil remplace celui de la source au premier tour. Laissez le champ vide pour utiliser le workflow de la source."
       >
+        {promptError && <FeedbackLine feedback={{ type: 'error', message: promptError }} />}
         {!settings?.profiles.length ? (
           <p className="font-body text-body-sm text-light-on-surface-variant">Aucun profil configuré.</p>
         ) : (
           <ul aria-label="Profils d'agents" className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
             {settings.profiles.map((profile) => {
-              const sources = usedBy(profile.id);
+              const sources = settings.sources.filter((source) =>
+                (source.profile || 'dcode') === profile.id ||
+                source.auto_launch_rules?.some((rule) => rule.profile === profile.id)
+              ).map((source) => source.id);
+              const draftProfile = draftProfiles.find((item) => item?.id === profile.id);
+              const canEditPrompt = canEdit && Boolean(draftProfile);
+              const promptId = `profile-prompt-${profile.id}`;
               return (
                 <li key={profile.id} className="px-gutter-md py-gutter-sm flex flex-col gap-gutter-xs">
                   <div className="flex flex-wrap items-center justify-between gap-gutter-md">
@@ -127,6 +150,40 @@ export function AgentsSection({ settings, draftMode, canEdit, dirty, onModeSelec
                     </span>
                   </div>
                   <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{profile.command.join(' ')}</span>
+                  <Field
+                    id={promptId}
+                    label={`Prompt du profil ${profile.id}`}
+                    hint="Vous pouvez utiliser les variables Liquid issue, attempt et plan."
+                  >
+                    <textarea
+                      id={promptId}
+                      {...technicalInput}
+                      rows={4}
+                      className={inputClass}
+                      placeholder="Utiliser le workflow de la source"
+                      value={(draftProfile ?? profile).prompt ?? ''}
+                      disabled={!canEditPrompt}
+                      onChange={(e) => onPromptChange(profile.id, e.target.value)}
+                    />
+                  </Field>
+                  {sources.map((sourceId) => (
+                    <details key={sourceId} className="font-body text-body-sm">
+                      <summary className="cursor-pointer">Prompt du workflow {sourceId}</summary>
+                      {Object.hasOwn(workflowPrompts, sourceId) ? (
+                        <>
+                          <pre className="my-gutter-xs whitespace-pre-wrap break-words font-mono text-mono-xs">{workflowPrompts[sourceId]}</pre>
+                          <button
+                            type="button"
+                            disabled={!canEditPrompt}
+                            onClick={() => onPromptChange(profile.id, workflowPrompts[sourceId])}
+                            className={secondaryButton}
+                          >
+                            Copier dans le prompt du profil
+                          </button>
+                        </>
+                      ) : <p>Prompt indisponible.</p>}
+                    </details>
+                  ))}
                 </li>
               );
             })}

@@ -214,6 +214,7 @@ export interface McpServer {
 export interface AgentProfile {
   id: string;
   command: string[];
+  prompt?: string | null;
   mcp_servers?: McpServer[];
   models?: string[];
   default_model?: string | null;

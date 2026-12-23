@@ -106,6 +106,7 @@ def test_create_writes_workflow_saves_token_and_adds_claude_profile(client, repo
     }
     assert "test-token" not in workflow.path.read_text()
     assert workflow.config.agent.handoff == "local_review"
+    assert client.get("/api/v1/workflow-prompts").json() == {"app": workflow.body}
 
     state = client.get("/api/v1/state").json()["sources"]
     assert state[0]["repository"] == str(repo.resolve())

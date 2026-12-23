@@ -145,16 +145,24 @@ async def test_plan_and_implementation_fetch_the_base_when_the_workspace_is_crea
         store.close()
 
 
-async def test_generate_edit_validate_and_implement_with_plan(tmp_path):
+@pytest.mark.parametrize("profile_prompt", [None, "Handle {{ issue.identifier }} via MCP."])
+async def test_generate_edit_validate_and_implement_with_plan(tmp_path, profile_prompt):
     store, engine = await setup(tmp_path)
     try:
+        settings = store.settings()
+        settings.profiles[0].prompt = profile_prompt
+        await engine.save_settings(settings)
+        assert store.settings().profiles[0].prompt == profile_prompt
+        expected = "Handle DEMO-1 via MCP." if profile_prompt else "Implement DEMO-1"
         plan = await engine.planner.generate("demo:1")
         assert plan["status"] == "generating"
         plan = await generated(engine, plan)
         assert plan["status"] == "draft"
         assert [(v["number"], v["author"], v["content"]) for v in plan["versions"]] == [(1, "agent", PLAN)]
         assert RecordingSession.read_only == [True]
-        assert "do not modify" in RecordingSession.prompts[0] and "DEMO-1" in RecordingSession.prompts[0]
+        assert "do not modify" in RecordingSession.prompts[0] and expected in RecordingSession.prompts[0]
+        if profile_prompt:
+            assert "Implement DEMO-1" not in RecordingSession.prompts[0]
         # The disposable worktree is gone.
         assert not list((tmp_path / "demo-workspaces").glob("plan-*"))
 
@@ -170,7 +178,7 @@ async def test_generate_edit_validate_and_implement_with_plan(tmp_path):
         await engine.tick()
         await asyncio.wait_for(asyncio.gather(*list(engine.running.values()), return_exceptions=True), 10)
         prompt = RecordingSession.prompts[-1]
-        assert prompt.startswith("Implement DEMO-1") and prompt.endswith("3. Documenter.")
+        assert prompt.startswith(expected) and prompt.endswith("3. Documenter.")
         assert RecordingSession.read_only[-1] is False
         assert store.get("runs", run["id"])["status"] == "awaiting_review"
         # A correction keeps the plan; once the plan changes, it must be launched again.

@@ -90,6 +90,14 @@ export function ConfigurationView({
     if (parsedDraft) editDraft(JSON.stringify({ ...parsedDraft, execution_mode: mode }, null, 2));
   };
 
+  const editPrompt = (id: string, prompt: string) => {
+    if (!parsedDraft?.profiles) return;
+    editDraft(JSON.stringify({
+      ...parsedDraft,
+      profiles: parsedDraft.profiles.map((profile) => profile?.id === id ? { ...profile, prompt: prompt || null } : profile),
+    }, null, 2));
+  };
+
   const handleSave = async () => {
     let value: unknown;
     try {
@@ -185,7 +193,15 @@ export function ConfigurationView({
           />
         )}
         {current === 'agents' && (
-          <AgentsSection settings={settings} draftMode={draftMode} canEdit={Boolean(parsedDraft)} dirty={dirty} onModeSelect={selectMode} />
+          <AgentsSection
+            settings={settings}
+            draft={parsedDraft}
+            draftMode={draftMode}
+            canEdit={Boolean(parsedDraft) && !saving}
+            dirty={dirty}
+            onModeSelect={selectMode}
+            onPromptChange={editPrompt}
+          />
         )}
         {current === 'mcp' && (
           <McpSection

@@ -12,6 +12,10 @@ L’éditeur Configuration utilise le schéma `Settings` :
 
 En mode local, `command` désigne un exécutable installé sur le poste ; `image`, `memory_mb`, `cpus`, `pids` et `distribution` ne sont utilisés que par Podman. Le diagnostic local vérifie Git, les commandes des profils, les dépôts et Bash si un workflow utilise des hooks. Il ne lance jamais WSL/Podman. Les commandes reçoivent un environnement filtré, les chemins de configuration utilisateur et les secrets explicitement attachés au profil.
 
+### Prompt des profils ACP
+
+Dans **Configuration → Agents et exécution**, ouvrez le prompt d’un workflow pour le consulter ou le copier dans le profil. Le champ `profiles[].prompt` remplace le modèle Liquid de la source pour le premier tour d’une exécution et pour le texte de la tâche en planification. Il accepte `issue`, `attempt` et `plan`. Videz le champ pour réutiliser le prompt de chaque source.
+
 ### Connexion des agents
 
 Le diagnostic distingue la présence de l’exécutable et la connexion de l’agent.
@@ -95,7 +99,7 @@ Un modèle impossible à transmettre est refusé avant le lancement avec `model_
 
 Le modèle fait partie de l’accord : il est enregistré dans l’exécution (`model`), entre dans l’empreinte du profil vérifiée avant le lancement, et figure dans le journal (`model_selected`). Changer de modèle demande un nouveau lancement, une reprise ou une correction ; une exécution en file garde le sien.
 
-Les settings sont locaux à SQLite, les politiques et prompts sont versionnés dans `WORKFLOW.md`. Un workflow invalide expose une erreur et bloque le dispatch concerné sans arrêter les autres sources. Le rechargement est vérifié à chaque tick (0,5 s) et avant acceptation. Les changements de connexions via l’interface exigent l’arrêt des runs actifs.
+Les settings et les prompts personnalisés des profils sont stockés localement dans SQLite. Les politiques et les prompts des sources sont définis dans `WORKFLOW.md`. Un workflow invalide expose une erreur et bloque le dispatch concerné sans arrêter les autres sources. Le rechargement est vérifié à chaque tick (0,5 s) et avant acceptation. Les changements de connexions via l’interface exigent l’arrêt des runs actifs.
 
 ### Démarrage automatique par tags
 

@@ -67,14 +67,14 @@ const settings: Settings = {
 
 it('doctor reports missing authentication and updates its summary after reconnecting', async () => {
   const user = userEvent.setup();
-  vi.spyOn(apiModule, 'api').mockResolvedValueOnce({
+  vi.spyOn(apiModule, 'api').mockResolvedValueOnce({}).mockResolvedValueOnce({
     ready: false, authentication_verified: false,
     checks: [{ name: 'claude', ready: true }, {
       name: 'claude · connexion', kind: 'authentication', ready: false, optional: false,
       message: required.message, authentication: required,
     }],
   }).mockResolvedValueOnce(connected);
-  render(<AgentsSection settings={settings} draftMode="local" canEdit dirty={false} onModeSelect={() => {}} />);
+  render(<AgentsSection settings={settings} draft={settings} draftMode="local" canEdit dirty={false} onModeSelect={() => {}} onPromptChange={() => {}} />);
   await user.click(screen.getByRole('button', { name: 'Lancer le diagnostic' }));
   expect(await screen.findByText(/Environnement incomplet/)).toBeTruthy();
   expect(screen.getByText(required.message)).toBeTruthy();
@@ -85,13 +85,13 @@ it('doctor reports missing authentication and updates its summary after reconnec
 
 it('doctor labels unsupported authentication checks as unverified', async () => {
   const user = userEvent.setup();
-  vi.spyOn(apiModule, 'api').mockResolvedValue({
+  vi.spyOn(apiModule, 'api').mockResolvedValueOnce({}).mockResolvedValue({
     ready: true, authentication_verified: false,
     checks: [{ name: 'dcode · connexion', kind: 'authentication', ready: false, optional: true,
       authentication: { ...required, profile_id: 'dcode', status: 'unknown', login_command: null,
         message: 'Connexion non vérifiée.' } }],
   });
-  render(<AgentsSection settings={settings} draftMode="local" canEdit dirty={false} onModeSelect={() => {}} />);
+  render(<AgentsSection settings={settings} draft={settings} draftMode="local" canEdit dirty={false} onModeSelect={() => {}} onPromptChange={() => {}} />);
   await user.click(screen.getByRole('button', { name: 'Lancer le diagnostic' }));
   expect(await screen.findByText(/certaines connexions restent à vérifier/)).toBeTruthy();
   expect(screen.queryByText('Environnement prêt.')).toBeNull();
