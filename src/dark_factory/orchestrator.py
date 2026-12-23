@@ -654,8 +654,7 @@ class Orchestrator:
             if hasattr(self.backend, "resolve_image")
             else profile.image
         )
-        sha = await source_sha(source)
-        previous = self.store.get("runs", item.get("run_id", ""))
+        sha = None
         # A launch with a plan records which text was approved; a correction/resume keeps it.
         plan_fields = {}
         if action == "approve" and plan_id:
@@ -989,6 +988,10 @@ class Orchestrator:
             mcp_servers, mcp_secrets = self.mcp_servers(profile)
             secret_values = list(env.values()) + mcp_secrets
             await event({"event": "preparing_workspace"})
+            if run["base_sha"] is None:
+                run["base_sha"] = await source_sha(source)
+                # Persist the baseline before preparation can create a persistent workspace.
+                self.store.put("runs", run["id"], run)
             workspace = await backend.prepare(run["workspace_key"], source, run["base_sha"])
             run["workspace"] = workspace.model_dump()
             await backend.start(name, workspace, profile, env)
