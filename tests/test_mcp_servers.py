@@ -122,13 +122,17 @@ def test_server_declarations_are_validated():
     assert AgentProfile(command=["claude-agent-acp"]).forwards_mcp is True
 
 
-def test_profile_hash_is_unchanged_without_mcp_servers():
+def test_profile_hash_preserves_earlier_approvals_and_includes_optional_settings():
     from dark_factory.domain import digest
 
     profile = AgentProfile()
-    legacy = digest({k: v for k, v in profile.model_dump().items() if k != "mcp_servers"})
+    legacy = digest(profile.model_dump(exclude={"mcp_servers", "prompt"}))
     assert profile_hash(profile) == legacy
-    assert profile_hash(AgentProfile(mcp_servers=[McpServer(name="a", command="x")])) != legacy
+    assert profile_hash(AgentProfile(prompt="  ")) == legacy
+    assert profile_hash(AgentProfile(prompt="Custom instructions")) != legacy
+    with_mcp = AgentProfile(mcp_servers=[McpServer(name="a", command="x")])
+    before_prompt = digest(with_mcp.model_dump(exclude={"prompt"}))
+    assert profile_hash(with_mcp) == before_prompt != legacy
 
 
 async def test_worker_resolves_server_secrets_and_redacts_them(tmp_path, monkeypatch):

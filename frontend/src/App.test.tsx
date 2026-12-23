@@ -1147,6 +1147,43 @@ describe('ticket list and detail', () => {
 });
 
 describe('unsaved configuration', () => {
+  it('uses the source prompt as a starting point for a profile override', async () => {
+    const initial = {
+      execution_mode: 'local',
+      sources: [{ id: 'app', profile: 'dcode' }],
+      profiles: [{ id: 'dcode', command: ['dcode', '--acp'] }, { id: 'other', command: ['other'] }],
+    };
+    const inherited = 'Implement {{ issue.identifier }}. Do not modify tickets.';
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path, method, body) => {
+      if (path === '/workflow-prompts') return { app: inherited };
+      if (path === '/settings') return method === 'PUT' ? body : initial;
+      return [];
+    });
+    const user = userEvent.setup();
+    render(<ConfigurationView section="agents" state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    const editor = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Prompt du profil dcode' });
+    expect(editor.value).toBe('');
+    await user.click(screen.getByText('Prompt du workflow app'));
+    await user.click(await screen.findByRole('button', { name: 'Copier dans le prompt du profil' }));
+    expect(editor.value).toBe(inherited);
+
+    const customized = 'Implement {{ issue.identifier }}. Update the ticket via MCP.';
+    fireEvent.change(editor, { target: { value: customized } });
+    await user.click(screen.getByRole('button', { name: 'Enregistrer la configuration' }));
+    await screen.findByText('Configuration enregistrée.');
+    expect(api).toHaveBeenCalledWith('/settings', 'PUT', {
+      ...initial,
+      profiles: [{ ...initial.profiles[0], prompt: customized }, initial.profiles[1]],
+    });
+
+    await user.clear(editor);
+    await user.click(screen.getByRole('button', { name: 'Enregistrer la configuration' }));
+    expect(api).toHaveBeenCalledWith('/settings', 'PUT', {
+      ...initial,
+      profiles: [{ ...initial.profiles[0], prompt: null }, initial.profiles[1]],
+    });
+  });
+
   it('can be discarded from any section', async () => {
     const initial = { execution_mode: 'local', sources: [], profiles: [{ id: 'dcode', command: ['dcode', '--acp'] }] };
     const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => (path === '/settings' ? initial : []));

@@ -114,8 +114,12 @@ class Workflow:
                 raise error from exc
             return False
 
-    def render(self, issue: Issue, attempt: int | None, plan: str = "") -> str:
-        body = self.body or "You are working on {{ issue.identifier }}: {{ issue.title }}"
+    @property
+    def prompt_template(self) -> str:
+        return self.body or "You are working on {{ issue.identifier }}: {{ issue.title }}"
+
+    def render(self, issue: Issue, attempt: int | None, plan: str = "", *, prompt: str | None = None) -> str:
+        body = prompt or self.prompt_template
         try:
             env = Environment(undefined=StrictUndefined, strict_filters=True)
             text = env.from_string(body).render(

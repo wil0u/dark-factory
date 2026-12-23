@@ -1018,7 +1018,9 @@ class Orchestrator:
             for turn in range(workflow.config.agent.max_turns):
                 run["turn_count"] += 1
                 prompt = (
-                    workflow.render(issue, run["attempt"] or None, snapshot.get("plan") or "")
+                    workflow.render(
+                        issue, run["attempt"] or None, snapshot.get("plan") or "", prompt=profile.prompt
+                    )
                     if turn == 0
                     else "Continue the approved task, validate your work, and report the handoff status."
                 )
@@ -1318,9 +1320,14 @@ def routing_hash(source):
 def profile_hash(profile):
     """Fingerprint of the profile in an approval: a change to the agent's setup invalidates it.
 
-    An empty MCP list is left out so approvals given before MCP support stay valid.
+    Omit empty optional settings to preserve earlier approvals.
     """
-    return digest(profile.model_dump(exclude=set() if profile.mcp_servers else {"mcp_servers"}))
+    excluded = set()
+    if not profile.mcp_servers:
+        excluded.add("mcp_servers")
+    if profile.prompt is None:
+        excluded.add("prompt")
+    return digest(profile.model_dump(exclude=excluded))
 
 
 def approval_profile_hash(profile, model=None):

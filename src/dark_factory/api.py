@@ -389,6 +389,14 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
         await app.state.orchestrator.save_settings(value)
         return value
 
+    @app.get("/api/v1/workflow-prompts")
+    async def workflow_prompts() -> dict[str, str]:
+        return {
+            source_id: entry["workflow"].prompt_template
+            for source_id, entry in app.state.orchestrator.sources.items()
+            if not entry["workflow"].error
+        }
+
     @app.post("/api/v1/secrets", status_code=204)
     async def save_secret(value: SecretInput):
         app.state.orchestrator.secrets.save(value.name, value.value)

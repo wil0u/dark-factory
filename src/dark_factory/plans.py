@@ -22,7 +22,8 @@ COMMENT_LIMIT = 20_000
 PLAN_INSTRUCTIONS = """You are preparing an implementation plan, not implementing it.
 
 Analyse the task below and the repository, but do not modify, create or delete any file: this
-session is read-only and its workspace is discarded afterwards.
+session is read-only and its workspace is discarded afterwards. Do not change tickets or other
+external resources.
 
 Answer with the plan only, in Markdown: the approach, the files to change and why, the steps in
 order, the tests to add or run, and the risks or open questions."""
@@ -40,8 +41,8 @@ def validated_content(plan) -> str | None:
     return version["content"] if version else None
 
 
-def plan_prompt(workflow, issue: Issue, previous: str, comment: str) -> str:
-    parts = [PLAN_INSTRUCTIONS, "Task:\n\n" + workflow.render(issue, None)]
+def plan_prompt(workflow, issue: Issue, previous: str, comment: str, *, prompt: str | None = None) -> str:
+    parts = [PLAN_INSTRUCTIONS, "Task:\n\n" + workflow.render(issue, None, prompt=prompt)]
     if previous:
         parts.append("Current plan:\n\n" + previous)
     if comment:
@@ -387,7 +388,9 @@ class Planner:
                 if getattr(session, "discovered", False):
                     orchestrator.remember_models(profile, session.announced)
             text = await session.turn(
-                plan_prompt(workflow, issue, previous["content"] if previous else "", comment)
+                plan_prompt(
+                    workflow, issue, previous["content"] if previous else "", comment, prompt=profile.prompt
+                )
             )
             # An agent in its own plan mode may hand the plan over as a request to leave that mode.
             content = text.strip() or (getattr(session, "proposed_plan", "") or "").strip()
