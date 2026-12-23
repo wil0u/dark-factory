@@ -9,16 +9,19 @@ import subprocess
 import tempfile
 from importlib.resources import files
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from .domain import AgentProfile, FactoryError, Source, Workspace
 
 # Time left to the WSL/Podman round trip once a hook has reached its own timeout.
 HOOK_RPC_MARGIN = 30
+_fetch_locks: WeakValueDictionary[Path, asyncio.Lock] = WeakValueDictionary()
 
 
-async def process(args, *, input=None, timeout=120):
+async def process(args, *, input=None, timeout=120, env=None):
     proc = await asyncio.create_subprocess_exec(
         *args,
+        env=env,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -38,19 +41,71 @@ async def process(args, *, input=None, timeout=120):
     return stdout
 
 
+async def _source_upstream(git: list[str], ref: str) -> tuple[str, str, str] | None:
+    if ref.startswith("refs/heads/"):
+        fields = "%(refname)%09%(upstream:remotename)%09%(upstream:remoteref)%09%(upstream)"
+        upstreams = await process([*git, "for-each-ref", f"--format={fields}", ref])
+        for line in upstreams.decode().splitlines():
+            name, remote, branch, target = line.split("\t")
+            if name == ref and remote:
+                if remote != "." and target.startswith("refs/remotes/"):
+                    return remote, branch, target
+                return None
+        # A local branch without an upstream may still have a matching origin branch.
+        ref = "refs/remotes/origin/" + ref.removeprefix("refs/heads/")
+        matches = await process([*git, "for-each-ref", "--format=%(refname)", ref])
+        if ref not in matches.decode().splitlines():
+            return None
+    if ref.startswith("refs/remotes/"):
+        remotes = await process([*git, "remote"])
+        for remote in sorted(remotes.decode().splitlines(), key=len, reverse=True):
+            prefix = f"refs/remotes/{remote}/"
+            if ref.startswith(prefix):
+                return remote, "refs/heads/" + ref.removeprefix(prefix), ref
+    return None
+
+
 async def source_sha(source: Source) -> str:
-    result = await process(
-        [
-            "git",
-            "-C",
-            source.repository,
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            source.base_ref + "^{commit}",
-        ]
+    """Resolve the configured base after refreshing its remote-tracking ref, if any."""
+    git = ["git", "-C", source.repository]
+    verify = ["--verify", "--end-of-options"]
+    named_ref = (
+        (await process([*git, "rev-parse", "--symbolic-full-name", *verify, source.base_ref]))
+        .decode()
+        .strip()
     )
-    return result.decode().strip()
+    upstream = await _source_upstream(git, named_ref)
+    if upstream is None:
+        return (await process([*git, "rev-parse", *verify, source.base_ref + "^{commit}"])).decode().strip()
+    remote, branch, target = upstream
+    # Linked worktrees share remote-tracking refs through the common Git directory.
+    common_dir = await process([*git, "rev-parse", "--path-format=absolute", "--git-common-dir"])
+    lock = _fetch_locks.setdefault(Path(common_dir.decode().strip()).resolve(), asyncio.Lock())
+    async with lock:
+        try:
+            await process(
+                [
+                    *git,
+                    "-c",
+                    "core.hooksPath=" + os.devnull,
+                    "fetch",
+                    "--no-tags",
+                    "--no-prune",
+                    "--no-prune-tags",
+                    "--no-recurse-submodules",
+                    "--no-write-fetch-head",
+                    "--refmap=",
+                    "--",
+                    remote,
+                    f"+{branch}:{target}",
+                ],
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"},
+            )
+        except (FactoryError, OSError, TimeoutError) as exc:
+            raise FactoryError(
+                "source_fetch_failed", "Unable to fetch the base branch. Check Git access to the remote."
+            ) from exc
+        return (await process([*git, "rev-parse", *verify, target + "^{commit}"])).decode().strip()
 
 
 class PodmanBackend:

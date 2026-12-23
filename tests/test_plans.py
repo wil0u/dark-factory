@@ -69,6 +69,82 @@ async def generated(engine, plan):
     return engine.planner.get(plan["id"])
 
 
+async def test_plan_and_implementation_fetch_the_base_when_the_workspace_is_created(tmp_path, monkeypatch):
+    store = Store(tmp_path / "data")
+    await configure_demo(store)
+    settings = store.settings()
+    remote = settings.sources[0].repository
+    await process(["git", "-C", remote, "branch", "-M", "main"])
+    clone = tmp_path / "clone"
+    await process(["git", "clone", remote, str(clone)])
+    settings.sources[0].repository = str(clone)
+    settings.sources[0].base_ref = "main"
+    store.save_settings(settings)
+    local_git = ["git", "-C", str(clone)]
+    local_head = await process([*local_git, "rev-parse", "HEAD"])
+    (clone / "README.md").write_text("Local staged changes\n", encoding="utf-8")
+    await process([*local_git, "add", "README.md"])
+
+    async def advance_remote():
+        git = ["git", "-C", remote]
+        await process(
+            [
+                *git,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Advance main",
+            ]
+        )
+        return (await process([*git, "rev-parse", "HEAD"])).decode().strip()
+
+    engine = Orchestrator(store, demo=True, session_factory=RecordingSession)
+    prepare = engine.backend.prepare
+    workspaces = []
+
+    async def record_workspace(key, source, sha):
+        workspace = await prepare(key, source, sha)
+        git = ["git", "-C", workspace.path]
+        workspaces.append((await process([*git, "rev-parse", "HEAD"])).decode().strip())
+        return workspace
+
+    monkeypatch.setattr(engine.backend, "prepare", record_workspace)
+    try:
+        await engine.configure_sources()
+        await engine.tick(force=True)
+        plan_head = await advance_remote()
+        plan = await generated(engine, await engine.planner.generate("demo:1"))
+        assert plan["status"] == "draft", plan
+        await engine.planner.validate(plan["id"])
+        run = await engine.decide("demo:1", "approve", plan_id=plan["id"])
+        implementation_head = await advance_remote()
+        await engine.tick()
+        await asyncio.wait_for(asyncio.gather(*list(engine.running.values()), return_exceptions=True), 15)
+        completed = store.get("runs", run["id"])
+        assert completed["status"] == "awaiting_review", completed
+        assert completed["base_sha"] == implementation_head
+        assert workspaces == [plan_head, implementation_head]
+
+        # A correction reuses the saved worktree even if the remote is now unreachable.
+        await process([*local_git, "remote", "set-url", "origin", str(tmp_path / "missing")])
+        corrected = await engine.decide("demo:1", "correct", "Refine implementation")
+        await engine.tick()
+        await asyncio.wait_for(asyncio.gather(*list(engine.running.values()), return_exceptions=True), 15)
+        assert store.get("runs", corrected["id"])["status"] == "awaiting_review"
+        assert workspaces[-1] == implementation_head
+        assert await process([*local_git, "rev-parse", "HEAD"]) == local_head
+        assert await process([*local_git, "show", ":README.md"]) == b"Local staged changes\n"
+        with pytest.raises(FactoryError, match="Unable to fetch"):
+            await source_sha(settings.sources[0].model_copy(update={"base_ref": "origin/main"}))
+    finally:
+        await engine.close()
+        store.close()
+
+
 async def test_generate_edit_validate_and_implement_with_plan(tmp_path):
     store, engine = await setup(tmp_path)
     try:

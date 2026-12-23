@@ -131,11 +131,13 @@ Le token doit avoir les droits en écriture (voir l’étape 5). **Lancer le dia
 
 ### Branche de base
 
-Chaque tâche part du dernier commit de la branche de base **locale** au moment de l’acceptation :
+Choisissez la branche cible des pull requests du dépôt (voir son `CONTRIBUTING.md`), souvent sa branche par défaut. Évitez une branche de production. Avec `HEAD`, la source suit la branche actuellement extraite dans le clone local.
 
-- choisir la branche cible des pull requests du dépôt (voir son `CONTRIBUTING.md`), souvent sa branche par défaut ; éviter une branche de production ;
-- écrire le nom exactement, casse comprise (`dev`, pas `Dev`) : macOS et Windows ignorent la casse des fichiers, Git non, et une référence mal écrite peut cesser d’être trouvée après un `git gc`. Le formulaire refuse un nom dont seule la casse diffère d’une branche existante et indique le bon ; le diagnostic signale une source déjà configurée ainsi ;
-- tenir cette branche à jour (`git -C <dépôt> fetch origin dev:dev`), ou indiquer `origin/dev` pour partir de la dernière version récupérée par `git fetch`.
+Écrivez le nom exactement, casse comprise (`dev`, pas `Dev`). macOS et Windows ignorent la casse des fichiers, Git la distingue. Une référence mal écrite peut cesser d’être trouvée après un `git gc`. Le formulaire refuse un nom dont seule la casse diffère d’une branche existante et indique le bon. Le diagnostic signale une source déjà configurée ainsi.
+
+Avant de créer un espace de travail pour un plan ou une nouvelle implémentation, Dark Factory lance un `git fetch` ciblé sur la branche distante suivie, par exemple `origin/main`. Vous pouvez aussi configurer cette référence directement. En l’absence de suivi configuré, une branche locale utilise la branche correspondante d’`origin` si sa référence de suivi existe déjà. Le fetch laisse la branche locale et les fichiers du clone intacts. En cas d’échec du fetch, l’agent ne démarre pas.
+
+Une branche purement locale, un tag ou un SHA sont résolus localement. Les reprises et corrections conservent le commit de départ de l’exécution.
 
 ### Publier une pull request
 
