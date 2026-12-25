@@ -2,15 +2,17 @@ import asyncio
 import base64
 import json
 import subprocess
+from pathlib import Path
 
 import httpx
 import pytest
 from conftest import response
 from test_sources import Vault
 
-from dark_factory import publish
+from dark_factory import publish, worktrees
 from dark_factory.config import Workflow
-from dark_factory.domain import FactoryError, Issue, Workspace
+from dark_factory.domain import FactoryError, Issue, Settings, Source
+from dark_factory.local import LocalBackend
 from dark_factory.store import Store
 from dark_factory.trackers import GitHubAdapter
 
@@ -21,15 +23,6 @@ def git(path, *args):
     return subprocess.run(
         ["git", "-C", str(path), *GIT, *args], check=True, capture_output=True, text=True
     ).stdout
-
-
-class FakeBackend:
-    def __init__(self, workspace):
-        self.workspace = workspace
-
-    def read_workspace(self, key):
-        assert key == "key-1"
-        return self.workspace
 
 
 class FakeOrchestrator:
@@ -46,7 +39,7 @@ class FakeOrchestrator:
 
 
 @pytest.fixture
-def setup(tmp_path, monkeypatch):
+async def setup(tmp_path, monkeypatch):
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "dev", str(remote)], check=True)
     repo = tmp_path / "repo"
@@ -58,8 +51,11 @@ def setup(tmp_path, monkeypatch):
     git(repo, "commit", "-q", "-m", "init")
     git(repo, "push", "-q", str(remote), "dev")
     base = git(repo, "rev-parse", "HEAD").strip()
-    worktree = tmp_path / "worktree"
-    git(repo, "worktree", "add", "-q", "-b", "dark-factory/ns/key-1", str(worktree), base)
+    backend = LocalBackend(tmp_path / "data", Settings(), "ns")
+    workspace = await backend.prepare(
+        "key-1", Source(id="app", workflow="unused", repository=str(repo)), base
+    )
+    worktree = Path(workspace.path)
     (worktree / "greet.py").write_text("def greet(name):\n    return f'Hello {name}'\n")
 
     workflow = tmp_path / "WORKFLOW.md"
@@ -86,9 +82,7 @@ def setup(tmp_path, monkeypatch):
             "issue": issue.model_dump(mode="json"),
         },
     )
-    workspace = Workspace(
-        key="key-1", path=str(worktree), base_sha=base, branch="dark-factory/ns/key-1", repository=str(repo)
-    )
+    artifacts = await backend.collect(None, workspace, store.directory / "artifacts/run1")
     store.put(
         "runs",
         "run1",
@@ -97,6 +91,8 @@ def setup(tmp_path, monkeypatch):
             "issue_id": issue.id,
             "source_id": "app",
             "execution_mode": "local",
+            "artifacts": artifacts,
+            "status": "awaiting_review",
             "base_sha": base,
             "workspace_key": "key-1",
             "workspace": workspace.model_dump(),
@@ -105,9 +101,7 @@ def setup(tmp_path, monkeypatch):
     )
     source = type("Source", (), {"base_ref": "dev"})()
     entry = {"workflow": Workflow(workflow), "source": source}
-    orchestrator = FakeOrchestrator(
-        store, entry, FakeBackend(workspace), Vault({"github-app": "write-token"})
-    )
+    orchestrator = FakeOrchestrator(store, entry, backend, Vault({"github-app": "write-token"}))
 
     calls = []
 
@@ -175,9 +169,17 @@ async def test_publish_commits_pushes_and_opens_one_pull_request(setup):
     assert orchestrator.store.get("issues", "gh:x:77:4")["status"] == "reviewed"
     assert orchestrator.events[-1]["event"] == "pull_request_published"
     assert "write-token" not in json.dumps(orchestrator.store.get("runs", "run1"))
+    assert run["artifacts"]["head_sha"] == run["pull_request"]["head_sha"]
+    assert not (await worktrees.refresh_artifacts(orchestrator, "run1"))["changed"]
+    assert orchestrator.store.get("issues", "gh:x:77:4")["status"] == "reviewed"
 
     # A correction then republishing updates the same branch and pull request.
     (worktree / "greet.py").write_text("def greet(name):\n    return f'Hi {name}'\n")
+    with pytest.raises(FactoryError) as stale:
+        await publish.publish_pull_request(orchestrator, "run1")
+    assert stale.value.code == "worktree_outdated"
+    await worktrees.refresh_artifacts(orchestrator, "run1")
+    assert orchestrator.store.get("issues", "gh:x:77:4")["status"] == "awaiting_review"
     run = await publish.publish_pull_request(orchestrator, "run1")
     assert run["pull_request"]["number"] == 12 and len(pulls) == 1
     assert git(remote, "rev-list", "--count", "dev..dark-factory/ns/key-1").strip() == "2"
@@ -186,6 +188,11 @@ async def test_publish_commits_pushes_and_opens_one_pull_request(setup):
 async def test_publish_refuses_without_changes_or_in_wrong_state(setup):
     orchestrator, remote, worktree, calls, pulls = setup
     (worktree / "greet.py").unlink()
+    with pytest.raises(FactoryError) as stale:
+        await publish.publish_pull_request(orchestrator, "run1")
+    assert stale.value.code == "worktree_outdated" and not calls
+    assert not git(worktree, "status", "--porcelain")
+    await worktrees.refresh_artifacts(orchestrator, "run1")
     with pytest.raises(FactoryError) as error:
         await publish.publish_pull_request(orchestrator, "run1")
     assert error.value.code == "nothing_to_publish" and not calls

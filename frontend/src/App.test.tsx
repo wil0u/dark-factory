@@ -109,6 +109,28 @@ describe('local worktree', () => {
     expect(screen.getByText('Chemin copié')).toBeTruthy();
   });
 
+  it('reloads a worktree diff and warns that the previous validations are historical', async () => {
+    let refreshed = false;
+    const request = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => {
+      if (path.endsWith('/refresh-worktree')) {
+        refreshed = true;
+        return { changed: true };
+      }
+      if (path.endsWith('/diff')) return {
+        text: refreshed ? 'diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -0,0 +1 @@\n+manual edit\n' : '',
+        truncated: false,
+      };
+      return { ...local, worktree_refreshed_at: refreshed ? '2026-12-12T12:00:00Z' : undefined };
+    });
+    const onTabChange = vi.fn();
+    renderPanel({ ticket: selected, activeTab: 'diff', onTabChange });
+    await userEvent.click(await screen.findByRole('button', { name: 'Actualiser le diff' }));
+    expect(request).toHaveBeenCalledWith('/runs/run1/refresh-worktree', 'POST');
+    expect(onTabChange).toHaveBeenCalledWith('diff');
+    expect(await screen.findByText(/manual edit/)).toBeTruthy();
+    expect(await screen.findByText(/concernent la version initiale/)).toBeTruthy();
+  });
+
   it.each([{ workspace_removed: true }, { workspace: null }, { execution_mode: 'podman' }, { execution_mode: 'demo' }])(
     'hides local actions for %o', async override => {
       serveRun({ ...local, ...override });
@@ -1631,8 +1653,10 @@ describe('auto-approve labels', () => {
     ],
   };
 
-  it('sends auto_approve_labels from AddSourceForm', async () => {
-    const empty = { execution_mode: 'local', sources: [], profiles: [] };
+  it('sends a configured profile and auto_approve_labels from AddSourceForm', async () => {
+    const empty = { execution_mode: 'local', sources: [], profiles: [
+      { id: 'codex', command: ['codex-acp'] }, { id: 'claude', command: ['custom-claude'] },
+    ] };
     const created = {
       ...empty,
       sources: [{ id: 'source-ci', workflow: '/w.md', repository: '/w/source-ci', auto_approve_labels: ['agent-ready'] }],
@@ -1648,6 +1672,9 @@ describe('auto-approve labels', () => {
     render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
     await user.click(await screen.findByRole('button', { name: /Ajouter une source/ }));
     await user.type(screen.getByLabelText('Dépôt GitHub'), 'sourceopendata/source-ci');
+    const agent = screen.getByLabelText('Agent');
+    expect(agent.querySelectorAll('option[value="claude"]')).toHaveLength(1);
+    await user.selectOptions(agent, 'codex');
     await user.type(screen.getByLabelText('Tags de démarrage automatique'), 'agent-ready, auto-fix');
     await user.type(screen.getByLabelText('Dossier local du dépôt'), '/w/source-ci');
     await user.type(screen.getByLabelText('Token'), 'secret-value');
@@ -1655,7 +1682,7 @@ describe('auto-approve labels', () => {
     expect(api).toHaveBeenCalledWith(
       '/sources',
       'POST',
-      expect.objectContaining({ auto_approve_labels: ['agent-ready', 'auto-fix'] })
+      expect.objectContaining({ agent: 'codex', auto_approve_labels: ['agent-ready', 'auto-fix'] })
     );
   });
 

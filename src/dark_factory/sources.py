@@ -93,12 +93,19 @@ def clean_list(values: list[str]) -> list[str]:
     return [value.strip() for value in values if value.strip()]
 
 
+def source_profile(settings: Settings, agent: str) -> AgentProfile:
+    profile = next((p for p in settings.profiles if p.id == agent), AGENTS.get(agent))
+    if profile is None:
+        raise FactoryError("profile_not_found", f"Profil ACP indisponible : {agent}")
+    return profile
+
+
 class SourceDraft(BaseModel):
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     kind: Literal["github", "gitlab", "azure_devops", "m365_excel", "m365_list", "excel_file"]
     repository: str = Field(min_length=1, description="Local Git repository the agent works in")
     base_ref: str = Field(default="HEAD", min_length=1, max_length=200)
-    agent: Literal["claude", "antigravity", "dcode"] = "claude"
+    agent: str = Field(default="claude", min_length=1)
     # None only for a source without a secret (a local Excel file).
     token_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{1,100}$")
     token: str | None = Field(default=None, max_length=16000)
@@ -258,6 +265,7 @@ async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Se
         raise FactoryError("source_exists", f"A source named {draft.id} already exists")
     if orchestrator.running:
         raise FactoryError("runs_active", "Stop active runs before changing connections")
+    selected = source_profile(settings, draft.agent)
     repository = Path(draft.repository).expanduser().resolve()
     await asyncio.to_thread(verify_repository, repository, draft.base_ref)
     text = draft.workflow_text()
@@ -277,7 +285,7 @@ async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Se
 
     profiles = list(settings.profiles)
     if not any(profile.id == draft.agent for profile in profiles):
-        profiles.append(AGENTS[draft.agent])
+        profiles.append(selected)
     source = Source(
         id=draft.id,
         workflow=str(path),

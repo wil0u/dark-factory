@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { api } from '../../api';
-import { AddSourceForm, BUILTIN_AGENTS, technicalInput, type BuiltInAgentId } from '../../components/AddSourceForm';
+import { AddSourceForm, agentOptions, BUILTIN_AGENTS, technicalInput, type BuiltInAgentId } from '../../components/AddSourceForm';
 import { Icon } from '../../components/Icon';
 import { useSourceModels } from '../../components/ModelPicker';
 import { SourceBadge } from '../../components/SourceBadge';
@@ -82,24 +82,6 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
     } finally {
       setUpdatingAgent(null);
     }
-  };
-
-  const agentOptions = (current: string) => {
-    const items: { id: string; label: string }[] = (Object.keys(BUILTIN_AGENTS) as BuiltInAgentId[]).map((id) => ({
-      id,
-      label: BUILTIN_AGENTS[id].label,
-    }));
-    const seen = new Set(items.map((item) => item.id));
-    for (const profile of settings?.profiles ?? []) {
-      if (!seen.has(profile.id)) {
-        items.push({ id: profile.id, label: profile.id });
-        seen.add(profile.id);
-      }
-    }
-    if (current && !seen.has(current)) {
-      items.push({ id: current, label: current });
-    }
-    return items;
   };
 
   /** The default model belongs to the agent profile, shared by every source that uses it. */
@@ -200,6 +182,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
       {adding ? (
         <AddSourceForm
           existingSources={settings?.sources}
+          profiles={settings?.profiles}
           onCancel={() => setAdding(false)}
           onCreated={(value) => {
             show(value);
@@ -327,7 +310,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                             onChange={(e) => changeSourceAgent(source.id, e.target.value)}
                             className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-sm py-0.5 font-mono text-mono-xs text-light-on-surface focus:border-light-primary focus:outline-none disabled:opacity-60"
                           >
-                            {agentOptions(source.profile || 'dcode').map((option) => (
+                            {agentOptions(settings.profiles, source.profile || 'dcode').map((option) => (
                               <option key={option.id} value={option.id}>
                                 {option.label}
                               </option>

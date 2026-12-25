@@ -125,7 +125,8 @@ async def test_gitlab_pagination_is_atomic_on_later_error():
     await adapter.close()
 
 
-async def test_azure_board_scope_and_batch():
+@pytest.mark.parametrize("kind", ["User Story", "Bug"])
+async def test_azure_board_scope_and_batch(kind):
     calls = []
 
     def handler(request):
@@ -142,6 +143,7 @@ async def test_azure_board_scope_and_batch():
                 request, {"name": "Stories", "fields": {"columnField": {"referenceName": "Board.Column"}}}
             )
         if path.endswith("/wiql"):
+            assert "'User Story','Bug'" in json_body(request)["query"]
             assert "UNDER 'Project\\Team'" in json_body(request)["query"]
             return response(request, {"workItems": [{"id": 42}]})
         if path.endswith("/workitemsbatch"):
@@ -155,7 +157,8 @@ async def test_azure_board_scope_and_batch():
                             "fields": {
                                 "System.TeamProject": "Project",
                                 "System.AreaPath": "Project\\Team\\API",
-                                "System.WorkItemType": "User Story",
+                                "System.WorkItemType": kind,
+                                "Microsoft.VSTS.TCM.ReproSteps": "Click here",
                                 "System.Title": "A story",
                                 "System.State": "Active",
                                 "System.AssignedTo": {"id": "user-9"},
@@ -189,6 +192,11 @@ async def test_azure_board_scope_and_batch():
     assert values[0].created_at is None
     assert values[0].labels == ["api", "ready"]
     assert (await adapter.fetch_issues_by_ids([values[0].id])) == values
+    assert values[0].description == ("Click here" if kind == "Bug" else None)
+    assert adapter.new_item("New")[0] == "User Story"
+    adapter.provider["include_bugs"] = False
+    adapter.refresh_scope()
+    assert bool(await adapter.fetch_issues_by_ids([values[0].id])) == (kind != "Bug")
     assert all(request.headers.get("authorization", "").startswith("Basic ") for request in calls)
     await adapter.close()
 

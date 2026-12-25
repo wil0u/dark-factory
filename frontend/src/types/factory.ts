@@ -103,6 +103,7 @@ export interface Run {
   workspace: { key: string; path: string; branch?: string | null } | null;
   workspace_removed?: boolean;
   worktree_targets?: WorktreeTarget[];
+  worktree_refreshed_at?: string;
   pull_request?: PullRequest | null;
   /** The validated plan this run implements, if launched with one. */
   plan_id?: string | null;

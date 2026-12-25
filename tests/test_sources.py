@@ -131,6 +131,38 @@ def test_state_keeps_local_repository_when_workflow_cannot_load(client, repo):
     assert source["repository"] == str(repo.resolve())
 
 
+def test_replacing_token_invalidates_cached_tracker(client, repo):
+    engine = client.app.state.orchestrator
+    engine.tracker_factory = lambda config: build_tracker(
+        config, engine.secrets, transport=httpx.MockTransport(gh_handler)
+    )
+    assert client.post("/api/v1/sources", json=draft(repo, token="old-token")).status_code == 200
+    original = engine.sources["app"]["adapter"]
+    for name in ("other", "github-personal"):
+        result = client.post("/api/v1/secrets", json={"name": name, "value": "test-token-not-for-production"})
+        assert result.status_code == 204
+        client.portal.call(engine.tick)
+        assert original.client.is_closed == (name == "github-personal")
+    assert engine.sources["app"]["error"] is None
+    assert client.get("/api/v1/issues").json()[0]["issue"]["title"] == "Implement task"
+
+
+def test_custom_profile_reused_and_unknown_profile_rejected_before_writes(client, repo, tmp_path):
+    settings = client.get("/api/v1/settings").json()
+    settings["profiles"].append({"id": "codex", "command": ["custom-acp", "--flag"]})
+    saved = client.put("/api/v1/settings", json=settings).json()
+    for endpoint in ("/api/v1/sources/check", "/api/v1/sources"):
+        result = client.post(endpoint, json=draft(repo, agent="absent"))
+        assert result.json()["error"]["code"] == "profile_not_found"
+        assert not (tmp_path / "data/workflows/app.md").exists()
+        assert client.app.state.orchestrator.secrets.values == {}
+    data = draft(repo, agent="codex")
+    assert client.post("/api/v1/sources/check", json=data).status_code == 200
+    created = client.post("/api/v1/sources", json=data).json()
+    assert created["sources"][0]["profile"] == "codex"
+    assert created["profiles"] == saved["profiles"]
+
+
 def test_create_adds_antigravity_profile_when_selected(client, repo):
     result = client.post("/api/v1/sources", json=draft(repo, agent="antigravity"))
     assert result.status_code == 200, result.text

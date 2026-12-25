@@ -61,8 +61,9 @@ async def test_gitlab_uses_remove_labels_instead_of_replacing_the_label_list():
         await adapter.close()
 
 
-@pytest.mark.parametrize("conflicts", [1, 3])
-async def test_azure_revision_test_reloads_after_conflict_and_preserves_concurrent_tags(conflicts):
+@pytest.mark.parametrize("scenario", ["last", "denied", "conflict", "repeated"])
+async def test_azure_revision_test_and_tag_cleanup(scenario):
+    conflicts = 3 if scenario == "repeated" else 1
     item = {
         "id": 42,
         "rev": 1,
@@ -73,7 +74,7 @@ async def test_azure_revision_test_reloads_after_conflict_and_preserves_concurre
             "System.Title": "Task",
             "System.State": "Active",
             "System.AssignedTo": {"id": "user"},
-            "System.Tags": "Claude; Keep",
+            "System.Tags": "Claude" if scenario == "last" else "Claude; Keep",
         },
     }
     patches = []
@@ -86,6 +87,12 @@ async def test_azure_revision_test_reloads_after_conflict_and_preserves_concurre
                 patch = json_body(request)
                 patches.append(patch)
                 assert patch[0] == {"op": "test", "path": "/rev", "value": item["rev"]}
+                if scenario == "denied":
+                    return response(request, {}, 403)
+                if scenario == "last":
+                    assert patch[1] == {"op": "remove", "path": "/fields/System.Tags"}
+                    del item["fields"]["System.Tags"]
+                    return response(request, item)
                 if len(patches) <= conflicts:
                     item["rev"] += 1
                     item["fields"]["System.Tags"] = "Claude; Keep; Concurrent"
@@ -115,7 +122,15 @@ async def test_azure_revision_test_reloads_after_conflict_and_preserves_concurre
     adapter._user = {"id": "user"}
     try:
         issue = (await adapter.fetch_issues_by_ids([f"ado:{adapter.instance}:42"]))[0]
-        if conflicts == 3:
+        if scenario == "denied":
+            with pytest.raises(FactoryError, match="vso.work_write") as error:
+                await adapter.remove_labels(issue, ["claude"])
+            assert error.value.code == "tracker_write_denied" and len(patches) == 1
+        elif scenario == "last":
+            await adapter.remove_labels(issue, ["claude"])
+            await adapter.remove_labels(issue, ["claude"])
+            assert "System.Tags" not in item["fields"] and len(patches) == 1
+        elif conflicts == 3:
             with pytest.raises(FactoryError) as error:
                 await adapter.remove_labels(issue, ["claude"])
             assert error.value.retryable and error.value.code == "tag_revision_conflict"

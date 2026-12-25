@@ -13,7 +13,7 @@ from pathlib import Path
 
 from acp import RequestError
 
-from . import automation
+from . import automation, worktrees
 from .agent_auth import authentication, authentication_checks
 from .agents import ACPSession, ask_agent, discover_models
 from .config import Workflow, normalize
@@ -782,6 +782,10 @@ class Orchestrator:
                     raise FactoryError("run_active", "Cancel the execution first")
                 if action == "review" and item["status"] != "awaiting_review":
                     raise FactoryError("not_reviewable", "No completed execution is awaiting review")
+                if action == "review":
+                    run = self.store.get("runs", item["run_id"])
+                    if run and worktrees.has_worktree(run):
+                        await worktrees.checked_snapshot(self, run)
                 if action == "ignore":
                     item["auto_ignored"] = True
                 item.update(

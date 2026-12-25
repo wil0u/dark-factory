@@ -64,10 +64,10 @@ export function TicketDetailPanel({
   planHandlers,
 }: TicketDetailPanelProps) {
   const runId = ticket?.run_id;
-  const { run: detail, diff, error: loadError } = useRunDetail(
+  const { run: detail, diff, error: loadError, reload } = useRunDetail(
     runId,
     runTick,
-    `${runSummary?.status}|${runSummary?.finished_at}`
+    `${runSummary?.status}|${runSummary?.finished_at}|${runSummary?.worktree_refreshed_at}`
   );
   const run = detail ?? runSummary ?? null;
   const active = Boolean(ticket && ACTIVE_STATUSES.includes(ticket.status));
@@ -129,7 +129,19 @@ export function TicketDetailPanel({
         </div>
 
         {detail && detail.id === runId && !runSummary?.workspace_removed && (
-          <WorktreeActions key={detail.id} run={detail} />
+          <WorktreeActions
+            key={detail.id}
+            run={detail}
+            onRefreshed={active ? undefined : () => {
+              reload();
+              onTabChange('diff');
+            }}
+          />
+        )}
+        {run?.worktree_refreshed_at && (
+          <p role="note" className="font-body text-body-sm text-status-attention-fg">
+            Le worktree a changé après l’exécution. Le rapport et les tests de l’agent concernent la version initiale.
+          </p>
         )}
         <div
           role="note"
@@ -180,7 +192,7 @@ export function TicketDetailPanel({
 
         {activeTab === 'ticket' && <TicketTab ticket={ticket} kind={sourceKind} />}
         {activeTab === 'resultat' && <ResultTab run={run} mode={effectiveMode} branch={branch} />}
-        {activeTab === 'diff' && <DiffTab key={ticket.id} run={run} diff={diff} />}
+        {activeTab === 'diff' && <DiffTab key={`${ticket.id}|${run?.worktree_refreshed_at}`} run={run} diff={diff} />}
         {activeTab === 'activite' && <ActivityTab run={run} detail={detail} duration={duration} />}
       </div>
 
