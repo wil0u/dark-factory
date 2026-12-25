@@ -989,7 +989,7 @@ class Orchestrator:
                     await backend.reap()
                     self.reaped = True
             env = {key: self.secrets.resolve(ref) for key, ref in profile.secret_env.items()}
-            mcp_servers, mcp_secrets = self.mcp_servers(profile)
+            mcp_servers, mcp_secrets = self.mcp_servers(profile, run)
             secret_values = list(env.values()) + mcp_secrets
             await event({"event": "preparing_workspace"})
             if run["base_sha"] is None:
@@ -1160,10 +1160,14 @@ class Orchestrator:
                 )
             self.wake.set()
 
-    def mcp_servers(self, profile):
+    def mcp_servers(self, profile, run=None):
         """The profile's MCP servers with their environment resolved, and the secret values to redact."""
         servers, secret_values = [], []
         for server in profile.mcp_servers:
+            if "--ticket-action" in server.args:
+                if not run or run.get("trigger") != "auto":
+                    continue
+                server = server.model_copy(update={"args": [*server.args, "--run-id", run["id"]]})
             secrets = {key: self.secrets.resolve(ref) for key, ref in server.secret_env.items()}
             servers.append((server, {**server.env, **secrets}))
             secret_values += secrets.values()

@@ -133,19 +133,35 @@ async def checked_snapshot(orchestrator, run):
     return workspace
 
 
+def reviewable_run(store, run_id):
+    run = store.get("runs", run_id)
+    if not run:
+        raise FactoryError("run_not_found", "Exécution introuvable.")
+    item = store.get("issues", run["issue_id"])
+    if (
+        not item
+        or item.get("run_id") != run_id
+        or run["status"] not in {"awaiting_review", "completed", "failed", "interrupted"}
+    ):
+        raise FactoryError("not_reviewable", "Seule la dernière exécution terminée peut être actualisée.")
+    return run, item
+
+
+async def worktree_status(orchestrator, run_id):
+    run, _ = reviewable_run(orchestrator.store, run_id)
+    try:
+        await checked_snapshot(orchestrator, run)
+    except FactoryError as exc:
+        if exc.code != "worktree_outdated":
+            raise
+        return {"stale": True}
+    return {"stale": False}
+
+
 async def refresh_artifacts(orchestrator, run_id):
     async with orchestrator.lock:
         store = orchestrator.store
-        run = store.get("runs", run_id)
-        if not run:
-            raise FactoryError("run_not_found", "Exécution introuvable.")
-        item = store.get("issues", run["issue_id"])
-        if (
-            not item
-            or item.get("run_id") != run_id
-            or run["status"] not in {"awaiting_review", "completed", "failed", "interrupted"}
-        ):
-            raise FactoryError("not_reviewable", "Seule la dernière exécution terminée peut être actualisée.")
+        run, item = reviewable_run(store, run_id)
         workspace = await validate_worktree(orchestrator, run)
         backend = orchestrator.backend_for(run)
         previous = run.get("artifacts") or {}

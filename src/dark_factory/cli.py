@@ -156,6 +156,10 @@ def main(argv=None):
         help="Tag that auto-starts eligible tickets for a positional workflow (repeatable)",
     )
     parser.add_argument("--data-dir", type=Path)
+    from .mcp_server import TICKET_TOOLS
+
+    parser.add_argument("--ticket-action", choices=list(TICKET_TOOLS), action="append", default=[])
+    parser.add_argument("--run-id", help="Current Dark Factory run for --ticket-action")
     parser.add_argument(
         "--demo", action="store_true", help="Use generated tickets and a deterministic ACP agent"
     )
@@ -178,7 +182,11 @@ def main(argv=None):
         # stdout carries the protocol: nothing else may print, and the app's log file stays its own.
         from .mcp_server import main as mcp_main
 
-        raise SystemExit(mcp_main(directory, allow_write=args.allow_write))
+        if args.ticket_action and (args.allow_write or args.demo or not args.run_id):
+            parser.error("--ticket-action requires --run-id and local mode")
+        raise SystemExit(
+            mcp_main(directory, allow_write=args.allow_write, actions=args.ticket_action, run_id=args.run_id)
+        )
     if args.command == "m365-login":
         if not args.client_id or not args.secret:
             parser.error("m365-login needs --client-id and --secret")

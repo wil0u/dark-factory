@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -86,8 +87,17 @@ class RunRef(Arguments):
     run_id: str = Field(min_length=1, description="Run ID, as get_ticket gives it")
 
 
+class TicketContent(Arguments):
+    content: str = Field(min_length=1, max_length=65000)
+
+
 class FactoryTools:
-    def __init__(self, directory: Path, *, allow_write: bool = False, tracker_factory=None):
+    def __init__(
+        self, directory: Path, *, allow_write: bool = False, tracker_factory=None, actions=(), run_id=None
+    ):
+        self.actions = set(actions)
+        self.run_id = run_id
+        self.published = set()
         self.directory = directory
         self.allow_write = allow_write
         self.tracker_factory = tracker_factory
@@ -188,6 +198,85 @@ class FactoryTools:
             "author": version and version.get("author"),
             "content": version and version.get("content"),
         }
+
+    def update_description(self, args: TicketContent) -> dict:
+        return self.write_current_ticket("update_description", args.content)
+
+    def add_comment(self, args: TicketContent) -> dict:
+        return self.write_current_ticket("add_comment", args.content)
+
+    def approved_ticket(self):
+        from .orchestrator import approval_profile_hash, routing_hash
+
+        run = self.store.get("runs", self.run_id)
+        if not run or run["status"] != "running" or run.get("trigger") != "auto":
+            raise ToolError("This action requires an active automatic run")
+        item = self.store.get("issues", run["issue_id"])
+        if not item or item.get("run_id") != self.run_id or item.get("source_id") != run["source_id"]:
+            raise ToolError("The ticket no longer belongs to this run")
+        settings = self.store.settings()
+        source = next((s for s in settings.sources if s.id == run["source_id"]), None)
+        profile = next((p for p in settings.profiles if p.id == run.get("profile_id")), None)
+        if (
+            not source
+            or not profile
+            or run.get("routing_hash") != routing_hash(source)
+            or run.get("profile_hash") != approval_profile_hash(profile, run.get("model"))
+        ):
+            raise ToolError("Missing source or changed profile")
+        if source.resolve_launch(run.get("trigger_labels", []))[0] != profile.id:
+            raise ToolError("The trigger no longer selects this profile")
+        return run, source, profile.ticket_actions & self.actions & TICKET_TOOLS.keys()
+
+    def write_current_ticket(self, action, content):
+        from .config import Workflow
+        from .secrets import Secrets
+        from .trackers import build_tracker
+
+        run, source, allowed = self.approved_ticket()
+        if action not in allowed or action in self.published or not content.strip():
+            raise ToolError("Action unavailable, empty content or already published")
+        workflow = Workflow(Path(source.workflow))
+        tracker = workflow.config.tracker
+        if tracker.kind not in {"github", "gitlab", "azure_devops"} or workflow.hash != run["workflow_hash"]:
+            raise ToolError("Expected the approved workflow")
+        factory = self.tracker_factory or (lambda config: build_tracker(config, Secrets()))
+
+        async def publish():
+            adapter = factory(tracker)
+            try:
+                issues = await adapter.fetch_issues_by_ids([run["issue_id"]])
+                if (
+                    not issues
+                    or issues[0].id != run["issue_id"]
+                    or issues[0].fingerprint() != run["issue_fingerprint"]
+                ):
+                    raise ToolError("The ticket changed since approval. Review it before retrying.")
+                issue = issues[0]
+                if (
+                    not workflow.eligible(issue)
+                    or source.resolve_launch(issue.labels)[0] != run["profile_id"]
+                ):
+                    raise ToolError("The ticket is no longer eligible for this profile")
+                if action == "update_description" and content.strip() == (issue.description or "").strip():
+                    raise ToolError("The description is unchanged")
+                # The run can end while the tracker is answering.
+                if action not in self.approved_ticket()[2]:
+                    raise ToolError("Action no longer authorized")
+                return await getattr(adapter, action)(issue, content)
+            finally:
+                await adapter.close()
+
+        try:
+            result = asyncio.run(publish())
+        except FactoryError as exc:
+            raise ToolError(exc.message) from exc
+        except ToolError:
+            raise
+        except Exception as exc:
+            raise ToolError(f"Ticket action failed ({type(exc).__name__})") from exc
+        self.published.add(action)
+        return result
 
     def create_ticket(self, args: NewTicket) -> dict:
         if not self.allow_write:
@@ -375,10 +464,27 @@ WRITE_TOOLS = {
 }
 
 
+TICKET_TOOLS = {
+    "update_description": "Replace the full description of the current ticket with the supplied Markdown.",
+    "add_comment": "Post the supplied Markdown as a comment on the current ticket.",
+}
+
+
 class Server:
     def __init__(self, tools: FactoryTools):
         self.tools = tools
-        self.tools_offered = {**TOOLS, **(WRITE_TOOLS if tools.allow_write else {})}
+        if tools.actions:
+            try:
+                allowed = tools.approved_ticket()[2]
+            except (ToolError, FactoryError):
+                allowed = set()
+            self.tools_offered = {
+                name: (TicketContent, description)
+                for name, description in TICKET_TOOLS.items()
+                if name in allowed
+            }
+        else:
+            self.tools_offered = {**TOOLS, **(WRITE_TOOLS if tools.allow_write else {})}
 
     def tool_list(self) -> list[dict]:
         return [
@@ -386,7 +492,9 @@ class Server:
                 "name": name,
                 "description": description,
                 "inputSchema": model.model_json_schema(),
-                "annotations": WRITES_TRACKER if name in WRITE_TOOLS else READ_ONLY,
+                "annotations": {**WRITES_TRACKER, "destructiveHint": name == "update_description"}
+                if name in WRITE_TOOLS or name in TICKET_TOOLS
+                else READ_ONLY,
             }
             for name, (model, description) in self.tools_offered.items()
         ]
@@ -406,7 +514,9 @@ class Server:
                     "protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": SERVER_INFO,
-                    "instructions": WRITE_INSTRUCTIONS if self.tools.allow_write else INSTRUCTIONS,
+                    "instructions": "Only the current ticket may be modified."
+                    if self.tools.actions
+                    else (WRITE_INSTRUCTIONS if self.tools.allow_write else INSTRUCTIONS),
                 },
             )
         if method == "ping":
@@ -430,6 +540,8 @@ class Server:
             return tool_error("Invalid arguments: " + "; ".join(e["msg"] for e in exc.errors()))
         except ToolError as exc:
             return tool_error(str(exc))
+        except FactoryError as exc:
+            return tool_error(exc.message)
         return {
             "content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False, indent=1)}],
             "structuredContent": value,
@@ -464,14 +576,32 @@ def tool_error(message: str) -> dict:
     return {"content": [{"type": "text", "text": message}], "isError": True}
 
 
+def restore_session_bus() -> None:
+    """ACP clients may strip the desktop environment before starting the MCP subprocess."""
+    if sys.platform != "linux" or os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    bus = Path(runtime) / "bus"
+    try:
+        if bus.is_absolute() and bus.is_socket() and bus.stat().st_uid == os.getuid():
+            os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+    except OSError:
+        # A tracker using an environment variable needs no desktop session.
+        return
+
+
 def main(
     directory: Path,
     stdin: BinaryIO | None = None,
     stdout: BinaryIO | None = None,
     *,
     allow_write: bool = False,
+    actions=(),
+    run_id=None,
 ) -> Literal[0]:
-    tools = FactoryTools(directory, allow_write=allow_write)
+    if actions or allow_write:
+        restore_session_bus()
+    tools = FactoryTools(directory, allow_write=allow_write, actions=actions, run_id=run_id)
     try:
         Server(tools).serve(stdin or sys.stdin.buffer, stdout or sys.stdout.buffer)
     finally:

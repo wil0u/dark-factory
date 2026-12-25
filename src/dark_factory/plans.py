@@ -257,11 +257,11 @@ class Planner:
             if not item or not entry:
                 raise FactoryError("source_unavailable", "Source configuration is not available")
             adapter = entry["adapter"]
-            if not getattr(adapter, "comment_issue", None):
+            if not getattr(adapter, "add_comment", None):
                 raise FactoryError("comment_unsupported", "This source cannot comment on tickets")
             issue = Issue.model_validate(item["issue"])
         # The tracker call runs outside the lock: it can take a while and changes nothing here.
-        posted = await adapter.comment_issue(issue, publication(version, validated))
+        posted = await adapter.add_comment(issue, publication(version, validated))
         async with self.orchestrator.lock:
             plan = self.get(plan_id)
             plan["published"] = {

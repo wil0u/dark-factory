@@ -111,7 +111,7 @@ async def test_plan_is_published_on_its_ticket(tmp_path, monkeypatch):
         assert plan["published"]["validated"] is True
         assert "Version 1 (validée)" in adapter.comments["demo:1"][-1]
 
-        monkeypatch.delattr(DemoAdapter, "comment_issue")
+        monkeypatch.delattr(DemoAdapter, "add_comment")
         with pytest.raises(FactoryError) as error:
             await engine.planner.publish(plan["id"])
         assert error.value.code == "comment_unsupported"
@@ -142,7 +142,7 @@ async def test_github_and_gitlab_post_the_comment_on_the_issue():
         return gh_handler(request)
 
     adapter = github(gh)
-    posted = await adapter.comment_issue(ticket(number="4"), "# Plan")
+    posted = await adapter.add_comment(ticket(number="4"), "# Plan")
     assert calls == [("/repos/octo/app/issues/4/comments", {"body": "# Plan"})]
     assert posted == {"url": "https://github.com/octo/app/issues/4#c1"}
     await adapter.close()
@@ -156,7 +156,7 @@ async def test_github_and_gitlab_post_the_comment_on_the_issue():
         return gl_handler(request)
 
     adapter = gitlab(gl)
-    posted = await adapter.comment_issue(ticket(project_id="7", iid="4"), "# Plan")
+    posted = await adapter.add_comment(ticket(project_id="7", iid="4"), "# Plan")
     assert calls == [("/api/v4/projects/7/issues/4/notes", {"body": "# Plan"})]
     assert posted == {"url": "https://tracker.example/issues/4#note_31"}
     await adapter.close()
@@ -172,7 +172,7 @@ async def test_azure_comment_is_escaped_html_and_refusals_name_the_permission():
         return azure_handler([])(request)
 
     adapter = azure(ado)
-    await adapter.comment_issue(ticket(work_item_id="51"), "<b>x</b>\ny")
+    await adapter.add_comment(ticket(work_item_id="51"), "<b>x</b>\ny")
     [request] = calls
     assert request.url.params["api-version"] == "7.1-preview.4"
     assert request.url.path == "/org/Project/_apis/wit/workItems/51/comments"
@@ -186,7 +186,7 @@ async def test_azure_comment_is_escaped_html_and_refusals_name_the_permission():
 
     adapter = github(denied)
     with pytest.raises(FactoryError) as error:
-        await adapter.comment_issue(ticket(number="4"), "Plan")
+        await adapter.add_comment(ticket(number="4"), "Plan")
     assert error.value.code == "tracker_write_denied" and "cannot comment" in error.value.message
     await adapter.close()
 
@@ -197,7 +197,7 @@ async def test_azure_comment_is_escaped_html_and_refusals_name_the_permission():
 
     adapter = github(refused)
     with pytest.raises(FactoryError) as error:
-        await adapter.comment_issue(ticket(number="4"), "Plan")
+        await adapter.add_comment(ticket(number="4"), "Plan")
     assert error.value.code == "comment_error"
     await adapter.close()
 
@@ -216,3 +216,29 @@ def test_plan_api_takes_a_model_and_publishes(tmp_path):
         published = client.post(f"/api/v1/plans/{plan_id}/publish")
         assert published.status_code == 200, published.text
         assert published.json()["published"]["version"] == 1
+
+
+async def test_replace_description_on_gitlab_and_azure():
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path, json_body(request)))
+        return response(request, {}, 200)
+
+    adapter = gitlab(handler)
+    await adapter.update_description(ticket(project_id="7", iid="4"), "# Revised")
+    await adapter.close()
+    adapter = azure(handler)
+    await adapter.update_description(ticket(work_item_id="51", revision=6), "<b>x</b>\ny")
+    await adapter.close()
+    assert calls == [
+        ("PUT", "/api/v4/projects/7/issues/4", {"description": "# Revised"}),
+        (
+            "PATCH",
+            "/org/Project/_apis/wit/workItems/51",
+            [
+                {"op": "test", "path": "/rev", "value": 6},
+                {"op": "add", "path": "/fields/System.Description", "value": "&lt;b&gt;x&lt;/b&gt;<br>y"},
+            ],
+        ),
+    ]

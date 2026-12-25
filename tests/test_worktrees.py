@@ -131,11 +131,18 @@ async def test_refresh_worktree_and_review_external_edits(desktop):
     review = "/api/v1/issues/t/decision"
     assert client.post(refresh).json()["changed"]
     assert not client.post(refresh).json()["changed"]
+    status = "/api/v1/runs/test/worktree-status"
+    assert client.get(status).json() == {"stale": False}
+    before = store.run_with_events("test")
     (root / "manual.txt").write_text("External edit")
+    assert client.get(status).json() == {"stale": True}
+    assert store.run_with_events("test") == before
+    assert "External edit" not in client.get("/api/v1/runs/test/diff").json()["text"]
     stale = client.post(review, json={"action": "review"})
     assert stale.json()["error"]["code"] == "worktree_outdated"
     assert store.get("issues", issue.id)["status"] == "awaiting_review"
     assert client.post(refresh).json()["changed"]
+    assert client.get(status).json() == {"stale": False}
     assert "External edit" in client.get("/api/v1/runs/test/diff").json()["text"]
     assert client.get("/api/v1/runs/test/artifacts/changes.bundle").status_code == 200
     assert store.get("runs", "test")["final_message"] == "Original"
@@ -154,10 +161,13 @@ async def test_refresh_worktree_and_review_external_edits(desktop):
         "-m",
         "New history",
     )
+    assert client.get(status).json() == {"stale": True}
     assert client.post(refresh).json()["changed"]
     assert store.get("issues", issue.id)["status"] == "awaiting_review"
     store.put("runs", "test", run | {"status": "running"})
+    assert client.get(status).json()["error"]["code"] == "not_reviewable"
     assert client.post(refresh).json()["error"]["code"] == "not_reviewable"
     store.put("runs", "test", run)
     store.put("issues", issue.id, item | {"run_id": "new"})
+    assert client.get(status).json()["error"]["code"] == "not_reviewable"
     assert client.post(refresh).json()["error"]["code"] == "not_reviewable"

@@ -338,6 +338,10 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     async def open_run_worktree(run_id: str, request: OpenWorktree):
         await worktrees.open_worktree(app.state.orchestrator, run_id, request.target)
 
+    @app.get("/api/v1/runs/{run_id}/worktree-status")
+    async def worktree_status(run_id: str):
+        return await worktrees.worktree_status(app.state.orchestrator, run_id)
+
     @app.post("/api/v1/runs/{run_id}/refresh-worktree")
     async def refresh_worktree(run_id: str):
         return await worktrees.refresh_artifacts(app.state.orchestrator, run_id)
