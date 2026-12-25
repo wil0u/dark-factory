@@ -366,7 +366,20 @@ class GitLabAdapter(HTTPTracker):
             raise FactoryError("assignment_failed", "GitLab did not confirm the assignment")
         return updated[0]
 
-    async def comment_issue(self, issue, body):
+    async def update_description(self, issue, description):
+        ref = issue.native_ref
+        project = quote(str(ref["project_id"]), safe="")
+        iid = quote(str(ref["iid"]), safe="")
+        await self.write(
+            "PUT",
+            f"/api/v4/projects/{project}/issues/{iid}",
+            json={"description": description},
+            denied="GitLab requires API write access to edit the ticket",
+            refused=("issue_edit_error", "GitLab refused the updated description"),
+        )
+        return {"url": issue.url}
+
+    async def add_comment(self, issue, body):
         ref = issue.native_ref
         note = await self.comment(
             f"/api/v4/projects/{quote(str(ref['project_id']), safe='')}/issues/{quote(str(ref['iid']), safe='')}/notes",
@@ -544,7 +557,18 @@ class GitHubAdapter(HTTPTracker):
             json={"assignees": [self._user["login"]]},
         )
 
-    async def comment_issue(self, issue, body):
+    async def update_description(self, issue, description):
+        number = quote(str(issue.native_ref["number"]), safe="")
+        await self.write(
+            "PATCH",
+            f"{self.root}/issues/{number}",
+            json={"body": description},
+            denied="GitHub requires Issues read and write to edit the ticket",
+            refused=("issue_edit_error", "GitHub refused the updated description"),
+        )
+        return {"url": issue.url}
+
+    async def add_comment(self, issue, body):
         number = quote(str(issue.native_ref["number"]), safe="")
         created = await self.comment(f"{self.root}/issues/{number}/comments", json={"body": body})
         return {"url": created.get("html_url") or issue.url}
@@ -810,7 +834,25 @@ class AzureAdapter(HTTPTracker):
             ],
         )
 
-    async def comment_issue(self, issue, body):
+    async def update_description(self, issue, description):
+        native_id = quote(str(issue.native_ref["work_item_id"]), safe="")
+        revision = issue.native_ref.get("revision")
+        if revision is None:
+            raise FactoryError("issue_edit_error", "Missing work item revision")
+        await self.write(
+            "PATCH",
+            f"{self.root}/_apis/wit/workItems/{native_id}",
+            params={"api-version": "7.1"},
+            headers={"Content-Type": "application/json-patch+json"},
+            json=[
+                {"op": "test", "path": "/rev", "value": revision},
+                {"op": "add", "path": "/fields/System.Description", "value": markdown_html(description)},
+            ],
+            refused=("issue_edit_error", "Azure DevOps refused the updated description"),
+        )
+        return {"url": issue.url}
+
+    async def add_comment(self, issue, body):
         native_id = quote(str(issue.native_ref["work_item_id"]), safe="")
         await self.comment(
             f"{self.root}/_apis/wit/workItems/{native_id}/comments",
@@ -1005,7 +1047,11 @@ class DemoAdapter:
         self.issues.append(issue)
         return issue
 
-    async def comment_issue(self, issue, body):
+    async def update_description(self, issue, description):
+        issue.description = description
+        return {"url": issue.url}
+
+    async def add_comment(self, issue, body):
         self.comments.setdefault(issue.id, []).append(body)
         return {"url": issue.url}
 

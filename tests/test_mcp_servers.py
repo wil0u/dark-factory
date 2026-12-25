@@ -179,3 +179,18 @@ async def test_worker_resolves_server_secrets_and_redacts_them(tmp_path, monkeyp
     finally:
         await engine.close()
         store.close()
+
+
+def test_ticket_server_only_receives_automatic_run_id(tmp_path):
+    store = Store(tmp_path)
+    try:
+        engine = Orchestrator(store)
+        args = ["mcp", "--ticket-action", "add_comment"]
+        profile = AgentProfile(mcp_servers=[McpServer(name="factory", command="df", args=args)])
+        assert engine.mcp_servers(profile) == ([], [])
+        assert engine.mcp_servers(profile, {"trigger": "manual"}) == ([], [])
+        servers, _ = engine.mcp_servers(profile, {"trigger": "auto", "id": "current"})
+        assert servers[0][0].args == [*args, "--run-id", "current"]
+        assert profile.mcp_servers[0].args == args
+    finally:
+        store.close()

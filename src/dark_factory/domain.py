@@ -6,7 +6,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, get_args
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # Every status a stored run may have. Issues (tracked tickets) mirror their run's status,
 # plus the states that only exist before or after a run.
@@ -168,6 +168,40 @@ class AgentProfile(BaseModel):
     # Without them, the model is chosen through the agent's ACP "model" option.
     model_arg: list[str] = Field(default_factory=list)
     prompt: str | None = None
+
+    @model_validator(mode="after")
+    def migrate_ticket_actions(self):
+        # Older profiles named a workflow in the MCP arguments and delegated the plan heading.
+        for server in self.mcp_servers:
+            for index, arg in enumerate(server.args[:-1]):
+                if arg != "--ticket-action":
+                    continue
+                legacy = server.args[index + 1]
+                if legacy == "refine":
+                    server.args[index + 1] = "update_description"
+                    if self.prompt:
+                        self.prompt = self.prompt.replace("refine_ticket", "update_description")
+                elif legacy == "plan":
+                    server.args[index + 1] = "add_comment"
+                    if self.prompt:
+                        self.prompt = self.prompt.replace("publish_plan", "add_comment").replace(
+                            "Le serveur ajoute le titre et publie le commentaire sur le ticket en cours.",
+                            "Le commentaire est publié tel quel sur le ticket en cours.",
+                        )
+                        self.prompt += (
+                            "\nCommence content par le titre Markdown exact « ## Plan d’implémentation proposé »"
+                            " suivi d’une ligne vide puis du plan."
+                        )
+        return self
+
+    @property
+    def ticket_actions(self) -> set[str]:
+        return {
+            server.args[index + 1]
+            for server in self.mcp_servers
+            for index, arg in enumerate(server.args[:-1])
+            if arg == "--ticket-action"
+        }
 
     @field_validator("prompt")
     @classmethod

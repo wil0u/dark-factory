@@ -400,3 +400,112 @@ def test_mcp_exposes_auto_trigger_metadata_and_create_ticket_note(tmp_path):
     rejected = call(server, "create_ticket", {"title": "Auto task", "labels": ["agent-ready"]})
     assert rejected["isError"]
     assert "interdits" in rejected["content"][0]["text"]
+
+
+def test_ticket_actions_are_bound_to_the_approved_run(tmp_path):
+    import asyncio
+    from pathlib import Path
+
+    import httpx
+
+    from dark_factory.config import Workflow
+    from dark_factory.domain import AgentProfile, AutoLaunchRule, McpServer
+    from dark_factory.orchestrator import approval_profile_hash, routing_hash
+    from dark_factory.trackers import GitHubAdapter
+
+    sources(tmp_path, "api")
+    store = Store(tmp_path)
+    settings = store.settings()
+    source = settings.sources[0]
+    for action, old_tool in (("refine", "refine_ticket"), ("plan", "publish_plan")):
+        source.auto_launch_rules.append(AutoLaunchRule(tag="custom-" + action, profile=action))
+        settings.profiles.append(
+            AgentProfile(
+                id=action,
+                prompt=f"Appelle {old_tool}",
+                mcp_servers=[
+                    McpServer(name="factory", command="df", args=["mcp", "--ticket-action", action])
+                ],
+            )
+        )
+    store.save_settings(settings)
+    workflow = Workflow(Path(source.workflow))
+    writes = []
+    record = dict(number=12, title="Fix", body="Old", state="open", assignees=[{"id": 7}])
+
+    def handler(request):
+        if request.method != "GET":
+            writes.append((request.method, request.url.path, json.loads(request.content)))
+            return httpx.Response(200, json={"html_url": "https://example.test/12"})
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"id": 7})
+        if request.url.path.endswith("/issues/12"):
+            return httpx.Response(200, json=record)
+        return httpx.Response(200, json={"id": 42, "full_name": "o/r"})
+
+    def factory(config):
+        return GitHubAdapter(
+            config,
+            type("Secrets", (), {"resolve": lambda self, ref: "test"})(),
+            transport=httpx.MockTransport(handler),
+        )
+
+    for action, name in (("refine", "update_description"), ("plan", "add_comment")):
+        profile = next(p for p in store.settings().profiles if p.id == action)
+        assert profile.ticket_actions == {name}
+        assert name in profile.prompt
+        if action == "plan":
+            assert profile.prompt.count("## Plan d’implémentation proposé") == 1
+        tag = "custom-" + action
+        record["labels"] = [{"name": tag}]
+        adapter = factory(workflow.config.tracker)
+        adapter._scope, adapter._user = {"id": 42, "full_name": "o/r"}, {"id": 7}
+        ticket = adapter.to_issue(record)
+        asyncio.run(adapter.close())
+        store.put("issues", ticket.id, dict(id=ticket.id, source_id="api", run_id=action))
+        store.put(
+            "runs",
+            action,
+            dict(
+                id=action,
+                source_id="api",
+                issue_id=ticket.id,
+                profile_id=action,
+                profile_hash=approval_profile_hash(profile),
+                routing_hash=routing_hash(source),
+                status="running",
+                trigger="auto",
+                trigger_labels=[tag],
+                workflow_hash=workflow.hash,
+                issue_fingerprint=ticket.fingerprint(),
+            ),
+        )
+        tools = FactoryTools(
+            tmp_path, actions=["add_comment", "update_description"], run_id=action, tracker_factory=factory
+        )
+        server = Server(tools)
+        assert set(server.tools_offered) == {name}
+        other = "add_comment" if action == "refine" else "update_description"
+        assert server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": other}})[
+            "error"
+        ]
+        assert server.call(name, {"content": "   "})["isError"]
+        if action == "refine":
+            assert server.call(name, {"content": "Old"})["isError"]
+        approved = store.get("runs", action)
+        for override in ({"trigger": "manual"}, {"profile_hash": "changed"}, {"status": "completed"}):
+            store.put("runs", action, approved | override)
+            assert server.call(name, {"content": "New"})["isError"]
+        store.put("runs", action, approved)
+        assert server.call(name, {"content": "New", "ticket": "other"})["isError"]
+        record["body"] = "Changed"
+        assert server.call(name, {"content": "New"})["isError"]
+        record["body"] = "Old"
+        assert not server.call(name, {"content": "New"})["isError"]
+        assert server.call(name, {"content": "New"})["isError"]
+        tools.close()
+    store.close()
+    assert writes == [
+        ("PATCH", "/repos/o/r/issues/12", {"body": "New"}),
+        ("POST", "/repos/o/r/issues/12/comments", {"body": "New"}),
+    ]

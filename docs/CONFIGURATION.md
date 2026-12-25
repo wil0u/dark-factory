@@ -55,6 +55,13 @@ Chaque exécution conserve son `execution_mode`. Les anciennes exécutions réel
 
 ### Serveurs MCP des agents
 
+Pour une exécution automatique, les labels sélectionnent le profil. Le profil déclare ses droits sur le ticket courant dans les arguments du serveur MCP Dark Factory. Chaque opération reçoit uniquement `content`, le Markdown complet rédigé selon le prompt, titre compris.
+
+- Le profil `refine` utilise `["mcp", "--ticket-action", "update_description"]` pour remplacer la description entière.
+- Le profil `plan` utilise `["mcp", "--ticket-action", "add_comment"]`. Son prompt demande de commencer le commentaire par `## Plan d’implémentation proposé`, suivi d’une ligne vide.
+
+Le serveur dédié expose uniquement les opérations déclarées (option répétable). Dark Factory ajoute l’identifiant d’exécution au lancement. Le serveur vérifie le profil approuvé et relit le ticket avant chaque écriture. Une même opération ne peut réussir qu’une fois par session MCP.
+
 `profiles[].mcp_servers[]` déclare les serveurs MCP (stdio) donnés à l’agent à chaque session ACP (`session/new`). L’onglet Configuration › MCP les édite.
 
 - `name` : unique dans le profil, lettres, chiffres, `.`, `-`, `_`.
