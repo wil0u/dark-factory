@@ -222,6 +222,12 @@ def test_routes_preview_ask_and_add(client, tmp_path, monkeypatch):
     assert answer.json()["columns"]["title"] == "Tâche" and asked["profile"] == "claude"
     assert "Créer le formulaire" in asked["prompt"]
 
+    settings = client.get("/api/v1/settings").json()
+    settings["profiles"].append({"id": "codex", "command": ["custom-acp"]})
+    assert client.put("/api/v1/settings", json=settings).status_code == 200
+    answer = client.post("/api/v1/sources/excel/agent", json={"path": str(path), "agent": "codex"})
+    assert answer.status_code == 200 and asked["profile"] == "codex"
+
     added = client.post("/api/v1/sources/excel/columns", json={"path": str(path), "add": [{"role": "id"}]})
     assert added.status_code == 200, added.text
     assert added.json()["added"] == ["ID"] and added.json()["preview"]["columns"]["id"] == "ID"

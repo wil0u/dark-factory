@@ -4,6 +4,7 @@ import type { Run } from '../../types/factory';
 
 /** Run details (events included) and its diff, reloaded when the run changes. */
 export function useRunDetail(runId: string | null | undefined, tick: number, version: string) {
+  const [refresh, setRefresh] = useState(0);
   const [run, setRun] = useState<Run | null>(null);
   const [diff, setDiff] = useState<{ text: string; truncated: boolean }>({ text: '', truncated: false });
   const [error, setError] = useState('');
@@ -23,9 +24,9 @@ export function useRunDetail(runId: string | null | undefined, tick: number, ver
     return () => {
       alive = false;
     };
-  }, [runId, tick]);
+  }, [runId, tick, refresh]);
 
-  // The patch only changes when the run changes state, not on each streamed event.
+  // Reload after an export, without fetching a patch for each streamed agent event.
   useEffect(() => {
     if (!runId) return;
     let alive = true;
@@ -35,9 +36,9 @@ export function useRunDetail(runId: string | null | undefined, tick: number, ver
     return () => {
       alive = false;
     };
-  }, [runId, version]);
+  }, [runId, version, refresh]);
 
-  return { run, diff, error };
+  return { run, diff, error, reload: () => setRefresh(previous => previous + 1) };
 }
 
 export function useNow(enabled: boolean) {

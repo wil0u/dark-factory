@@ -9,6 +9,7 @@ from test_local import prepared
 
 from dark_factory import worktrees
 from dark_factory.api import create_app
+from dark_factory.domain import Issue
 from dark_factory.orchestrator import Orchestrator
 
 
@@ -116,3 +117,47 @@ async def test_launcher_passes_one_path_argument_without_a_shell(monkeypatch):
     start.return_value.wait.return_value = 1
     with pytest.raises(OSError):
         await worktrees.launch("editor", "/folder")
+
+
+async def test_refresh_worktree_and_review_external_edits(desktop):
+    client, store, run, _ = desktop
+    issue = Issue(id="t", identifier="T", title="Review", state="Active", dispatchable=True)
+    item = {"id": issue.id, "issue": issue.model_dump(), "status": "awaiting_review", "run_id": run["id"]}
+    store.put("issues", issue.id, item)
+    run.update(issue_id=issue.id, status="awaiting_review", final_message="Original")
+    store.put("runs", "test", run)
+    root = Path(run["workspace"]["path"])
+    refresh = "/api/v1/runs/test/refresh-worktree"
+    review = "/api/v1/issues/t/decision"
+    assert client.post(refresh).json()["changed"]
+    assert not client.post(refresh).json()["changed"]
+    (root / "manual.txt").write_text("External edit")
+    stale = client.post(review, json={"action": "review"})
+    assert stale.json()["error"]["code"] == "worktree_outdated"
+    assert store.get("issues", issue.id)["status"] == "awaiting_review"
+    assert client.post(refresh).json()["changed"]
+    assert "External edit" in client.get("/api/v1/runs/test/diff").json()["text"]
+    assert client.get("/api/v1/runs/test/artifacts/changes.bundle").status_code == 200
+    assert store.get("runs", "test")["final_message"] == "Original"
+    assert client.post(review, json={"action": "review"}).json()["status"] == "reviewed"
+    assert not client.post(refresh).json()["changed"]
+    assert store.get("issues", issue.id)["status"] == "reviewed"
+    backend = client.app.state.orchestrator.backend_for(run)
+    await backend.git(
+        root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=t@example.org",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "New history",
+    )
+    assert client.post(refresh).json()["changed"]
+    assert store.get("issues", issue.id)["status"] == "awaiting_review"
+    store.put("runs", "test", run | {"status": "running"})
+    assert client.post(refresh).json()["error"]["code"] == "not_reviewable"
+    store.put("runs", "test", run)
+    store.put("issues", issue.id, item | {"run_id": "new"})
+    assert client.post(refresh).json()["error"]["code"] == "not_reviewable"

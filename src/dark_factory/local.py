@@ -394,42 +394,58 @@ class LocalBackend:
             finally:
                 await self.kill(proc)
 
-    async def collect(self, name, workspace, directory):
-        await self.verify(workspace)
+    async def snapshot(self, workspace):
+        """Capture committed and uncommitted content without touching the operator's index."""
         with tempfile.TemporaryDirectory() as temp:
             env = local_environment({"GIT_INDEX_FILE": str(Path(temp) / "index")})
-            await self.git(workspace.path, "read-tree", "HEAD", env=env)
+            head = (await self.git(workspace.path, "rev-parse", "HEAD")).decode().strip()
+            await self.git(workspace.path, "read-tree", head, env=env)
             await self.git(workspace.path, "add", "--all", "--", ".", env=env)
+            tree = (await self.git(workspace.path, "write-tree", env=env)).decode().strip()
+            return head, tree
+
+    async def collect(self, name, workspace, directory, *, expected_snapshot=None):
+        await self.verify(workspace)
+        head, tree = await self.snapshot(workspace)
+        if expected_snapshot and expected_snapshot != (head, tree):
+            raise FactoryError(
+                "worktree_outdated", "Le worktree a changé pendant la publication. Actualisez le diff."
+            )
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory) as temp:
             patch = await self.git(
                 workspace.path,
                 "diff",
-                "--cached",
                 "--binary",
                 "--no-ext-diff",
                 "--no-textconv",
                 workspace.base_sha,
+                tree,
                 "--",
-                env=env,
             )
-            names = await self.git(
-                workspace.path, "diff", "--cached", "--name-status", workspace.base_sha, "--", env=env
-            )
+            names = await self.git(workspace.path, "diff", "--name-status", workspace.base_sha, tree, "--")
             bundle = Path(temp) / "changes.bundle"
             await self.git(workspace.path, "bundle", "create", str(bundle), "refs/heads/" + workspace.branch)
             if len(patch) > ARTIFACT_LIMIT or bundle.stat().st_size > ARTIFACT_LIMIT:
                 raise FactoryError("artifacts_too_large", "Artifacts exceed 128 MiB")
+            await self.verify(workspace)
+            if (await self.git(workspace.path, "rev-parse", "HEAD")).decode().strip() != head:
+                raise FactoryError("workspace_changed", "Le worktree a changé pendant l’export. Réessayez.")
             result = {
+                "head_sha": head,
+                "tree_sha": tree,
                 "base_sha": workspace.base_sha,
                 "branch": workspace.branch,
                 "files": names.decode(errors="replace"),
                 "patch_sha256": hashlib.sha256(patch).hexdigest(),
                 "execution_mode": self.mode,
             }
-            directory = Path(directory)
-            directory.mkdir(parents=True, exist_ok=True)
-            (directory / "changes.patch").write_bytes(patch)
-            shutil.copyfile(bundle, directory / "changes.bundle")
-            (directory / "manifest.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+            staging = Path(temp)
+            (staging / "changes.patch").write_bytes(patch)
+            (staging / "manifest.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+            for filename in ("changes.bundle", "changes.patch", "manifest.json"):
+                (staging / filename).replace(directory / filename)
             return result
 
     async def cleanup(self, key):

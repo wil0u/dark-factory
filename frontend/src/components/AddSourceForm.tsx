@@ -69,6 +69,24 @@ export const BUILTIN_AGENTS: Record<
   },
 };
 
+export function agentOptions(profiles: Settings['profiles'] = [], current?: string) {
+  const items: { id: string; label: string }[] = (Object.keys(BUILTIN_AGENTS) as BuiltInAgentId[]).map((id) => ({
+    id,
+    label: BUILTIN_AGENTS[id].label,
+  }));
+  const seen = new Set(items.map((item) => item.id));
+  for (const profile of profiles) {
+    if (!seen.has(profile.id)) {
+      items.push({ id: profile.id, label: profile.id });
+      seen.add(profile.id);
+    }
+  }
+  if (current && !seen.has(current)) {
+    items.push({ id: current, label: current });
+  }
+  return items;
+}
+
 interface CheckResult {
   user: { id: string; name?: string | null };
   boards: { id: string; name: string }[];
@@ -103,7 +121,7 @@ const KINDS: Record<Kind, { label: string; filter: string; filterHint: string; t
     filter: 'Colonnes actives',
     filterHint: 'Optionnel. Noms des colonnes du board ; vide : toutes.',
     token: 'azure',
-    tokenHint: 'Un token par source : lecture des work items (vso.work), ou lecture et écriture (vso.work_write) pour créer des tickets ; limité à l’organisation.',
+    tokenHint: 'Limitez le jeton à l’organisation. La lecture (vso.work) suffit pour consulter les tickets. La création et le retrait des tags automatiques demandent aussi l’écriture (vso.work_write).',
   },
   m365_excel: {
     label: 'Excel (Microsoft 365)',
@@ -166,9 +184,11 @@ export function Field({ id, label, hint, children }: { id: string; label: string
 
 export function AddSourceForm({
   existingSources,
+  profiles,
   onCreated,
   onCancel,
 }: {
+  profiles?: Settings['profiles'];
   existingSources?: { id: string; color?: string | null }[];
   onCreated: (settings: Settings) => void;
   onCancel: () => void;
@@ -204,7 +224,8 @@ export function AddSourceForm({
   const [baseRef, setBaseRef] = useState('HEAD');
   const [id, setId] = useState('');
   const [idEdited, setIdEdited] = useState(false);
-  const [agent, setAgent] = useState<BuiltInAgentId>('claude');
+  const [agent, setAgent] = useState('claude');
+  const agents = agentOptions(profiles);
   const [color, setColor] = useState(() => pickUnusedSourceColor(existingSources));
   const [customTokenName, setCustomTokenName] = useState<string | null>(null);
   const [tokenSaved, setTokenSaved] = useState<boolean | null>(null);
@@ -491,7 +512,7 @@ export function AddSourceForm({
                     setTerminalStates(terminal);
                   }}
                   agent={agent}
-                  agentLabel={BUILTIN_AGENTS[agent].label}
+                  agentLabel={agents.find(option => option.id === agent)?.label ?? agent}
                 />
               </>
             )}
@@ -608,7 +629,7 @@ export function AddSourceForm({
             </Field>
             {kind === 'azure_devops' && (
               <>
-                <Field id="source-backlog" label="Backlog">
+                <Field id="source-backlog" label="Backlog" hint="Microsoft.RequirementCategory inclut aussi les bugs de l’équipe, même si Azure les suit séparément.">
                   <input {...technicalInput} id="source-backlog" value={backlog} onChange={(e) => setBacklog(e.target.value)} className={inputClass} />
                 </Field>
                 <Field id="source-active-states" label="États actifs" hint="Séparés par des virgules, ex. : New, Active.">
@@ -667,10 +688,10 @@ export function AddSourceForm({
         </Field>
 
         <Field id="source-agent" label="Agent">
-          <select id="source-agent" value={agent} onChange={(e) => setAgent(e.target.value as BuiltInAgentId)} className={inputClass}>
-            {(Object.keys(BUILTIN_AGENTS) as BuiltInAgentId[]).map((value) => (
-              <option key={value} value={value}>
-                {BUILTIN_AGENTS[value].label}
+          <select id="source-agent" value={agent} onChange={(e) => setAgent(e.target.value)} className={inputClass}>
+            {agents.map(({ id, label }) => (
+              <option key={id} value={id}>
+                {label}
               </option>
             ))}
           </select>

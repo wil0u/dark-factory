@@ -8,7 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from .domain import FactoryError, Workspace
+from .domain import FactoryError, Workspace, now
 from .local import local_environment
 
 
@@ -115,3 +115,50 @@ async def validate_worktree(orchestrator, run):
         raise FactoryError(
             "invalid_workspace", "Worktree introuvable ou modifié depuis l’exécution."
         ) from exc
+
+
+def stale_diff():
+    return FactoryError(
+        "worktree_outdated",
+        "Le diff ne correspond plus au worktree. Actualisez le diff et relisez les changements.",
+    )
+
+
+async def checked_snapshot(orchestrator, run):
+    workspace = await validate_worktree(orchestrator, run)
+    head, tree = await orchestrator.backend_for(run).snapshot(workspace)
+    artifacts = run.get("artifacts") or {}
+    if head != artifacts.get("head_sha") or tree != artifacts.get("tree_sha"):
+        raise stale_diff()
+    return workspace
+
+
+async def refresh_artifacts(orchestrator, run_id):
+    async with orchestrator.lock:
+        store = orchestrator.store
+        run = store.get("runs", run_id)
+        if not run:
+            raise FactoryError("run_not_found", "Exécution introuvable.")
+        item = store.get("issues", run["issue_id"])
+        if (
+            not item
+            or item.get("run_id") != run_id
+            or run["status"] not in {"awaiting_review", "completed", "failed", "interrupted"}
+        ):
+            raise FactoryError("not_reviewable", "Seule la dernière exécution terminée peut être actualisée.")
+        workspace = await validate_worktree(orchestrator, run)
+        backend = orchestrator.backend_for(run)
+        previous = run.get("artifacts") or {}
+        artifacts = await backend.collect(None, workspace, store.directory / "artifacts" / run_id)
+        changed = any(previous.get(key) != artifacts[key] for key in ("tree_sha", "head_sha"))
+        run["artifacts"] = artifacts
+        if changed:
+            run["worktree_refreshed_at"] = now()
+            if item["status"] == "reviewed":
+                item.update(status="awaiting_review", decision_fingerprint=None)
+                store.put("issues", item["id"], item)
+        store.put("runs", run_id, run)
+        event = {"event": "worktree_refreshed", "changed": changed}
+        store.add_run_event(run_id, event)
+        await orchestrator.emit({"run_id": run_id, "issue_id": item["id"], **event})
+        return {"changed": changed}

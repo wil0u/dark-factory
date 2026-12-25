@@ -7,6 +7,8 @@ tracker:
     team: YOUR_TEAM
     board_id: YOUR_BOARD_ID
     backlog_id: Microsoft.RequirementCategory
+    # Set to false to restrict reads to the exact backlog types.
+    include_bugs: true
     token_ref: keyring:azure-personal
     # Optional: provider-native board column names; empty means all columns.
     active_columns: []

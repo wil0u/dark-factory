@@ -642,7 +642,7 @@ class AzureAdapter(HTTPTracker):
         for attempt in range(3):
             current, _ = await self.request("GET", path, params={"api-version": "7.1"})
             existing = [
-                tag.strip() for tag in current["fields"].get("System.Tags", "").split(";") if tag.strip()
+                tag.strip() for tag in (current["fields"].get("System.Tags") or "").split(";") if tag.strip()
             ]
             kept = [tag for tag in existing if tag.lower() not in normalize(labels)]
             if kept == existing:
@@ -655,12 +655,22 @@ class AzureAdapter(HTTPTracker):
                     headers={"Content-Type": "application/json-patch+json"},
                     json=[
                         {"op": "test", "path": "/rev", "value": current["rev"]},
-                        {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(kept)},
+                        {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(kept)}
+                        if kept
+                        else {"op": "remove", "path": "/fields/System.Tags"},
                     ],
                 )
                 return
             except FactoryError as exc:
-                if getattr(exc, "status", None) not in {409, 412}:
+                status = getattr(exc, "status", None)
+                if status in {401, 403}:
+                    raise FactoryError(
+                        "tracker_write_denied",
+                        f"Azure DevOps refuse le retrait des tags (HTTP {status}). "
+                        "Vérifiez le jeton, le droit Work items en lecture et écriture "
+                        "(vso.work_write) et les permissions de modification du ticket.",
+                    ) from exc
+                if status not in {409, 412}:
                     raise
                 if attempt == 2:
                     raise FactoryError(
@@ -714,10 +724,18 @@ class AzureAdapter(HTTPTracker):
                 self.team_root + "/_apis/work/boards/" + quote(str(self.provider["board_id"]), safe=""),
                 params=params,
             )
+            types = [x["name"] for x in backlog["workItemTypes"]]
+            # Teams may manage bugs separately from their product backlog.
+            product = str(self.provider["backlog_id"]).lower() == "microsoft.requirementcategory"
+            include_bugs = self.provider.get("include_bugs", product)
+            if not isinstance(include_bugs, bool):
+                raise FactoryError("tracker_config_error", "include_bugs must be true or false")
+            if types and include_bugs and "bug" not in normalize(types):
+                types.append("Bug")
             self._scope = {
                 "areas": areas["values"],
                 "default_area": areas.get("defaultValue"),
-                "types": [x["name"] for x in backlog["workItemTypes"]],
+                "types": types,
                 "column": (board.get("fields", {}).get("columnField") or {}).get("referenceName"),
                 "board": board,
             }
@@ -816,7 +834,7 @@ class AzureAdapter(HTTPTracker):
         area = fields.get("System.AreaPath", "")
         return (
             fields.get("System.TeamProject", "").lower() == self.project.lower()
-            and fields.get("System.WorkItemType") in self._scope["types"]
+            and str(fields.get("System.WorkItemType")).lower() in normalize(self._scope["types"])
             and any(
                 area == x["value"] or (x.get("includeChildren") and area.startswith(x["value"] + "\\"))
                 for x in self._scope["areas"]
@@ -832,12 +850,15 @@ class AzureAdapter(HTTPTracker):
         own = isinstance(assigned, dict) and str(assigned.get("id")).lower() == str(self._user["id"]).lower()
         columns = normalize(self.provider.get("active_columns", []))
         column = fields.get(self._scope["column"], "") if self._scope["column"] else ""
+        description = fields.get("System.Description")
+        if not description and fields["System.WorkItemType"].lower() == "bug":
+            description = fields.get("Microsoft.VSTS.TCM.ReproSteps")
         return Issue(
             id=f"ado:{self.instance}:{native_id}",
             identifier=f"ADO-{self.instance}-{native_id}",
             title=fields["System.Title"],
             state=fields["System.State"],
-            description=fields.get("System.Description"),
+            description=description,
             priority=optional_priority(fields.get("Microsoft.VSTS.Common.Priority")),
             dispatchable=own and (not columns or str(column).strip().lower() in columns),
             assignee_id=str(self._user["id"])

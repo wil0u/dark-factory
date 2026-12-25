@@ -21,7 +21,7 @@ from .instance import InstanceLock
 from .orchestrator import Orchestrator
 from .plans import COMMENT_LIMIT, PLAN_LIMIT
 from .publish import publish_pull_request
-from .sources import AGENTS, SourceDraft, SourceUpdate, check_source, create_source, update_source
+from .sources import SourceDraft, SourceUpdate, check_source, create_source, source_profile, update_source
 from .store import Store
 
 SECRET_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
@@ -112,7 +112,7 @@ class ExcelColumns(ExcelArea):
 
 
 class ExcelAsk(ExcelArea):
-    agent: Literal["claude", "antigravity", "dcode"] = "claude"
+    agent: str = Field(default="claude", min_length=1)
 
 
 class LayoutUpdate(BaseModel, extra="forbid"):
@@ -338,6 +338,10 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     async def open_run_worktree(run_id: str, request: OpenWorktree):
         await worktrees.open_worktree(app.state.orchestrator, run_id, request.target)
 
+    @app.post("/api/v1/runs/{run_id}/refresh-worktree")
+    async def refresh_worktree(run_id: str):
+        return await worktrees.refresh_artifacts(app.state.orchestrator, run_id)
+
     @app.get("/api/v1/issues/{issue_id}/sessions")
     async def issue_sessions(issue_id: str):
         return sessions.list_sessions(app.state.orchestrator, issue_id)
@@ -399,8 +403,17 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
 
     @app.post("/api/v1/secrets", status_code=204)
     async def save_secret(value: SecretInput):
-        app.state.orchestrator.secrets.save(value.name, value.value)
-        store.add_secret_name(value.name)
+        orchestrator = app.state.orchestrator
+        async with orchestrator.lock:
+            orchestrator.secrets.save(value.name, value.value)
+            store.add_secret_name(value.name)
+            # HTTP adapters cache credentials. Rebuild them at the next reconciliation
+            # so pending tag cleanup can use a replacement token without restarting.
+            for entry in orchestrator.sources.values():
+                tracker = entry["workflow"].config.tracker
+                if tracker.provider.get("token_ref") == f"keyring:{value.name}":
+                    entry["adapter_hash"] = None
+        orchestrator.wake.set()
 
     @app.get("/api/v1/secrets")
     async def list_secrets():
@@ -497,15 +510,15 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
         )
         if not header:
             raise FactoryError("tracker_payload_error", "The file has no header row")
-        profile = next(
-            (p for p in orchestrator.settings.profiles if p.id == value.agent), AGENTS[value.agent]
-        )
+        profile = source_profile(orchestrator.settings, value.agent)
         answer = await orchestrator.ask(profile, excel_setup.agent_prompt(header, rows, name))
         return excel_setup.parse_agent_answer(answer, header)
 
     @app.post("/api/v1/sources/check")
     async def check_new_source(draft: SourceDraft):
-        return await check_source(draft, app.state.orchestrator.secrets)
+        orchestrator = app.state.orchestrator
+        source_profile(orchestrator.settings, draft.agent)
+        return await check_source(draft, orchestrator.secrets)
 
     @app.post("/api/v1/sources")
     async def add_source(draft: SourceDraft):

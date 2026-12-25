@@ -14,6 +14,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from . import worktrees
 from .domain import FactoryError, Issue, now
 from .local import local_environment
 from .trackers import GitHubAdapter
@@ -125,16 +126,34 @@ async def publish_locked(orchestrator, run_id: str) -> dict:
 
     issue = Issue.model_validate(item["issue"])
     number = str((issue.native_ref or {}).get("number", ""))
-    backend = orchestrator.backend_for(run)
-    workspace = backend.read_workspace(run["workspace_key"])
+    workspace = await worktrees.checked_snapshot(orchestrator, run)
     path = Path(workspace.path)
 
     try:
-        if (await run_git(path, "status", "--porcelain")).strip():
+        expected = run["artifacts"]
+        parent = expected["head_sha"]
+        tree = expected["tree_sha"]
+        if (await run_git(path, "rev-parse", f"{parent}^{{tree}}")).strip() != tree:
             await run_git(path, "add", "--all")
+            if (await run_git(path, "write-tree")).strip() != tree:
+                raise worktrees.stale_diff()
             await run_git(path, "commit", "--quiet", "-m", f"{issue.title} (#{number})")
-        head = (await run_git(path, "rev-parse", "HEAD")).strip()
-        ahead = int((await run_git(path, "rev-list", "--count", f"{run['base_sha']}..HEAD")).strip())
+            head = (await run_git(path, "rev-parse", "HEAD")).strip()
+            # Push only the exact reviewed tree and history, even if an editor is still active.
+            if (await run_git(path, "show", "-s", "--format=%T %P", head)).strip() != f"{tree} {parent}":
+                raise worktrees.stale_diff()
+            # Our own commit advances HEAD. Keep the bundle current, including for a retry
+            # after a network failure, without importing unrelated edits into the review.
+            run["artifacts"] = await orchestrator.backend_for(run).collect(
+                None,
+                workspace,
+                orchestrator.store.directory / "artifacts" / run_id,
+                expected_snapshot=(head, tree),
+            )
+            orchestrator.store.put("runs", run_id, run)
+        else:
+            head = parent
+        ahead = int((await run_git(path, "rev-list", "--count", f"{run['base_sha']}..{head}")).strip())
     except GitFailure as exc:
         identity = "user.name" in exc.detail or "user.email" in exc.detail or "identity" in exc.detail
         raise FactoryError(
@@ -159,7 +178,7 @@ async def publish_locked(orchestrator, run_id: str) -> dict:
                 "push",
                 "--quiet",
                 repository["clone_url"],
-                f"HEAD:refs/heads/{workspace.branch}",
+                f"{head}:refs/heads/{workspace.branch}",
                 env=push_environment(repository["clone_url"], token),
                 secret=token,
             )
