@@ -109,9 +109,49 @@ describe('local worktree', () => {
     expect(screen.getByText('Chemin copié')).toBeTruthy();
   });
 
+  it('checks on selection and foreground without exporting or blocking actions', async () => {
+    let stale = true;
+    const request = vi.spyOn(apiModule, 'api').mockImplementation(async path =>
+      path.endsWith('/worktree-status') ? { stale } : path.endsWith('/diff') ? { text: '' } : local
+    );
+    const panel = renderPanel({ ticket: selected });
+    const warning = 'Le worktree a été modifié';
+    expect(await screen.findByText(warning)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Actualiser le diff' })).toBeTruthy();
+    stale = false;
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
+    stale = true;
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await screen.findByText(warning)).toBeTruthy();
+    expect(request.mock.calls.filter(([url]) => url.endsWith('/worktree-status'))).toHaveLength(3);
+    expect(request.mock.calls.some(([url]) => url.endsWith('/refresh-worktree'))).toBe(false);
+    panel.unmount();
+    request.mockClear();
+    fireEvent.focus(window);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('keeps the worktree usable while a check is pending and after a failure', async () => {
+    let fail!: (reason: Error) => void;
+    const pending = new Promise((_, reject) => { fail = reject; });
+    const request = vi.spyOn(apiModule, 'api').mockImplementation(async path =>
+      path.endsWith('/worktree-status') ? pending : path.endsWith('/diff') ? { text: '' } : local
+    );
+    renderPanel({ ticket: selected });
+    await userEvent.click(await screen.findByRole('button', { name: 'Ouvrir le worktree' }));
+    expect(request).toHaveBeenCalledWith('/runs/run1/open-worktree', 'POST', { target: 'folder' });
+    fail(new Error('Worktree indisponible'));
+    await userEvent.click(screen.getByRole('button', { name: 'Ouvrir le worktree dans VS Code' }));
+    expect(request).toHaveBeenCalledWith('/runs/run1/open-worktree', 'POST', { target: 'vscode' });
+    expect(screen.queryByText('Worktree indisponible')).toBeNull();
+    expect(screen.queryByText('Le worktree a été modifié')).toBeNull();
+  });
+
   it('reloads a worktree diff and warns that the previous validations are historical', async () => {
     let refreshed = false;
     const request = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => {
+      if (path.endsWith('/worktree-status')) return { stale: !refreshed };
       if (path.endsWith('/refresh-worktree')) {
         refreshed = true;
         return { changed: true };
@@ -128,6 +168,7 @@ describe('local worktree', () => {
     expect(request).toHaveBeenCalledWith('/runs/run1/refresh-worktree', 'POST');
     expect(onTabChange).toHaveBeenCalledWith('diff');
     expect(await screen.findByText(/manual edit/)).toBeTruthy();
+    expect(screen.queryByText('Le worktree a été modifié')).toBeNull();
     expect(await screen.findByText(/concernent la version initiale/)).toBeTruthy();
   });
 
