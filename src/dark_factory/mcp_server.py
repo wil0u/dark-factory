@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -575,6 +576,20 @@ def tool_error(message: str) -> dict:
     return {"content": [{"type": "text", "text": message}], "isError": True}
 
 
+def restore_session_bus() -> None:
+    """ACP clients may strip the desktop environment before starting the MCP subprocess."""
+    if sys.platform != "linux" or os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    bus = Path(runtime) / "bus"
+    try:
+        if bus.is_absolute() and bus.is_socket() and bus.stat().st_uid == os.getuid():
+            os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+    except OSError:
+        # A tracker using an environment variable needs no desktop session.
+        return
+
+
 def main(
     directory: Path,
     stdin: BinaryIO | None = None,
@@ -584,6 +599,8 @@ def main(
     actions=(),
     run_id=None,
 ) -> Literal[0]:
+    if actions or allow_write:
+        restore_session_bus()
     tools = FactoryTools(directory, allow_write=allow_write, actions=actions, run_id=run_id)
     try:
         Server(tools).serve(stdin or sys.stdin.buffer, stdout or sys.stdout.buffer)

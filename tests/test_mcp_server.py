@@ -509,3 +509,42 @@ def test_ticket_actions_are_bound_to_the_approved_run(tmp_path):
         ("PATCH", "/repos/o/r/issues/12", {"body": "New"}),
         ("POST", "/repos/o/r/issues/12/comments", {"body": "New"}),
     ]
+
+
+def test_linux_write_server_restores_only_missing_session_bus(monkeypatch, tmp_path):
+    import io
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import pytest
+
+    from dark_factory.mcp_server import main
+
+    if sys.platform != "linux":
+        pytest.skip("Linux session bus")
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    uid = os.getuid()
+    socket_path = Path(f"/run/user/{uid}/bus")
+    monkeypatch.setattr(Path, "is_socket", lambda path: path == socket_path)
+    original_stat = Path.stat
+    owner = uid + 1
+    monkeypatch.setattr(
+        Path,
+        "stat",
+        lambda path, **kw: (
+            SimpleNamespace(st_uid=owner) if path == socket_path else original_stat(path, **kw)
+        ),
+    )
+
+    def start(**kwargs):
+        main(tmp_path, io.BytesIO(), io.BytesIO(), **kwargs)
+        return os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+
+    assert start(allow_write=True) is None
+    owner = uid
+    assert start() is None
+    assert start(actions=["add_comment"], run_id="missing") == f"unix:path={socket_path}"
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/custom")
+    assert start(allow_write=True) == "unix:path=/custom"
