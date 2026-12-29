@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Run, Ticket } from '../../types/factory';
-import { ModelPicker } from '../ModelPicker';
+import { ModelPicker, WorkflowPicker } from '../ModelPicker';
 import { AgentError } from '../AgentError';
 import { ExportLinks } from './links';
 import { PullRequestAction } from './PullRequestAction';
@@ -16,25 +16,33 @@ interface DecisionActionsProps {
   freshRun: boolean;
   branch?: string | null;
   busy: boolean;
-  decide: (action: Decision, message?: string, model?: string) => Promise<boolean>;
+  workflows?: string[];
+  decide: (action: Decision, message?: string, model?: string, workflowId?: string) => Promise<boolean>;
 }
 
 const row = 'flex flex-wrap items-center justify-between gap-gutter-md';
 const buttons = 'flex flex-wrap items-center gap-gutter-sm';
 
 /** Each button maps to one API decision. Mounted per ticket, so a draft correction never leaks to another. */
-export function DecisionActions({ ticket, run, active, freshRun, branch, busy, decide }: DecisionActionsProps) {
+export function DecisionActions({ ticket, run, active, freshRun, branch, busy, decide, workflows = [] }: DecisionActionsProps) {
   const [correctionText, setCorrectionText] = useState('');
+  const [workflow, setWorkflow] = useState('');
   const [model, setModel] = useState('');
   const ineligibleText = ticket.routing_conflict
     ? 'Ce ticket est associé à plusieurs dépôts ou workflows incompatibles.'
     : 'Ce ticket ne remplit pas les conditions de lancement du workflow.';
 
-  const send = (action: Decision, message?: string) =>
-    ['approve', 'resume', 'correct'].includes(action) && model ? decide(action, message, model) : decide(action, message);
+  const send = (action: Decision, message?: string) => {
+    if (action === 'approve' && workflow) return decide(action, message, undefined, workflow);
+    const continues = action === 'resume' || action === 'correct';
+    if (model && (action === 'approve' || (continues && !run?.workflow_id))) return decide(action, message, model);
+    return decide(action, message);
+  };
   // A resume or a correction keeps the previous run's model unless another one is chosen.
   const picker = (id: string, continues: boolean) => (
-    <ModelPicker
+    continues && run?.workflow_id ? <span>Relancer le workflow {run.workflow_id} depuis le début</span> : <>
+    {!continues && <WorkflowPicker workflows={workflows} value={workflow} onChange={setWorkflow} disabled={busy} />}
+    {(continues || !workflow) && <ModelPicker
       id={id}
       sourceId={ticket.source_id}
       profileId={continues ? run?.profile_id : undefined}
@@ -42,7 +50,8 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
       onChange={setModel}
       inherited={continues ? run?.model : null}
       disabled={busy}
-    />
+    />}
+    </>
   );
 
   const submitCorrection = async () => {

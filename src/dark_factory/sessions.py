@@ -65,6 +65,7 @@ def compatible_profile(engine, run):
 def summary(engine, run):
     value = {
         "run_id": run["id"],
+        **({"step_id": run["step_id"]} if run.get("step_id") else {}),
         "session_id": run.get("session_id"),
         "date": run.get("started_at") or run.get("approved_at"),
         "status": run["status"],
@@ -97,14 +98,37 @@ def summary(engine, run):
     return value
 
 
+def session_runs(engine, run):
+    if run.get("workflow_id"):
+        for step in engine.store.steps(run["id"]):
+            if step.get("session_id"):
+                yield {
+                    **run,
+                    **{
+                        key: step.get(key)
+                        for key in (
+                            "step_id",
+                            "session_id",
+                            "profile_id",
+                            "agent_command",
+                            "model",
+                            "agent_info",
+                            "resume_capabilities",
+                        )
+                    },
+                }
+    elif run.get("session_id"):
+        yield run
+
+
 def list_sessions(engine, issue_id):
     if not engine.store.get("issues", issue_id):
         raise FactoryError("issue_not_found", "Ticket introuvable.")
     runs = engine.store.find("runs", "issue_id", [issue_id])
     return [
-        summary(engine, run)
+        summary(engine, session)
         for run in sorted(runs, key=lambda r: r.get("started_at") or r.get("approved_at") or "", reverse=True)
-        if run.get("session_id")
+        for session in session_runs(engine, run)
     ]
 
 
@@ -277,11 +301,15 @@ def vscode_workspace(directory, argv):
         raise
 
 
-async def prepare(engine, run_id, target):
+async def prepare(engine, run_id, target, step_id=None):
     async with engine.lock:
         run = engine.store.get("runs", run_id)
         if not run:
             raise FactoryError("run_not_found", "Exécution introuvable.")
+        if step_id is not None:
+            run = next((s for s in session_runs(engine, run) if s.get("step_id") == step_id), None)
+            if not run:
+                raise FactoryError("session_unavailable", "Session ACP introuvable pour cette étape.")
         session_id = run.get("session_id")
         if not session_id or len(session_id) > 4096 or any(ord(c) < 32 for c in session_id):
             raise FactoryError("session_unavailable", "Identifiant ACP indisponible ou invalide.")

@@ -1,0 +1,56 @@
+id: full-development
+steps:
+  planning:
+    type: acp
+    profile: claude-planner
+    prompt: |
+      Analyse le ticket et propose un plan. Indique les fichiers concernés et
+      si une analyse de sécurité est nécessaire.
+      {{ ticket.description }}
+    outputs:
+      plan: string
+      files: list[string]
+      security_required: boolean
+
+  implement:
+    type: acp
+    profile: claude-dev
+    depends_on: [planning]
+    prompt: |
+      Implémente ce plan dans le worktree courant.
+      {{ results.planning.plan }}
+      Fichiers concernés : {{ results.planning.files | json }}
+
+  tests:
+    type: python
+    function: run_tests
+    depends_on: [implement]
+
+  security:
+    type: acp
+    profile: claude-security
+    depends_on: [tests]
+    when: results.planning.security_required
+    prompt: |
+      Analyse les modifications réalisées et signale les vulnérabilités.
+      {{ results.implement }}
+    outputs:
+      approved: boolean
+      vulnerabilities: list[string]
+
+  status:
+    type: command
+    command: [git, status, --short]
+    depends_on: [security]
+
+  review:
+    type: acp
+    profile: claude-reviewer
+    depends_on: [status]
+    prompt: |
+      Vérifie les changements et résume les points à revoir.
+      Plan initial : {{ results.planning.plan }}
+      Implémentation : {{ results.implement }}
+      Tests : {{ results.tests | json }}
+      Sécurité : {{ results.security | json }}
+      État Git : {{ results.status.output }}

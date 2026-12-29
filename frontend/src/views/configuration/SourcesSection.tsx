@@ -349,7 +349,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                             ...(source.auto_approve_labels ?? []).filter(tag => !(source.auto_launch_rules ?? []).some(rule => rule.tag === tag))
                               .map(tag => ({ tag, profile: null })),
                           ]}
-                          profiles={settings.profiles.map(profile => profile.id)}
+                          profiles={[...settings.profiles.map(profile => profile.id), ...(state?.workflows || []).map(id => "workflow:" + id)]}
                           forbidden={reported?.forbidden_auto_launch_tags ?? []}
                           disabled={dirty || updatingAutoLabels === source.id}
                           saving={updatingAutoLabels === source.id}

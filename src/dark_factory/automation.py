@@ -23,7 +23,7 @@ def forbidden_tags(tracker, adapter=None) -> set[str]:
     return tags
 
 
-def validate_rules(source, tracker, profiles, adapter=None):
+def validate_rules(source, tracker, profiles, adapter=None, workflows=()):
     conflicts = {rule.tag for rule in source.launch_rules} & forbidden_tags(tracker, adapter)
     if conflicts:
         raise FactoryError(
@@ -31,8 +31,9 @@ def validate_rules(source, tracker, profiles, adapter=None):
             "Automatisation suspendue : tags ajoutés automatiquement "
             "ou nécessaires à l’éligibilité : " + ", ".join(sorted(conflicts)),
         )
+    targets = {profile.id for profile in profiles} | {"workflow:" + key for key in workflows}
     for rule in source.launch_rules:
-        if (rule.profile or source.profile) not in {profile.id for profile in profiles}:
+        if (rule.profile or source.profile) not in targets:
             raise FactoryError(
                 "profile_not_found", f"Profil ACP indisponible : {rule.profile or source.profile}"
             )
@@ -97,6 +98,7 @@ async def auto_approve(engine):
             [
                 issue.fingerprint(),
                 workflow.hash,
+                engine.settings.workflows_yaml,
                 source.model_dump(),
                 [p.model_dump() for p in engine.settings.profiles],
                 engine.planner.list(issue.id),
@@ -110,7 +112,13 @@ async def auto_approve(engine):
         ):
             continue
         try:
-            validate_rules(source, workflow.config.tracker, engine.settings.profiles, entry["adapter"])
+            validate_rules(
+                source,
+                workflow.config.tracker,
+                engine.settings.profiles,
+                entry["adapter"],
+                engine.settings.workflows,
+            )
             profile_id, tags = source.resolve_launch(issue.labels)
             plan_id = latest_plan(engine, issue)
             await engine._queue_run_locked(

@@ -5,7 +5,7 @@ import { activityEntries, agentPlan, formatTime } from '../../utils/formatters';
 import { lineDiff } from '../../utils/lineDiff';
 import { Markdown } from '../../utils/markdown';
 import { Icon } from '../Icon';
-import { ModelPicker } from '../ModelPicker';
+import { ModelPicker, WorkflowPicker } from '../ModelPicker';
 import { AgentError } from '../AgentError';
 import { StatusBadge } from '../StatusBadge';
 import { primaryButton, secondaryButton } from '../ticket/buttons';
@@ -22,7 +22,8 @@ export interface PlanHandlers {
   cancel: (plan: Plan) => Promise<boolean>;
   /** Posts the validated version, otherwise the latest, as a comment on the ticket. */
   publish: (plan: Plan) => Promise<boolean>;
-  implement: (ticket: Ticket, plan: Plan, model?: string) => Promise<boolean>;
+  workflows?: string[];
+  implement: (ticket: Ticket, plan: Plan, model?: string, workflowId?: string) => Promise<boolean>;
   open: (planId: string) => void;
 }
 
@@ -337,7 +338,6 @@ function PlanActions({ plan, ticket, busy, handlers }: { plan: Plan; ticket?: Ti
   const [comment, setComment] = useState('');
   // One model per step: the agent that plans may differ from the one that implements.
   const [planModel, setPlanModel] = useState('');
-  const [implementModel, setImplementModel] = useState('');
   const generating = plan.status === 'generating';
   const launchable = Boolean(ticket && ticket.eligible && LAUNCHABLE_STATUSES.includes(ticket.status));
 
@@ -416,24 +416,8 @@ function PlanActions({ plan, ticket, busy, handlers }: { plan: Plan; ticket?: Ti
             )}
             {plan.status === 'validated' && ticket && (
               <div className="flex flex-wrap items-center gap-gutter-sm">
-                {launchable && (
-                  <ModelPicker
-                    id="model-plan-implement"
-                    sourceId={plan.source_id}
-                    value={implementModel}
-                    onChange={setImplementModel}
-                    label="Modèle d’implémentation"
-                    disabled={busy}
-                  />
-                )}
-                <button
-                  type="button"
-                  disabled={busy || !launchable}
-                  onClick={() => void handlers.implement(ticket, plan, implementModel)}
-                  className={primaryButton}
-                >
-                  Implémenter avec ce plan →
-                </button>
+                <ImplementationLaunch id="model-plan-implement" plan={plan} ticket={ticket}
+                  handlers={handlers} busy={busy} launchable={launchable} />
               </div>
             )}
           </div>
@@ -473,4 +457,23 @@ function PublishRow({ plan, busy, onPublish }: { plan: Plan; busy: boolean; onPu
       </button>
     </div>
   );
+}
+
+export function ImplementationLaunch({ id, plan, ticket, handlers, busy, launchable }: {
+  id: string; plan: Plan; ticket: Ticket; handlers: PlanHandlers; busy: boolean; launchable: boolean;
+}) {
+  const [model, setModel] = useState('');
+  const [workflow, setWorkflow] = useState('');
+  const launch = () => workflow
+    ? handlers.implement(ticket, plan, undefined, workflow)
+    : handlers.implement(ticket, plan, model);
+  return <>
+    {launchable && <WorkflowPicker workflows={handlers.workflows} value={workflow}
+      label="Mode d’implémentation du plan" onChange={setWorkflow} disabled={busy} />}
+    {launchable && !workflow && <ModelPicker id={id} sourceId={ticket.source_id} value={model}
+      onChange={setModel} label="Modèle d’implémentation" disabled={busy} />}
+    <button type="button" disabled={busy || !launchable} onClick={() => void launch()} className={primaryButton}>
+      Implémenter avec ce plan →
+    </button>
+  </>;
 }

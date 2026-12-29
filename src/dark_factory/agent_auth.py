@@ -119,11 +119,7 @@ async def authentication_checks(result, settings, secrets=None):
     """Enrich both desktop/API and CLI doctor with the same connection checks."""
     if result.get("execution_mode") != "local":
         return result
-    used = {
-        profile
-        for source in settings.sources
-        for profile in [source.profile, *(rule.profile or source.profile for rule in source.launch_rules)]
-    }
+    used = settings.used_profiles
     connections = await asyncio.gather(
         *(authentication(profile, secrets=secrets) for profile in settings.profiles)
     )

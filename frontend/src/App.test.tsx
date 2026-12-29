@@ -204,6 +204,21 @@ describe('human decision surface', () => {
     expect(onDecision).toHaveBeenCalledWith(ticket, 'approve', undefined);
   });
 
+  it('launches a named workflow and shows step details in the execution panel', async () => {
+    const panel = renderPanel({ workflows: ['development'] });
+    await userEvent.selectOptions(screen.getByLabelText('Mode de lancement'), 'development');
+    await userEvent.click(screen.getByRole('button', { name: /Accepter et lancer/ }));
+    expect(panel.onDecision).toHaveBeenCalledWith(ticket, 'approve', undefined, undefined, 'development');
+    panel.unmount();
+    const flow = { ...run, workflow_id: 'development', steps: [
+      { step_id: 'tests', type: 'python', status: 'completed', inputs: {}, result: { passed: false }, logs: [] },
+    ] };
+    serveRun(flow);
+    renderPanel({ ticket: { ...ticket, run_id: flow.id, status: 'awaiting_review' }, runSummary: flow, activeTab: 'activite' });
+    await userEvent.click(screen.getByText('tests'));
+    expect(screen.getByText(/"passed": false/)).toBeTruthy();
+  });
+
   it('prevents launch when the ticket is no longer eligible', () => {
     renderPanel({ ticket: { ...ticket, eligible: false } });
     expect((screen.getByRole('button', { name: /Accepter et lancer/ }) as HTMLButtonElement).disabled).toBe(true);

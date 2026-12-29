@@ -36,6 +36,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS issues (id TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS step_runs (
+                run_id TEXT NOT NULL, step_id TEXT NOT NULL, value TEXT NOT NULL,
+                PRIMARY KEY (run_id, step_id));
             CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS run_events (
@@ -204,6 +207,26 @@ class Store:
             )
         ]
 
+    def save_step(self, run_id, step):
+        with self.db:
+            self.db.execute(
+                """INSERT INTO step_runs VALUES (?,?,?)
+                   ON CONFLICT(run_id,step_id) DO UPDATE SET value=excluded.value""",
+                (run_id, step["step_id"], json.dumps(step)),
+            )
+
+    def interrupt_steps(self, run_id):
+        for step in self.steps(run_id):
+            if step["status"] in {"running", "pending"}:
+                step.update(status="interrupted", error="Host restarted")
+                self.save_step(run_id, step)
+
+    def steps(self, run_id):
+        return [
+            json.loads(row[0])
+            for row in self.db.execute("SELECT value FROM step_runs WHERE run_id=? ORDER BY rowid", (run_id,))
+        ]
+
     def run_with_events(self, run_id: str) -> dict | None:
         """A run as the API serves it, with its activity under `events`.
 
@@ -211,6 +234,8 @@ class Store:
         """
         run = self.get("runs", run_id)
         if run is not None:
+            if run.get("workflow_id"):
+                run["steps"] = self.steps(run_id)
             run["events"] = (run.get("events", []) + self.run_events(run_id))[-RUN_EVENT_LIMIT:]
         return run
 
