@@ -357,11 +357,32 @@ class Source(BaseModel):
 
 
 class Settings(BaseModel):
+    workflows_yaml: str = ""
+
     execution_mode: Literal["local", "podman"] = "local"
     sources: list[Source] = Field(default_factory=list)
     profiles: list[AgentProfile] = Field(default_factory=lambda: [AgentProfile()])
     max_concurrent_agents: int = Field(default=2, ge=1, le=32)
     distribution: str = "DarkFactory"
+
+    @property
+    def workflows(self):
+        from .workflow_engine import FUNCTIONS
+        from .workflow_models import load_workflows
+
+        return load_workflows(
+            self.workflows_yaml, frozenset(p.id for p in self.profiles), frozenset(FUNCTIONS)
+        )
+
+    @property
+    def used_profiles(self):
+        used = {source.profile for source in self.sources}
+        targets = {rule.profile for source in self.sources for rule in source.launch_rules if rule.profile}
+        for name, flow in self.workflows.items():
+            if "workflow:" + name in targets:
+                targets.remove("workflow:" + name)
+                used.update(node.profile for node in flow.steps.values() if node.profile)
+        return used | targets
 
     @field_validator("profiles", "sources")
     @classmethod

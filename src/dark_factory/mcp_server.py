@@ -206,7 +206,7 @@ class FactoryTools:
         return self.write_current_ticket("add_comment", args.content)
 
     def approved_ticket(self):
-        from .orchestrator import approval_profile_hash, routing_hash
+        from .orchestrator import approval_profile_hash, definition_hash, launch_target, routing_hash
 
         run = self.store.get("runs", self.run_id)
         if not run or run["status"] != "running" or run.get("trigger") != "auto":
@@ -224,12 +224,23 @@ class FactoryTools:
             or run.get("profile_hash") != approval_profile_hash(profile, run.get("model"))
         ):
             raise ToolError("Missing source or changed profile")
-        if source.resolve_launch(run.get("trigger_labels", []))[0] != profile.id:
+        if run.get("workflow_id"):
+            flow = settings.workflows.get(run["workflow_id"])
+            node = flow and flow.steps.get(run.get("active_step"))
+            if (
+                not node
+                or not node.profile
+                or definition_hash(settings, flow.id) != run.get("definition_hash")
+            ):
+                raise ToolError("Missing or changed workflow step")
+            profile = next(p for p in settings.profiles if p.id == node.profile)
+        if source.resolve_launch(run.get("trigger_labels", []))[0] != launch_target(run, source):
             raise ToolError("The trigger no longer selects this profile")
         return run, source, profile.ticket_actions & self.actions & TICKET_TOOLS.keys()
 
     def write_current_ticket(self, action, content):
         from .config import Workflow
+        from .orchestrator import launch_target
         from .secrets import Secrets
         from .trackers import build_tracker
 
@@ -253,9 +264,8 @@ class FactoryTools:
                 ):
                     raise ToolError("The ticket changed since approval. Review it before retrying.")
                 issue = issues[0]
-                if (
-                    not workflow.eligible(issue)
-                    or source.resolve_launch(issue.labels)[0] != run["profile_id"]
+                if not workflow.eligible(issue) or source.resolve_launch(issue.labels)[0] != launch_target(
+                    run, source
                 ):
                     raise ToolError("The ticket is no longer eligible for this profile")
                 if action == "update_description" and content.strip() == (issue.description or "").strip():
@@ -325,7 +335,8 @@ class FactoryTools:
         tracker = Workflow(Path(source.workflow)).config.tracker
         from .automation import validate_rules
 
-        validate_rules(source, tracker, self.store.settings().profiles)
+        settings = self.store.settings()
+        validate_rules(source, tracker, settings.profiles, workflows=settings.workflows)
         if tracker.kind == "demo":
             raise FactoryError("demo_disabled", "Demo sources only create tickets from the app")
         factory = self.tracker_factory or (lambda config: build_tracker(config, Secrets()))
@@ -336,7 +347,7 @@ class FactoryTools:
             await adapter.current_user()  # Some trackers assign the new ticket to the token's user.
             if tracker.kind == "gitlab":
                 await adapter.scope()
-            validate_rules(source, tracker, self.store.settings().profiles, adapter)
+            validate_rules(source, tracker, settings.profiles, adapter, settings.workflows)
             return await adapter.create_issue(title, description, labels)
         finally:
             await adapter.close()

@@ -7,6 +7,7 @@ import { TicketBadge } from './StatusBadge';
 import { AssignmentActions } from './ticket/AssignmentActions';
 import { DecisionActions, type Decision } from './ticket/DecisionActions';
 import { ExternalLink } from './ticket/links';
+import { WorkflowSteps } from './ticket/WorkflowSteps';
 import { ActivityTab, DiffTab, ResultTab, TicketTab } from './ticket/tabs';
 import { TicketPlanRow } from './ticket/TicketPlanRow';
 import { useNow, useRunDetail } from './ticket/useRunDetail';
@@ -32,7 +33,8 @@ interface TicketDetailPanelProps {
   variant: 'tickets' | 'executions';
   busy: boolean;
   /** `model` is omitted to let the backend pick the default. */
-  onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string) => Promise<boolean>;
+  workflows?: string[];
+  onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string, workflowId?: string) => Promise<boolean>;
   /** Plans of every ticket, with their actions: shown in the Tickets view only. */
   plans?: Plan[];
   planHandlers?: PlanHandlers;
@@ -59,6 +61,7 @@ export function TicketDetailPanel({
   globalExecutionMode,
   variant,
   busy,
+  workflows,
   onDecision,
   plans = [],
   planHandlers,
@@ -190,6 +193,7 @@ export function TicketDetailPanel({
           </p>
         )}
 
+        {run?.workflow_id && (activeTab === 'activite' || activeTab === 'resultat') && <WorkflowSteps run={run} />}
         {activeTab === 'ticket' && <TicketTab ticket={ticket} kind={sourceKind} />}
         {activeTab === 'resultat' && <ResultTab run={run} mode={effectiveMode} branch={branch} />}
         {activeTab === 'diff' && <DiffTab key={`${ticket.id}|${run?.worktree_refreshed_at}`} run={run} diff={diff} />}
@@ -202,7 +206,7 @@ export function TicketDetailPanel({
         </p>}
         {run?.trigger === 'auto' && <div>
           <strong>Déclenchement automatique</strong>
-          <p>Tag {(run.trigger_labels || [run.trigger_label]).join(', ')} · Profil {run.profile_id || 'par défaut'} · Modèle {run.model || 'par défaut'}</p>
+          <p>Tag {(run.trigger_labels || [run.trigger_label]).join(', ')} · {run.workflow_id ? 'Workflow ' + run.workflow_id : 'Profil ' + (run.profile_id || 'par défaut') + ' · Modèle ' + (run.model || 'par défaut')}</p>
           {run.plan_version && <p>Plan validé v{run.plan_version} utilisé</p>}
           {run.tag_cleanup?.status === 'removed' && <p>✓ Tags retirés du ticket</p>}
           {run.tag_cleanup?.status === 'pending' && <p role="status">{run.tag_cleanup.error?.message} Le retrait sera réessayé.
@@ -223,7 +227,9 @@ export function TicketDetailPanel({
         freshRun={freshRun}
         branch={branch}
         busy={busy}
-        decide={(action, message, model) =>
+        workflows={workflows}
+        decide={(action, message, model, workflowId) =>
+          workflowId ? onDecision(ticket, action, message, undefined, workflowId) :
           model ? onDecision(ticket, action, message, model) : onDecision(ticket, action, message)
         }
       />}

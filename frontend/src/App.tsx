@@ -132,7 +132,7 @@ export default function App() {
   }, [load, showToast]);
 
   const handleDecision = useCallback(
-    async (ticket: Ticket, action: Decision, message = '', model?: string, planId?: string) => {
+    async (ticket: Ticket, action: Decision, message = '', model?: string, workflowId?: string, planId?: string) => {
       setBusy(true);
       setError('');
       try {
@@ -140,6 +140,7 @@ export default function App() {
           action,
           message,
           model,
+          workflow_id: workflowId,
           plan_id: planId ?? null,
         });
         await load();
@@ -208,15 +209,17 @@ export default function App() {
       validate: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/validate'), 'POST', undefined, 'plan validé')),
       cancel: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/cancel'), 'POST', undefined, 'génération arrêtée')),
       publish: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/publish'), 'POST', undefined, 'plan publié sur le ticket')),
-      implement: (ticket, plan, model) => handleDecision(ticket, 'approve', '', model || undefined, plan.id),
+      workflows: state?.workflows,
+      implement: (ticket, plan, model, workflow) => handleDecision(ticket, 'approve', '', model || undefined, workflow, plan.id),
       open: (planId) => navigate({ view: 'plans', param: planId }),
     };
-  }, [planCall, handleDecision]);
+  }, [planCall, handleDecision, state?.workflows]);
   const runningCount = tickets.filter((t) => ACTIVE_STATUSES.includes(t.status)).length;
   const globalExecutionMode = state?.execution_mode || 'local';
   const listProps = {
     tickets,
     sources: state?.sources,
+    workflows: state?.workflows,
     runs,
     runTicks,
     globalExecutionMode,

@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import type { Plan, Ticket } from '../../types/factory';
 import { ModelPicker } from '../ModelPicker';
-import { LAUNCHABLE_STATUSES, type PlanHandlers } from '../plan/PlanDetailPanel';
+import { ImplementationLaunch, LAUNCHABLE_STATUSES, type PlanHandlers } from '../plan/PlanDetailPanel';
 import { StatusBadge } from '../StatusBadge';
-import { primaryButton, secondaryButton } from './buttons';
+import { secondaryButton } from './buttons';
 
 /** The ticket's plan: the validated one first, otherwise the latest one. */
 export function ticketPlan(plans: Plan[], ticketId: string): Plan | undefined {
@@ -16,7 +16,6 @@ export function TicketPlanRow({ ticket, plans, busy, handlers }: { ticket: Ticke
   const plan = ticketPlan(plans, ticket.id);
   // One model per step: the plan's and the implementation's are chosen apart.
   const [planModel, setPlanModel] = useState('');
-  const [implementModel, setImplementModel] = useState('');
   const launchable = ticket.eligible && LAUNCHABLE_STATUSES.includes(ticket.status);
   const text = !plan
     ? 'Pas encore de plan : un agent peut analyser le ticket sans toucher au code.'
@@ -50,19 +49,8 @@ export function TicketPlanRow({ ticket, plans, busy, handlers }: { ticket: Ticke
           </>
         )}
         {plan?.status === 'validated' && launchable && (
-          <>
-            <ModelPicker
-              id="model-plan-implement-ticket"
-              sourceId={ticket.source_id}
-              value={implementModel}
-              onChange={setImplementModel}
-              label="Modèle d’implémentation"
-              disabled={busy}
-            />
-            <button type="button" disabled={busy} onClick={() => void handlers.implement(ticket, plan, implementModel)} className={primaryButton}>
-              Implémenter avec ce plan →
-            </button>
-          </>
+          <ImplementationLaunch id="model-plan-implement-ticket" ticket={ticket} plan={plan}
+            handlers={handlers} busy={busy} launchable={launchable} />
         )}
       </div>
     </div>

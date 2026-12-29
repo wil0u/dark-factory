@@ -92,3 +92,21 @@ export function ModelPicker({
     </div>
   );
 }
+
+export function WorkflowPicker({ workflows, value, onChange, disabled, label = 'Mode de lancement' }: {
+  workflows?: string[];
+  value: string;
+  onChange: (value: string) => void;
+  disabled: boolean;
+  label?: string;
+}) {
+  if (!workflows?.length) return null;
+  return (
+    <select aria-label={label} value={value} disabled={disabled}
+      className="rounded border border-light-outline-variant bg-light-surface-container-lowest p-gutter-xs"
+      onChange={event => onChange(event.target.value)}>
+      <option value="">Profil ACP de la source</option>
+      {workflows.map(id => <option key={id} value={id}>Workflow · {id}</option>)}
+    </select>
+  );
+}

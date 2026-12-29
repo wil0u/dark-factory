@@ -32,10 +32,12 @@ class OpenWorktree(BaseModel, extra="forbid"):
 
 
 class ResumeSession(BaseModel, extra="forbid"):
+    step_id: str | None = None
     target: Literal["zed", "zed_terminal", "vscode", "claude_code", "acp_id"]
 
 
 class Decision(BaseModel):
+    workflow_id: str | None = None
     action: str
     message: str = Field(default="", max_length=20000)
     # Launch with this validated plan (approve only).
@@ -273,7 +275,12 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.post("/api/v1/issues/{issue_id}/decision")
     async def decide(issue_id: str, decision: Decision):
         return await app.state.orchestrator.decide(
-            issue_id, decision.action, decision.message, decision.model, plan_id=decision.plan_id
+            issue_id,
+            decision.action,
+            decision.message,
+            decision.model,
+            plan_id=decision.plan_id,
+            workflow_id=decision.workflow_id,
         )
 
     @app.get("/api/v1/plans")
@@ -352,7 +359,7 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
 
     @app.post("/api/v1/runs/{run_id}/resume-session")
     async def resume_session(run_id: str, request: ResumeSession):
-        return await sessions.prepare(app.state.orchestrator, run_id, request.target)
+        return await sessions.prepare(app.state.orchestrator, run_id, request.target, request.step_id)
 
     @app.get("/api/v1/runs/{run_id}/artifacts/{filename}")
     async def artifact(run_id: str, filename: str):

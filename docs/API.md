@@ -20,7 +20,7 @@ Les erreurs métier utilisent `{error:{code,message,retryable}}`. Les erreurs de
 
 ## Tickets et plans
 
-- `POST /issues/{id}/decision` : `{action, message?, model?, plan_id?}` ; actions `approve`, `ignore`, `cancel`, `resume`, `correct`, `review`. `model` vide : modèle par défaut (voir « Choix du modèle »). `plan_id` (avec `approve`) lance l’implémentation avec ce plan, qui doit être validé et appartenir au ticket.
+- `POST /issues/{id}/decision` : `{action, message?, model?, plan_id?, workflow_id?}` ; actions `approve`, `ignore`, `cancel`, `resume`, `correct`, `review`. `model` vide : modèle par défaut (voir « Choix du modèle »). `plan_id` (avec `approve`) lance l’implémentation avec ce plan, qui doit être validé et appartenir au ticket.
 - `POST /sources/{id}/issues` : crée un ticket sur le tracker de la source (`title`, `description` Markdown, `labels`, `launch`), assigné à l’utilisateur du token, puis l’observe aussitôt et relance l’actualisation de la source. Avec `launch: true` et un ticket éligible, il est accepté et lancé comme avec `approve`. Même avec `launch: false`, si le ticket éligible porte un tag configuré dans `auto_launch_rules` ou `auto_approve_labels` de la source, il est mis en file automatiquement (`trigger: "auto"`). Réponse : `{ticket, run, warning}` ; `warning` explique pourquoi un ticket créé n’est pas encore lançable (assignation ignorée, label ou colonne inactifs, état). `GET /state` indique pour chaque source `can_create`. Refus du fournisseur : `tracker_write_denied` (droits du token) ou `issue_create_error`.
 - `GET /board/others` renvoie les tickets actifs des sources du dernier cycle réussi qui ne sont pas assignés au compte de la source. Ces aperçus restent en mémoire, hors de la file personnelle et du serveur MCP. `assignment` vaut `unassigned` pour un ticket libre ou `other` pour un ticket déjà attribué.
 - `POST /sources/{source_id}/issues/{issue_id}/assign` relit un ticket libre avant de l’attribuer au compte du token. L’application attend la confirmation du tracker et n’exécute aucun agent. GitHub utilise [l’ajout d’un responsable](https://docs.github.com/en/rest/issues/assignees#add-assignees-to-an-issue) avec Issues en écriture. Azure DevOps [vérifie la révision](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/update?view=azure-devops-rest-7.1) avec Work items en écriture. GitLab utilise [la mutation GraphQL `issueSetAssignees`](https://docs.gitlab.com/api/graphql/reference/mutations/#issuesetassignees) en mode `APPEND` pour préserver les assignations concurrentes. Le scope `api` et le droit d’assignation sont nécessaires.
@@ -39,13 +39,14 @@ La publication demande le droit d’écrire sur le tracker (GitHub : Issues read
 
 ## Exécutions
 
+- Pour lancer un [workflow hybride](CONFIGURATION.md#workflows-hybrides), utilisez `approve` avec `workflow_id` et omettez `model`. Les identifiants disponibles figurent dans `GET /state` sous `workflows`. Le détail `GET /runs/{id}` inclut les étapes dans `steps`.
 - `POST /runs/{id}/open-worktree` ouvre le dossier local dans la cible demandée (`folder`, `zed`, `vscode`).
 - `GET /runs/{id}/worktree-status` indique si le diff est obsolète (`stale`) sans modifier les exports.
 - `POST /runs/{id}/refresh-worktree` actualise les exports de la dernière exécution locale terminée du ticket. La réponse indique si le contenu ou le commit a changé (`changed`).
 - `GET /runs/{id}/diff`, `/runs/{id}/artifacts/{filename}` : diff et exports limités aux noms connus.
 - `POST /runs/{id}/pull-request` : publie le dernier run d’un ticket GitHub en attente de revue ou validé, en mode local : commit des changements restants, push de la branche de tâche avec le secret de publication (en-tête HTTP passé par l’environnement, aides d’identification de l’utilisateur désactivées, hooks désactivés), puis création ou reprise de la PR. Renvoie le run avec `pull_request` (`url`, `number`, `branch`, `base`, `head_sha`, `published_at`).
 - `GET /issues/{id}/sessions` : sessions ACP historiques (dernière d’abord), cibles compatibles et motif d’indisponibilité.
-- `POST /runs/{id}/resume-session` : `{target: "vscode" | "zed" | "zed_terminal" | "claude_code" | "acp_id"}` ; identifiant exact, métadonnées et instructions ou commande prête à copier. `zed_terminal` ouvre Zed et un terminal de reprise Claude séparé. Les contrôles de propriété du worktree sont ceux d’`open-worktree`.
+- `POST /runs/{id}/resume-session` : `{target: "vscode" | "zed" | "zed_terminal" | "claude_code" | "acp_id"}` ; ajoutez `step_id` pour une session de workflow. Identifiant exact, métadonnées et instructions ou commande prête à copier. `zed_terminal` ouvre Zed et un terminal de reprise Claude séparé. Les contrôles de propriété du worktree sont ceux d’`open-worktree`.
 
 ## Configuration
 

@@ -23,7 +23,8 @@ interface ExecutionsViewProps {
   onRefresh: () => void;
   isRefreshing: boolean;
   busy: boolean;
-  onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string) => Promise<boolean>;
+  workflows?: string[];
+  onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string, workflowId?: string) => Promise<boolean>;
 }
 
 type RunFilter = 'all' | 'running' | 'revoir';
@@ -40,6 +41,7 @@ export function ExecutionsView({
   onRefresh,
   isRefreshing,
   busy,
+  workflows,
   onDecision,
 }: ExecutionsViewProps) {
   const [filter, setFilter] = useState<RunFilter>('all');
@@ -185,6 +187,7 @@ export function ExecutionsView({
             globalExecutionMode={globalExecutionMode}
             variant="executions"
             busy={busy}
+            workflows={workflows}
             onDecision={onDecision}
           />
         }

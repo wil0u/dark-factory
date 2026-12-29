@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import json
 import logging
 import shutil
 import sys
@@ -21,8 +22,9 @@ from .domain import FactoryError, Issue, Settings, Workspace, check_model, diges
 from .execution import build_backend, source_sha
 from .plans import Planner, validated_content
 from .secrets import Secrets
-from .store import Store
+from .store import RUN_EVENT_LIMIT, Store
 from .trackers import build_tracker, write_checks
+from .workflow_engine import execute_workflow
 
 log = logging.getLogger(__name__)
 
@@ -273,6 +275,8 @@ class Orchestrator:
         for run in self.store.find("runs", "status", {"running", "queued", "retrying"}):
             if run["status"] in {"running", "queued", "retrying"}:
                 interrupted = True
+                self.store.interrupt_steps(run["id"])
+                run.pop("active_step", None)
                 run.update(
                     status="interrupted",
                     finished_at=now(),
@@ -315,6 +319,7 @@ class Orchestrator:
         async with self.lock:
             if self.running or self.planner.tasks:
                 raise FactoryError("runs_active", "Stop active runs before changing connections")
+            definitions = settings.workflows
             for source in settings.sources:
                 if not source.launch_rules:
                     continue
@@ -323,7 +328,9 @@ class Orchestrator:
                 try:
                     if adapter and workflow.config.tracker.kind == "gitlab":
                         await adapter.scope()
-                    automation.validate_rules(source, workflow.config.tracker, settings.profiles, adapter)
+                    automation.validate_rules(
+                        source, workflow.config.tracker, settings.profiles, adapter, definitions
+                    )
                 finally:
                     if adapter:
                         await adapter.close()
@@ -573,6 +580,10 @@ class Orchestrator:
             return False
         try:
             profile = self.run_profile(run, entry)
+            if run.get("workflow_id") and run["definition_hash"] != definition_hash(
+                self.settings, run["workflow_id"]
+            ):
+                return False
         except FactoryError:
             return False
         if run.get("trigger") == "auto" and entry["source"].matching_auto_approve_label(issue.labels) is None:
@@ -584,9 +595,10 @@ class Orchestrator:
                     entry["workflow"].config.tracker,
                     self.settings.profiles,
                     entry["adapter"],
+                    self.settings.workflows,
                 )
                 selected, _ = entry["source"].resolve_launch(issue.labels)
-                if selected != run.get("profile_id", entry["source"].profile):
+                if selected != launch_target(run, entry["source"]):
                     return False
                 if automation.latest_plan(self, issue) != run.get("plan_id"):
                     return False
@@ -616,6 +628,7 @@ class Orchestrator:
         trigger="manual",
         trigger_label: str | None = None,
         profile_id: str | None = None,
+        workflow_id: str | None = None,
     ):
         issue_id = item["id"]
         if item["status"] in {"queued", "running", "retrying"}:
@@ -634,7 +647,11 @@ class Orchestrator:
         trigger_labels = []
         if trigger == "auto":
             automation.validate_rules(
-                source, workflow.config.tracker, self.settings.profiles, entry["adapter"]
+                source,
+                workflow.config.tracker,
+                self.settings.profiles,
+                entry["adapter"],
+                self.settings.workflows,
             )
             if issue.assignee_id != (entry.get("user") or {}).get("id"):
                 raise FactoryError("issue_ineligible", "Issue is no longer assigned to you")
@@ -642,18 +659,42 @@ class Orchestrator:
             if trigger_label is None:
                 raise FactoryError("issue_ineligible", "Issue no longer carries an auto-approve label")
             profile_id, trigger_labels = source.resolve_launch(issue.labels)
+            if (
+                profile_id.startswith("workflow:")
+                and profile_id.removeprefix("workflow:") in self.settings.workflows
+            ):
+                workflow_id, profile_id = profile_id.removeprefix("workflow:"), None
             if self.store.consumed_tags(source.id, issue.id) & set(trigger_labels):
                 raise FactoryError("auto_launch_consumed", "Ces tags ont déjà déclenché une exécution.")
             plan_id = automation.latest_plan(self, issue)
         previous = self.store.get("runs", item.get("run_id") or "")
         if previous and action in {"resume", "correct"}:
             profile_id = previous.get("profile_id") or source.profile
+            workflow_id = previous.get("workflow_id")
         profile = self.profile_by_id(profile_id or source.profile)
         resolved_image = (
             await self.backend.resolve_image(profile.image)
             if hasattr(self.backend, "resolve_image")
             else profile.image
         )
+        flow_fields = {}
+        if workflow_id is not None:
+            if model:
+                raise FactoryError("invalid_model", "Workflow steps use their own profile models")
+            fingerprint = definition_hash(self.settings, workflow_id)
+            definition = self.settings.workflows[workflow_id]
+            images = {}
+            for node in definition.steps.values():
+                if node.profile and node.profile not in images:
+                    agent = self.profile_by_id(node.profile)
+                    if agent.default_model:
+                        self.check_model(agent, agent.default_model)
+                    images[node.profile] = (
+                        await self.backend.resolve_image(agent.image)
+                        if hasattr(self.backend, "resolve_image")
+                        else agent.image
+                    )
+            flow_fields = dict(workflow_id=workflow_id, definition_hash=fingerprint, images=images)
         sha = None
         # A launch with a plan records which text was approved; a correction/resume keeps it.
         plan_fields = {}
@@ -684,7 +725,7 @@ class Orchestrator:
         model = (model or "").strip() or None
         if model is None and previous and action in {"resume", "correct"}:
             model = previous.get("model")
-        model = model or profile.default_model
+        model = None if workflow_id else model or profile.default_model
         if model:
             self.check_model(profile, model)
         run_id = uuid.uuid4().hex
@@ -736,6 +777,7 @@ class Orchestrator:
                 and (previous.get("trigger") == "auto" or previous.get("auto_origin"))
             ),
             **plan_fields,
+            **flow_fields,
         }
         item.update(
             issue=issue.model_dump(mode="json"),
@@ -766,8 +808,14 @@ class Orchestrator:
     async def auto_approve(self):
         await automation.auto_approve(self)
 
-    async def decide(self, issue_id: str, action: str, message="", model=None, *, plan_id=None):
-        if action in {"approve", "resume", "correct"}:
+    async def decide(
+        self, issue_id: str, action: str, message="", model=None, *, plan_id=None, workflow_id=None
+    ):
+        if action in {"resume", "correct"}:
+            item = self.store.get("issues", issue_id)
+            if item and item.get("run_id"):
+                workflow_id = (self.store.get("runs", item["run_id"]) or {}).get("workflow_id")
+        if action in {"approve", "resume", "correct"} and workflow_id is None:
             await self.discover_before_launch(issue_id, model, continues=action in {"resume", "correct"})
         async with self.lock:
             item = self.store.get("issues", issue_id)
@@ -797,7 +845,9 @@ class Orchestrator:
                 return item
             if action not in {"approve", "resume", "correct"}:
                 raise FactoryError("invalid_action", "Unknown action")
-            run = await self._queue_run_locked(item, action, message, model, plan_id=plan_id)
+            run = await self._queue_run_locked(
+                item, action, message, model, plan_id=plan_id, workflow_id=workflow_id
+            )
         self.wake.set()
         return run
 
@@ -949,48 +999,152 @@ class Orchestrator:
                 "issue": current[0],
                 "plan": self.plan_text(run),
                 "history": self.history_text(run),
+                "definition": self.settings.workflows.get(run.get("workflow_id")),
+                "profiles": {
+                    p.id: p.model_copy(deep=True)
+                    for p in self.settings.profiles
+                    if p.id in run.get("images", {})
+                },
             }
             self.running[run["id"]] = asyncio.create_task(self.worker(run, snapshot))
             # Start the worker before allowing cancellation: an unstarted coroutine has no finally block.
             await asyncio.sleep(0)
 
+    @contextlib.asynccontextmanager
+    async def acp_session(self, backend, name, profile, config, event, servers, model):
+        session = self.session_factory(
+            backend, name, profile, config, event, mcp_servers=servers, **({"model": model} if model else {})
+        )
+        try:
+            try:
+                await session.start()
+            finally:
+                if getattr(session, "discovered", False):
+                    self.remember_models(profile, session.announced)
+            yield session
+        finally:
+            with contextlib.suppress(Exception):
+                await session.close()
+
     async def worker(self, run, snapshot):
-        backend, session, started, workspace = self.backend_for(run), None, False, None
+        backend, started, workspace = self.backend_for(run), False, None
         name = "df-" + run["id"]
         workflow, source, profile, issue = (snapshot[k] for k in ("workflow", "source", "profile", "issue"))
         profile.image = run.get("resolved_image", profile.image)
         secret_values = []
         outcome, error = "awaiting_review", None
 
-        async def event(value):
-            if secret_values:
-                import json
+        definition = snapshot.get("definition")
+        active = None
 
-                value = json.loads(self.secrets.redact(json.dumps(value), secret_values))
+        def redact(value):
+            if not secret_values:
+                return value
+            if isinstance(value, str):
+                return self.secrets.redact(value, secret_values)
+            if isinstance(value, dict):
+                return {k: redact(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [redact(v) for v in value]
+            return value
+
+        def credentials(agent):
+            env = {key: self.secrets.resolve(ref) for key, ref in agent.secret_env.items()}
+            servers, values = self.mcp_servers(agent, run)
+            for secret in [*env.values(), *values]:
+                # ACP can quote a credential inside streamed JSON text.
+                secret_values.extend(
+                    [secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]]
+                )
+            return env, servers
+
+        async def event(value):
+            value = redact(value)
+            if active and "step_id" not in value:
+                value["step_id"] = active.step_id
+                active.logs.append({"at": now(), **value})
+                del active.logs[:-RUN_EVENT_LIMIT]
             self.store.add_run_event(run["id"], value)
-            if value.get("agent_info"):
-                run["agent_info"] = value["agent_info"]
-            if value.get("resume_capabilities") is not None:
-                run["resume_capabilities"] = value["resume_capabilities"]
-            if value.get("session_id"):
-                run["session_id"] = value["session_id"]
+            for key in ("agent_info", "resume_capabilities", "session_id"):
+                if value.get(key) is not None:
+                    if active:
+                        setattr(active, key, value[key])
+                    else:
+                        run[key] = value[key]
             if value.get("usage"):
-                usage = value["usage"]
-                totals = run["tokens"] or {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-                for key in totals:
-                    totals[key] += usage.get(key, 0)
-                run["tokens"] = totals
+                run["tokens"] = add_usage(run["tokens"], value["usage"])
+                if active:
+                    active.tokens = add_usage(active.tokens, value["usage"])
+            if active and value.get("event") != "step_status":
+                self.store.save_step(run["id"], redact(active.model_dump()))
             self.store.put("runs", run["id"], run)
             await self.emit({"run_id": run["id"], "issue_id": issue.id, **value})
+
+        async def save(step):
+            nonlocal active
+            if step.status == "running":
+                active = step
+                run["active_step"] = step.step_id
+            elif step is active:
+                active = None
+                run.pop("active_step", None)
+            self.store.save_step(run["id"], redact(step.model_dump()))
+            if step.status != "pending":
+                await event({"event": "step_status", "step_id": step.step_id, "status": step.status})
+
+        async def start_runtime(agent, env):
+            nonlocal started
+            try:
+                await backend.start(name, workspace, agent, env)
+                started = True
+            except (Exception, asyncio.CancelledError):
+                # Podman may have created the named container before start failed.
+                with contextlib.suppress(Exception):
+                    await backend.stop(name)
+                raise
+
+        async def acp(profile_id, prompt, step):
+            nonlocal started
+            agent = snapshot["profiles"][profile_id]
+            agent.image = run["images"][profile_id]
+            step.agent_command, step.model = agent.command, agent.default_model
+            env, servers = credentials(agent)
+            self.store.save_step(run["id"], redact(step.model_dump()))
+            # Replace the runtime, keeping only the prepared worktree between profiles.
+            await backend.stop(name)
+            started = False
+            try:
+                await start_runtime(agent, env)
+                async with self.acp_session(
+                    backend, name, agent, workflow.config.agent, event, servers, step.model
+                ) as session:
+                    run["turn_count"] += 1
+                    return redact(await session.turn(prompt))
+            finally:
+                if started:
+                    await backend.stop(name)
+                    started = False
+                await start_runtime(profile, {})
+
+        async def command(argv):
+            result = redact(
+                await workspace_command(
+                    backend, name, workspace.path, argv, workflow.config.validation_timeout_ms
+                )
+            )
+            if active:
+                await event({"event": "command_completed", **result})
+                if result.get("timed_out"):
+                    active.raw_output = result["output"]
+                    raise FactoryError("command_timeout", "Workspace command timed out")
+            return result
 
         try:
             async with self.runtime_lock:
                 if not self.reaped:
                     await backend.reap()
                     self.reaped = True
-            env = {key: self.secrets.resolve(ref) for key, ref in profile.secret_env.items()}
-            mcp_servers, mcp_secrets = self.mcp_servers(profile, run)
-            secret_values = list(env.values()) + mcp_secrets
+            env, mcp_servers = ({}, []) if definition else credentials(profile)
             await event({"event": "preparing_workspace"})
             if run["base_sha"] is None:
                 run["base_sha"] = await source_sha(source)
@@ -998,94 +1152,75 @@ class Orchestrator:
                 self.store.put("runs", run["id"], run)
             workspace = await backend.prepare(run["workspace_key"], source, run["base_sha"])
             run["workspace"] = workspace.model_dump()
-            await backend.start(name, workspace, profile, env)
-            started = True
+            await start_runtime(profile, env)
             if workspace.created_now and workflow.config.hooks.after_create:
                 await backend.hook(name, workflow.config.hooks.after_create, workflow.config.hooks.timeout_ms)
             if workflow.config.hooks.before_run:
                 await backend.hook(name, workflow.config.hooks.before_run, workflow.config.hooks.timeout_ms)
-            session = self.session_factory(
-                backend,
-                name,
-                profile,
-                workflow.config.agent,
-                event,
-                mcp_servers=mcp_servers,
-                **({"model": run["model"]} if run.get("model") else {}),
-            )
-            try:
-                await session.start()
-            finally:
-                # Even a refused model teaches which models the agent offers.
-                if getattr(session, "discovered", False):
-                    self.remember_models(profile, session.announced)
-            for turn in range(workflow.config.agent.max_turns):
-                run["turn_count"] += 1
-                prompt = (
-                    workflow.render(
-                        issue, run["attempt"] or None, snapshot.get("plan") or "", prompt=profile.prompt
-                    )
-                    if turn == 0
-                    else "Continue the approved task, validate your work, and report the handoff status."
+            if definition:
+                ctx = dict(
+                    ticket=issue.model_dump(mode="json"),
+                    workspace=run["workspace"],
+                    results={},
+                    steps={},
+                    acp=acp,
+                    command=command,
+                    error=safe_error,
+                    validation=workflow.config.validation,
+                    validations=run["validations"],
+                    plan=snapshot.get("plan"),
+                    history=snapshot.get("history"),
+                    correction=run["correction"],
+                    attempt=run["attempt"] or None,
                 )
-                if turn == 0 and snapshot.get("history"):
-                    prompt += "\n\n" + snapshot["history"]
-                if turn == 0 and run["correction"]:
-                    prompt += "\n\nOperator correction:\n" + run["correction"]
-                run["final_message"] = self.secrets.redact(await session.turn(prompt), secret_values)
-                refreshed = await self.sources[source.id]["adapter"].fetch_issues_by_ids([issue.id])
-                if not refreshed or not self.sources[source.id]["workflow"].eligible(refreshed[0]):
-                    break
-                if workflow.config.agent.handoff == "local_review":
-                    break
-                issue = refreshed[0]
+                await execute_workflow(definition, ctx, save)
+                last = next(
+                    (v for k, v in reversed(ctx["results"].items()) if ctx["steps"][k] == "completed"), ""
+                )
+                run["final_message"] = redact(
+                    last if isinstance(last, str) else json.dumps(last, ensure_ascii=False)
+                )
             else:
-                outcome = "retrying"
-            for command in workflow.config.validation:
-                if not command:
-                    continue
-                terminal = await backend.file_or_terminal(
-                    name,
-                    {
-                        "op": "terminal_create",
-                        "command": command[0],
-                        "args": command[1:],
-                        "cwd": workspace.path,
-                    },
-                )
-                deadline = time.monotonic() + workflow.config.validation_timeout_ms / 1000
-                while True:
-                    result = await backend.file_or_terminal(
-                        name,
-                        {
-                            "op": "terminal_output",
-                            "terminal_id": terminal["terminal_id"],
-                            "output_byte_limit": 65536,
-                        },
-                    )
-                    if result.get("exit_status"):
-                        break
-                    if time.monotonic() > deadline:
-                        await backend.file_or_terminal(name, {"op": "terminal_kill", **terminal})
-                        result["exit_status"] = {"exit_code": 137}
-                        break
-                    await asyncio.sleep(0.25)
-                run["validations"].append(
-                    {
-                        "command": command,
-                        "output": result["output"],
-                        "truncated": result["truncated"],
-                        "exit_code": result["exit_status"]["exit_code"],
-                    }
-                )
-                await backend.file_or_terminal(name, {"op": "terminal_release", **terminal})
-                await event(
-                    {
-                        "event": "validation_completed",
-                        "command": command,
-                        "exit_code": result["exit_status"]["exit_code"],
-                    }
-                )
+                async with self.acp_session(
+                    backend, name, profile, workflow.config.agent, event, mcp_servers, run.get("model")
+                ) as session:
+                    for turn in range(workflow.config.agent.max_turns):
+                        run["turn_count"] += 1
+                        prompt = (
+                            workflow.render(
+                                issue,
+                                run["attempt"] or None,
+                                snapshot.get("plan") or "",
+                                prompt=profile.prompt,
+                            )
+                            if turn == 0
+                            else "Continue the approved task, validate your work, and report the handoff status."
+                        )
+                        if turn == 0 and snapshot.get("history"):
+                            prompt += "\n\n" + snapshot["history"]
+                        if turn == 0 and run["correction"]:
+                            prompt += "\n\nOperator correction:\n" + run["correction"]
+                        run["final_message"] = self.secrets.redact(await session.turn(prompt), secret_values)
+                        refreshed = await self.sources[source.id]["adapter"].fetch_issues_by_ids([issue.id])
+                        if not refreshed or not self.sources[source.id]["workflow"].eligible(refreshed[0]):
+                            break
+                        if workflow.config.agent.handoff == "local_review":
+                            break
+                        issue = refreshed[0]
+                    else:
+                        outcome = "retrying"
+            if not run["validations"] or not definition:
+                for argv in workflow.config.validation:
+                    if argv:
+                        result = await command(argv)
+                        run["validations"].append(result)
+                        await event(
+                            {
+                                "event": "validation_completed",
+                                "command": argv,
+                                "exit_code": result["exit_code"],
+                            }
+                        )
             if workflow.config.agent.handoff == "tracker_state" and outcome != "retrying":
                 outcome = "completed"
         except asyncio.CancelledError:
@@ -1093,12 +1228,9 @@ class Orchestrator:
             reason = self.cancel_reasons.pop(run["id"], "operator_canceled")
             error = {"code": reason, "message": reason}
         except Exception as exc:
-            error = safe_error(exc)
-            outcome = "retrying" if getattr(exc, "retryable", False) else "failed"
+            error = redact(safe_error(exc))
+            outcome = "retrying" if not definition and getattr(exc, "retryable", False) else "failed"
         finally:
-            if session:
-                with contextlib.suppress(Exception):
-                    await session.close()
             if started:
                 if hasattr(backend, "quiesce"):
                     try:
@@ -1249,7 +1381,11 @@ class Orchestrator:
     def automation_error(self, entry):
         try:
             automation.validate_rules(
-                entry["source"], entry["workflow"].config.tracker, self.settings.profiles, entry["adapter"]
+                entry["source"],
+                entry["workflow"].config.tracker,
+                self.settings.profiles,
+                entry["adapter"],
+                self.settings.workflows,
             )
         except FactoryError as exc:
             return exc.public()
@@ -1264,6 +1400,7 @@ class Orchestrator:
         }
         return {
             "generated_at": now(),
+            "workflows": list(self.settings.workflows),
             "demo": self.demo,
             "execution_mode": self.execution_mode,
             "counts": {
@@ -1309,6 +1446,63 @@ class Orchestrator:
                 for key, error in self.source_errors.items()
             ],
         }
+
+
+def add_usage(totals, usage):
+    totals = totals or {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+    return {key: count + usage.get(key, 0) for key, count in totals.items()}
+
+
+async def workspace_command(backend, name, cwd, argv, timeout_ms):
+    terminal = await backend.file_or_terminal(
+        name,
+        {
+            "op": "terminal_create",
+            "command": argv[0],
+            "args": argv[1:],
+            "cwd": cwd,
+        },
+    )
+    try:
+        deadline = time.monotonic() + timeout_ms / 1000
+        while True:
+            result = await backend.file_or_terminal(
+                name,
+                {
+                    "op": "terminal_output",
+                    "terminal_id": terminal["terminal_id"],
+                    "output_byte_limit": 65536,
+                },
+            )
+            summary = {"command": argv, "output": result["output"], "truncated": result["truncated"]}
+            if result.get("exit_status"):
+                return {**summary, "exit_code": result["exit_status"]["exit_code"]}
+            if time.monotonic() >= deadline:
+                await backend.file_or_terminal(name, {"op": "terminal_kill", **terminal})
+                return {**summary, "exit_code": 137, "timed_out": True}
+            await asyncio.sleep(0.25)
+    finally:
+        await backend.file_or_terminal(name, {"op": "terminal_release", **terminal})
+
+
+def launch_target(run, source):
+    return (
+        "workflow:" + run["workflow_id"] if run.get("workflow_id") else run.get("profile_id", source.profile)
+    )
+
+
+def definition_hash(settings, workflow_id):
+    definition = settings.workflows.get(workflow_id)
+    if not definition:
+        raise FactoryError("workflow_not_found", f"Unknown workflow: {workflow_id}")
+    ids = {node.profile for node in definition.steps.values()}
+    # Insertion order also determines the order of independent steps.
+    return digest(
+        [
+            list(definition.model_dump()["steps"].items()),
+            {p.id: profile_hash(p) for p in settings.profiles if p.id in ids},
+        ]
+    )
 
 
 def routing_hash(source):

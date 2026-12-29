@@ -79,7 +79,26 @@ export interface RunEvent {
 
 export type WorktreeTarget = 'folder' | 'vscode' | 'zed';
 
+export interface StepRun {
+  step_id: string;
+  type: string;
+  status: string;
+  profile_id?: string;
+  model?: string;
+  session_id?: string;
+  duration?: number;
+  tokens?: { total_tokens: number };
+  inputs: unknown;
+  prompt?: string;
+  result: unknown;
+  raw_output?: string;
+  logs: unknown[];
+  error?: string;
+}
+
 export interface Run {
+  workflow_id?: string;
+  steps?: StepRun[];
   profile_id?: string;
   session_id?: string | null;
   trigger_labels?: string[];
@@ -175,6 +194,7 @@ export type Layout = Partial<Record<Exclude<AppRoute, 'configuration'>, number>>
 };
 
 export interface FactoryState {
+  workflows?: string[];
   layout?: Layout;
   demo: boolean;
   execution_mode: string;
@@ -232,6 +252,7 @@ export interface CreatedTicket {
 }
 
 export interface Settings {
+  workflows_yaml?: string;
   execution_mode: ExecutionMode;
   sources: {
     id: string;
@@ -250,6 +271,7 @@ export interface Settings {
 export interface AutoLaunchRule { tag: string; profile: string | null }
 
 export interface AcpSession {
+  step_id?: string;
   run_id: string;
   session_id: string;
   date: string;

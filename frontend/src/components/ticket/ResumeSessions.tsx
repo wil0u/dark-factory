@@ -4,6 +4,8 @@ import type { AcpSession } from '../../types/factory';
 import { statusLabel } from '../../utils/formatters';
 import { secondaryButton } from './buttons';
 
+const sessionKey = (s: AcpSession) => s.step_id ? `${s.run_id}/${s.step_id}` : s.run_id;
+
 export function ResumeSessions({ issueId, version }: { issueId: string; version: string }) {
   const [sessions, setSessions] = useState<AcpSession[]>([]);
   const [selected, setSelected] = useState('');
@@ -22,12 +24,12 @@ export function ResumeSessions({ issueId, version }: { issueId: string; version:
       .then(items => {
         if (!alive || !Array.isArray(items)) return;
         setSessions(items);
-        setSelected(items.find(s => !s.unavailable)?.run_id || items[0]?.run_id || '');
+        if (items.length) setSelected(sessionKey(items.find(s => !s.unavailable) || items[0]));
       })
       .catch(e => alive && setError(e.message));
     return () => { alive = false; };
   }, [issueId, version]);
-  const session = sessions.find(s => s.run_id === selected);
+  const session = sessions.find(s => sessionKey(s) === selected);
   async function perform(target: AcpSession['targets'][number]) {
     if (!session) return;
     setBusy(true);
@@ -36,7 +38,7 @@ export function ResumeSessions({ issueId, version }: { issueId: string; version:
     setCommand('');
     try {
       const result = await api<{ session_id: string; title?: string; date?: string; command?: string; instructions?: string }>(
-        `/runs/${session.run_id}/resume-session`, 'POST', { target });
+        `/runs/${session.run_id}/resume-session`, 'POST', { target, step_id: session.step_id });
       if (target === 'zed' || target === 'zed_terminal' || target === 'vscode') {
         setFeedback([result.title, result.session_id, result.date, result.instructions].filter(Boolean).join(' · '));
       } else {
@@ -57,8 +59,8 @@ export function ResumeSessions({ issueId, version }: { issueId: string; version:
         <label>Exécution · Agent · Résultat
           <select aria-label="Session ACP" className="ml-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-lowest p-gutter-xs"
             value={selected} disabled={busy} onChange={e => { setSelected(e.target.value); setFeedback(''); setError(''); setCommand(''); }}>
-            {sessions.map(s => <option key={s.run_id} value={s.run_id}>
-              {new Date(s.date).toLocaleString('fr-FR')} · {s.agent?.title || s.agent?.name || s.profile_id || 'Agent inconnu'} · {statusLabel[s.status] || s.status}
+            {sessions.map(s => <option key={sessionKey(s)} value={sessionKey(s)}>
+              {new Date(s.date).toLocaleString('fr-FR')} · {s.step_id && s.step_id + ' · '}{s.agent?.title || s.agent?.name || s.profile_id || 'Agent inconnu'} · {statusLabel[s.status] || s.status}
             </option>)}
           </select>
         </label>

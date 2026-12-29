@@ -7,6 +7,7 @@ Dans **Configuration**, commencez par [ajouter une source](SOURCES.md). Pour per
 | Emplacement | Que régler ? |
 | --- | --- |
 | [Paramètres JSON](../examples/settings.json) | Dépôt, mode, concurrence, [profils et modèles](AGENTS-ACP.md), [MCP](MCP.md) et [tags](AUTOMATISATION.md) |
+| [Workflows hybrides](#workflows-hybrides) | Enchaînement de profils ACP, fonctions Python et commandes |
 | [Workflow](#workflow) de chaque source | États et filtres, prompt, hooks et validations |
 | [Coffre système](#données-et-secrets) | Valeurs des jetons et clés du modèle |
 
@@ -63,6 +64,20 @@ uv run dark-factory desktop
 # Ou un workflow explicite, associé à un dépôt existant :
 uv run dark-factory serve C:/projects/app/WORKFLOW.md --repository C:/projects/app --open
 ```
+
+## Workflows hybrides
+
+Dans **Configuration → Workflows**, collez [l’exemple complet](../examples/full-development.yaml). Adaptez les identifiants de profil à votre installation et définissez les commandes de test dans `validation` du `WORKFLOW.md` de la source. Pour enregistrer plusieurs graphes, séparez les documents YAML par une ligne `---`. L’application conserve le texte dans `Settings.workflows_yaml`.
+
+Choisissez le workflow sur le ticket ou lors de l’implémentation d’un plan validé. Pour un lancement automatique, sélectionnez `workflow:full-development` dans la règle du tag. L’API accepte `{"action":"approve","workflow_id":"full-development"}` sur `POST /api/v1/issues/{issue_id}/decision`. Sans sélection, le lancement garde le profil de la source.
+
+Les étapes s’exécutent en série dans un même worktree. `depends_on` rend accessibles les résultats et statuts des prédécesseurs directs et transitifs via `results` et `steps`. Le contexte comprend aussi `ticket` (alias `issue`), `workspace`, `plan` et `attempt`. Une condition `when` exige un booléen. Une étape ignorée fournit la valeur `null`. Utilisez `{{ results.tests | json }}` pour transmettre une structure à un agent.
+
+- **ACP**. Chaque étape ouvre une session du profil indiqué, avec son modèle par défaut, ses secrets et ses serveurs MCP. Son `prompt` Liquid définit le tour. Avec `outputs`, la réponse doit être un objet JSON contenant exactement les champs demandés. Les types disponibles sont `string`, `boolean`, `integer`, `number`, `object` et `list[…]`.
+- **Python**. Le registre intégré accepte `run_tests` et `get_git_diff`. La première fonction exécute les validations de la source et renvoie `passed` et `checks`. Un test négatif donne `passed: false`. Si ces validations ont déjà été exécutées, la fabrique évite de les répéter en fin de run. La seconde fonction retourne le diff des fichiers suivis depuis la révision initiale, sous la clé `output`.
+- **Commande**. Le backend exécute le tableau d’arguments tel quel. Le résultat contient `command`, `exit_code`, `output` (64 Kio maximum) et `truncated`. Un code non nul fait échouer l’étape. Les commandes et les hooks du graphe utilisent l’environnement de base de la source sans les secrets des profils ACP. Sous Podman, le conteneur change pour chaque session. En mode local, vérifiez les commandes avant d’activer un tag, car elles tournent sur votre poste.
+
+Une erreur technique arrête le graphe et bloque les étapes restantes. Dans **Exécutions**, ouvrez une étape dans l’activité ou le résultat pour lire ses entrées, sa réponse brute, son résultat validé et son journal. L’API les fournit dans `steps` sur `GET /api/v1/runs/{run_id}`. Le sélecteur de reprise externe distingue les sessions par étape. Une reprise ou une correction dans Dark Factory réexécute le graphe depuis le début sur le worktree conservé.
 
 ## Données et secrets
 

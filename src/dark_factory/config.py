@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -67,6 +68,22 @@ class WorkflowConfig(BaseModel):
     validation_timeout_ms: int = Field(default=120000, gt=0)
 
 
+def prompt_environment():
+    env = Environment(undefined=StrictUndefined, strict_filters=True)
+    env.add_filter("json", lambda value: json.dumps(value, ensure_ascii=False, allow_nan=False))
+    return env
+
+
+def render_prompt(body, context):
+    try:
+        text = prompt_environment().from_string(body).render(**context)
+    except Exception as exc:
+        raise FactoryError("template_render_error", str(exc)) from exc
+    if context.get("plan") and not PLAN_VARIABLE.search(body):
+        text += "\n\nApproved implementation plan (follow it):\n\n" + context["plan"]
+    return text
+
+
 class Workflow:
     def __init__(self, path: Path):
         self.path = path.resolve()
@@ -120,16 +137,9 @@ class Workflow:
 
     def render(self, issue: Issue, attempt: int | None, plan: str = "", *, prompt: str | None = None) -> str:
         body = prompt or self.prompt_template
-        try:
-            env = Environment(undefined=StrictUndefined, strict_filters=True)
-            text = env.from_string(body).render(
-                issue=issue.model_dump(mode="json"), attempt=attempt, plan=plan or None
-            )
-        except Exception as exc:
-            raise FactoryError("template_render_error", str(exc)) from exc
-        if plan and not PLAN_VARIABLE.search(body):
-            text += "\n\nApproved implementation plan (follow it):\n\n" + plan
-        return text
+        return render_prompt(
+            body, dict(issue=issue.model_dump(mode="json"), attempt=attempt, plan=plan or None)
+        )
 
     def eligible(self, issue: Issue) -> bool:
         tracker = self.config.tracker

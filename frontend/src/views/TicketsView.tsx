@@ -29,7 +29,8 @@ interface TicketsViewProps {
   onRefresh: () => void;
   isRefreshing: boolean;
   busy: boolean;
-  onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string) => Promise<boolean>;
+  workflows?: string[];
+  onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string, workflowId?: string) => Promise<boolean>;
   onGoToConfiguration: () => void;
   plans?: Plan[];
   planHandlers?: PlanHandlers;
@@ -74,6 +75,7 @@ export function TicketsView({
   onRefresh,
   isRefreshing,
   busy,
+  workflows,
   onDecision,
   onGoToConfiguration,
   plans,
@@ -415,6 +417,7 @@ export function TicketsView({
             globalExecutionMode={globalExecutionMode}
             variant="tickets"
             busy={busy}
+            workflows={workflows}
             onDecision={onDecision}
             plans={plans}
             planHandlers={planHandlers}
