@@ -1,3 +1,4 @@
+import { WorkflowHelp, developmentWorkflow } from './PromptHelp';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api';
 import { PageHeader } from '../../components/common';
@@ -207,21 +208,12 @@ export function ConfigurationView({
         {current === 'workflows' && (
           <section className="flex flex-col gap-gutter-md">
             <label htmlFor="workflow-yaml" className="font-title text-title-sm">Workflows YAML</label>
-            <p>Séparez les workflows par une ligne <code>---</code>. Utilisez les identifiants des profils ACP enregistrés.
-              Les fonctions disponibles sont <code>run_tests</code> et <code>get_git_diff</code>.</p>
+            <p>Séparez les workflows par une ligne <code>---</code>.</p>
             <p>En mode local, les commandes s’exécutent sur votre machine, y compris lors d’un lancement par tag.</p>
+            <WorkflowHelp profile={settings?.profiles[0]?.id} />
             <textarea id="workflow-yaml" rows={20} spellCheck={false} disabled={!parsedDraft || saving}
               className="rounded border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md font-mono text-mono-sm"
-              placeholder={`id: analyse
-steps:
-  diff:
-    type: python
-    function: get_git_diff
-  review:
-    type: acp
-    profile: ${settings?.profiles[0]?.id || 'dcode'}
-    depends_on: [diff]
-    prompt: "Analyse {{ ticket.title }} et {{ results.diff | json }}"`}
+              placeholder={developmentWorkflow(settings?.profiles[0]?.id || "dcode")}
               value={parsedDraft?.workflows_yaml || ''}
               onChange={e => editDraft(JSON.stringify({ ...parsedDraft, workflows_yaml: e.target.value }, null, 2))} />
           </section>
