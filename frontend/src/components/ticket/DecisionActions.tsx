@@ -113,13 +113,13 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
               onClick={() => send(freshRun ? 'approve' : 'resume')}
               className={primaryButton}
             >
-              {freshRun ? 'Nouveau lancement →' : 'Reprendre →'}
+              {freshRun ? 'Nouveau lancement →' : run?.workflow_id ? 'Relancer depuis le début →' : 'Reprendre →'}
             </button>
           </div>
         </div>
       )}
 
-      {active && (
+      {active && !run?.steps?.some(s => s.status === 'waiting_approval' && s.approval_id) && (
         <div className={row}>
           <span className="font-body text-body-sm text-light-on-surface-variant">
             {branch ? (

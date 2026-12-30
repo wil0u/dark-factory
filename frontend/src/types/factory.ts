@@ -79,7 +79,20 @@ export interface RunEvent {
 
 export type WorktreeTarget = 'folder' | 'vscode' | 'zed';
 
+export interface StepArtifact {
+  id?: string;
+  entrypoint?: string;
+  label: string;
+  error?: string;
+  sha256?: string;
+  folder?: boolean;
+}
+
 export interface StepRun {
+  title?: string;
+  approval_id?: string | null;
+  decision?: { decision: 'approve' | 'reject' | 'cancel'; comment?: string | null; at: string } | null;
+  artifacts?: StepArtifact[];
   step_id: string;
   type: string;
   status: string;
@@ -97,6 +110,8 @@ export interface StepRun {
 }
 
 export interface Run {
+  waiting_step?: string;
+  waiting_status?: string;
   workflow_id?: string;
   steps?: StepRun[];
   profile_id?: string;
@@ -233,6 +248,7 @@ export interface McpServer {
 }
 
 export interface AgentProfile {
+  skills?: string[];
   id: string;
   command: string[];
   prompt?: string | null;
@@ -252,6 +268,7 @@ export interface CreatedTicket {
 }
 
 export interface Settings {
+  skills?: Record<string, string>;
   workflows_yaml?: string;
   execution_mode: ExecutionMode;
   sources: {

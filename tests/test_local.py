@@ -478,3 +478,43 @@ def test_environment_is_filtered(monkeypatch):
     assert environment["USER"] == "someone" and "LOGNAME" not in environment
     with pytest.raises(FactoryError, match="Invalid local"):
         local_environment({"BAD=NAME": "value"})
+
+
+async def test_selected_skills_real_acp_transport(tmp_path):
+    from dark_factory.agents import ACPSession
+    from dark_factory.config import AgentConfig
+    from dark_factory.domain import digest
+    from dark_factory.skills import distribution, read_skill
+
+    _, backend, workspace = await prepared(tmp_path)
+    settings = Settings()
+    for key in "ABC":
+        directory = tmp_path / key
+        directory.mkdir()
+        (directory / "SKILL.md").write_text(key)
+        (directory / "resource").write_text(key)
+        settings.skills[key] = str(directory)
+    approved = {k: digest(read_skill(v)) for k, v in settings.skills.items()}
+    agent = AgentProfile(command=["codex-acp"], skills=["A", "B"])
+
+    async def emit(value):
+        pass
+
+    for extra, expected in [(["B", "C"], "ABC"), ([], "AB"), ([], None)]:
+        files = distribution(settings, agent, extra, approved)
+        await backend.start("test", workspace, agent, {}, skills=files)
+        root = Path(backend.skill_root("test"))
+        command = [sys.executable, str(AGENT)] + (["--skills"] if expected else [])
+        session = ACPSession(backend, "test", AgentProfile(command=command), AgentConfig(), emit)
+        try:
+            if expected:
+                await session.start()
+                assert await session.turn("Read skills") == expected
+            else:
+                with pytest.raises(FactoryError, match="additionalDirectories"):
+                    await session.start()
+        finally:
+            await session.close()
+            await backend.stop("test")
+        assert not root.exists()
+        assert not await backend.git(workspace.path, "status", "--porcelain")

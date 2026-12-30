@@ -11,11 +11,11 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import excel_setup, microsoft, sessions, worktrees
+from . import documents, excel_setup, microsoft, sessions, worktrees
 from .domain import FactoryError, Settings
 from .instance import InstanceLock
 from .orchestrator import Orchestrator
@@ -25,6 +25,12 @@ from .sources import SourceDraft, SourceUpdate, check_source, create_source, sou
 from .store import Store
 
 SECRET_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
+
+
+class StepDecision(BaseModel, extra="forbid"):
+    approval_id: str
+    action: Literal["approve", "reject", "cancel"]
+    comment: str = Field(default="", max_length=10000)
 
 
 class OpenWorktree(BaseModel, extra="forbid"):
@@ -191,7 +197,7 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+            "img-src 'self' data:; connect-src 'self'; frame-src blob:; frame-ancestors 'none'; base-uri 'none'"
         )
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
@@ -283,6 +289,10 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
             workflow_id=decision.workflow_id,
         )
 
+    @app.post("/api/v1/runs/{run_id}/steps/{step_id}/decision")
+    async def decide_step(run_id: str, step_id: str, decision: StepDecision):
+        return await app.state.orchestrator.decide_step(run_id, step_id, **decision.model_dump())
+
     @app.get("/api/v1/plans")
     async def plans(issue_id: str | None = None):
         return app.state.orchestrator.planner.list(issue_id)
@@ -360,6 +370,20 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.post("/api/v1/runs/{run_id}/resume-session")
     async def resume_session(run_id: str, request: ResumeSession):
         return await sessions.prepare(app.state.orchestrator, run_id, request.target, request.step_id)
+
+    @app.get("/api/v1/runs/{run_id}/documents/{key}")
+    async def document(run_id: str, key: str, download: bool = False):
+        from urllib.parse import quote
+
+        item, files = documents.read(store, run_id, key)
+        if not download:
+            return {"files": files}
+        filename, data = documents.download(item, files)
+        return Response(
+            data,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe="")},
+        )
 
     @app.get("/api/v1/runs/{run_id}/artifacts/{filename}")
     async def artifact(run_id: str, filename: str):

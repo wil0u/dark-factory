@@ -153,6 +153,7 @@ class McpServer(BaseModel):
 
 
 class AgentProfile(BaseModel):
+    skills: list[str] = Field(default_factory=list)
     id: str = "dcode"
     image: str = "localhost/dark-factory-dcode:0.1.0"
     command: list[str] = Field(default_factory=lambda: ["dcode", "--acp"])
@@ -357,6 +358,8 @@ class Source(BaseModel):
 
 
 class Settings(BaseModel):
+    skills: dict[str, str] = Field(default_factory=dict)
+
     workflows_yaml: str = ""
 
     execution_mode: Literal["local", "podman"] = "local"
@@ -365,13 +368,37 @@ class Settings(BaseModel):
     max_concurrent_agents: int = Field(default=2, ge=1, le=32)
     distribution: str = "DarkFactory"
 
+    @field_validator("skills")
+    @classmethod
+    def skill_ids(cls, values):
+        if any(not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", key) for key in values):
+            raise ValueError("Invalid skill ID")
+        return values
+
+    def validate_skills(self):
+        from .skills import read_skill
+
+        for path in self.skills.values():
+            read_skill(path)
+        self.validate_skill_references()
+
+    def validate_skill_references(self):
+        for profile in self.profiles:
+            for key in profile.skills:
+                if key not in self.skills:
+                    raise FactoryError("invalid_skill", f"{profile.id}: unknown skill {key}")
+
     @property
     def workflows(self):
         from .workflow_engine import FUNCTIONS
         from .workflow_models import load_workflows
 
+        self.validate_skill_references()
         return load_workflows(
-            self.workflows_yaml, frozenset(p.id for p in self.profiles), frozenset(FUNCTIONS)
+            self.workflows_yaml,
+            frozenset(p.id for p in self.profiles),
+            frozenset(FUNCTIONS),
+            frozenset(self.skills),
         )
 
     @property

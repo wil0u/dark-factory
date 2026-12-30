@@ -88,6 +88,9 @@ class DemoBackend:
     async def hook(self, name, script, timeout_ms):
         raise FactoryError("demo_hooks_disabled", "Shell hooks are disabled in demo mode")
 
+    def workspace_path(self, name):
+        return str(self.names[name])
+
     async def file_or_terminal(self, name, data):
         raise FactoryError(
             "demo_tools_disabled", "Filesystem and terminal delegation are disabled in demo mode"

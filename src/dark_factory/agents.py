@@ -417,8 +417,24 @@ class ACPSession:
             if servers and not self.profile.forwards_mcp:
                 # Sent anyway (harmless), but the operator must know the agent will not use them.
                 skipped += [{"name": s.name, "reason": "agent_ignores_mcp"} for s in servers]
+            options = {}
+            root = getattr(self.backend, "skill_root", lambda _: None)(self.name)
+            if root:
+                if getattr(capabilities.session_capabilities, "additional_directories", None) is None:
+                    raise FactoryError(
+                        "skills_unsupported",
+                        "ACP sessionCapabilities.additionalDirectories missing. Upgrade your adapter or remove skills.",
+                    )
+                options["additional_directories"] = [root]
+                await self.emit(
+                    {
+                        "event": "skills_requested",
+                        "message": "ACP directory access requested. Check skill discovery in the agent response.",
+                    }
+                )
             session = await asyncio.wait_for(
-                self.conn.new_session(cwd=cwd, mcp_servers=servers), self.config.read_timeout_ms / 1000
+                self.conn.new_session(cwd=cwd, mcp_servers=servers, **options),
+                self.config.read_timeout_ms / 1000,
             )
             self.session_id = session.session_id
             await self.emit(

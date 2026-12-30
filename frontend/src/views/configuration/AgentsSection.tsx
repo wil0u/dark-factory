@@ -31,10 +31,14 @@ interface AgentsSectionProps {
   canEdit: boolean;
   dirty: boolean;
   onModeSelect: (mode: ExecutionMode) => void;
+  onEdit: (value: Settings) => void;
   onPromptChange: (profileId: string, prompt: string) => void;
 }
 
-export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onModeSelect, onPromptChange }: AgentsSectionProps) {
+export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onModeSelect, onPromptChange, onEdit }: AgentsSectionProps) {
+  const [skill, setSkill] = useState('');
+  const [path, setPath] = useState('');
+  const catalog = draft?.skills ?? {};
   const [doctor, setDoctor] = useState<DoctorResult | null>(null);
   const [doctorError, setDoctorError] = useState('');
   const [runningDoctor, setRunningDoctor] = useState(false);
@@ -125,6 +129,26 @@ export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onMo
         </div>
       </Section>
 
+      <Section id="sec-skills" title="Skills locaux" description="Dossiers contenant SKILL.md. Vérifiez la découverte avec votre adaptateur Codex ACP ou Claude ACP.">
+        {Object.entries(catalog).map(([id, directory]) => (
+          <div className="flex items-center gap-gutter-sm" key={id}>
+            <code className="break-all">{id} · {directory}</code>
+            <button disabled={!canEdit || !draft || draftProfiles.some(p => p.skills?.includes(id))} className={secondaryButton}
+              onClick={() => draft && onEdit({ ...draft, skills: Object.fromEntries(Object.entries(catalog).filter(([key]) => key !== id)) })}>
+              Retirer {id}
+            </button>
+          </div>
+        ))}
+        <div className="flex flex-wrap gap-gutter-sm">
+          <input disabled={!canEdit} className={inputClass} aria-label="Identifiant du skill" placeholder="spec-plan" value={skill} onChange={e => setSkill(e.target.value)} />
+          <input disabled={!canEdit} className={inputClass} {...technicalInput} aria-label="Dossier du skill" placeholder="Chemin absolu" value={path} onChange={e => setPath(e.target.value)} />
+          <button className={secondaryButton} disabled={!canEdit || !/^[\w-]+$/.test(skill) || skill.startsWith('-') || skill in catalog || !path.trim()}
+            onClick={() => {
+              if (draft) onEdit({ ...draft, skills: { ...catalog, [skill]: path.trim() } });
+              setSkill(''); setPath('');
+            }}>Ajouter le skill</button>
+        </div>
+      </Section>
       <Section
         id="sec-profiles"
         title="Profils d'agents"
@@ -148,6 +172,15 @@ export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onMo
               const promptId = `profile-prompt-${profile.id}`;
               return (
                 <li key={profile.id} className="px-gutter-md py-gutter-sm flex flex-col gap-gutter-xs">
+                  {Object.keys(catalog).map(id => (
+                    <label key={id} className="flex gap-gutter-xs items-center text-body-sm">
+                      <input type="checkbox" disabled={!canEditPrompt} checked={draftProfile?.skills?.includes(id) ?? false}
+                        onChange={e => draft && onEdit({ ...draft, profiles: draftProfiles.map(p => p.id !== profile.id ? p : {
+                          ...p, skills: e.target.checked ? [...(p.skills ?? []), id] : p.skills?.filter(key => key !== id)
+                        }) })} />
+                      Skill {id} · {profile.id}
+                    </label>
+                  ))}
                   <div className="flex flex-wrap items-center justify-between gap-gutter-md">
                     <span className="font-mono text-mono-sm text-light-on-surface font-medium">{profile.id}</span>
                     <span className="font-body text-body-sm text-light-on-surface-variant">

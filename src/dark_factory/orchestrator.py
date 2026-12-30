@@ -14,13 +14,14 @@ from pathlib import Path
 
 from acp import RequestError
 
-from . import automation, worktrees
+from . import automation, documents, skills, worktrees
 from .agent_auth import authentication, authentication_checks
 from .agents import ACPSession, ask_agent, discover_models
 from .config import Workflow, normalize
 from .domain import FactoryError, Issue, Settings, Workspace, check_model, digest, now, workspace_key
 from .execution import build_backend, source_sha
 from .plans import Planner, validated_content
+from .runtime.container_ops import approval_snapshot
 from .secrets import Secrets
 from .store import RUN_EVENT_LIMIT, Store
 from .trackers import build_tracker, write_checks
@@ -51,6 +52,9 @@ class Orchestrator:
         self.lock = asyncio.Lock()
         self.sources = {}
         self.running = {}
+        self.capacity = asyncio.Condition(self.lock)
+        self.approvals = {}
+        self.paused = set()
         self.cancel_reasons = {}
         self.wake = asyncio.Event()
         self.task = None
@@ -277,6 +281,8 @@ class Orchestrator:
                 interrupted = True
                 self.store.interrupt_steps(run["id"])
                 run.pop("active_step", None)
+                run.pop("waiting_step", None)
+                run.pop("waiting_status", None)
                 run.update(
                     status="interrupted",
                     finished_at=now(),
@@ -319,6 +325,7 @@ class Orchestrator:
         async with self.lock:
             if self.running or self.planner.tasks:
                 raise FactoryError("runs_active", "Stop active runs before changing connections")
+            settings.validate_skills()
             definitions = settings.workflows
             for source in settings.sources:
                 if not source.launch_rules:
@@ -584,6 +591,10 @@ class Orchestrator:
                 self.settings, run["workflow_id"]
             ):
                 return False
+            if run.get("skill_hashes", {}) != skills.fingerprints(
+                self.settings, profile, run.get("workflow_id")
+            ):
+                return False
         except FactoryError:
             return False
         if run.get("trigger") == "auto" and entry["source"].matching_auto_approve_label(issue.labels) is None:
@@ -744,6 +755,7 @@ class Orchestrator:
             "workflow_hash": workflow.hash,
             "routing_hash": routing_hash(source),
             # The model is part of the approval: another model is another run.
+            "skill_hashes": skills.fingerprints(self.settings, profile, workflow_id),
             "profile_hash": approval_profile_hash(profile, model),
             "profile_id": profile.id,
             "agent_command": list(profile.command),
@@ -930,6 +942,58 @@ class Orchestrator:
             self.store.put("runs", run_id, run)
             self.store.put("issues", item["id"], item)
 
+    @property
+    def occupied(self):
+        return self.running.keys() - self.paused
+
+    @property
+    def slots_full(self):
+        return len(self.occupied) + len(self.planner.tasks) >= self.settings.max_concurrent_agents
+
+    def has_capacity(self, run):
+        if self.slots_full:
+            return False
+        source_id = run["source_id"]
+        agent = self.sources[source_id]["workflow"].config.agent
+        same_source = [
+            other for key in self.occupied if (other := self.store.get("runs", key))["source_id"] == source_id
+        ]
+
+        def state(item):
+            return self.store.get("issues", item["issue_id"])["issue"]["state"].lower()
+
+        current_state = state(run)
+        limit = agent.max_concurrent_agents_by_state.get(current_state, agent.max_concurrent_agents)
+        return (
+            len(same_source) < agent.max_concurrent_agents
+            and sum(state(other) == current_state for other in same_source) < limit
+        )
+
+    async def decide_step(self, run_id, step_id, approval_id, action, comment=""):
+        async with self.lock:
+            pending = self.approvals.get((run_id, step_id, approval_id))
+            if not pending or pending[0].done() or run_id in self.cancel_reasons:
+                raise FactoryError("approval_stale", "Cette validation n’est plus active.")
+            future, step, unchanged, save = pending
+            comment = comment.strip()
+            if action not in {"approve", "reject", "cancel"} or (action == "reject" and not comment):
+                raise FactoryError("invalid_decision", "Un commentaire est requis pour refuser.")
+            if action == "approve" and not await unchanged():
+                message = "Le worktree ou un document a changé. Relancez le workflow."
+                future.set_exception(FactoryError("approval_stale", message))
+                raise FactoryError("approval_stale", message)
+            step.decision = {"decision": action, "comment": comment or None, "at": now()}
+            step.approval_id = None
+            if action == "approve":
+                step.status = "waiting_capacity"
+            await save(step)
+            if action == "cancel":
+                run = self.store.get("runs", run_id)
+                await self.cancel_issue(self.store.get("issues", run["issue_id"]), "operator_canceled")
+            else:
+                future.set_result(step.decision)
+            return step.decision
+
     async def dispatch(self):
         queued = [
             r for r in self.store.find("runs", "status", {"queued", "retrying"}) if r["due_at"] <= time.time()
@@ -945,7 +1009,7 @@ class Orchestrator:
             )
 
         for run in sorted(queued, key=rank):
-            if len(self.running) + len(self.planner.tasks) >= self.settings.max_concurrent_agents:
+            if self.slots_full:
                 break
             entry = self.sources.get(run["source_id"])
             if not entry or entry["error"] or entry["workflow"].error:
@@ -953,20 +1017,7 @@ class Orchestrator:
             workflow = entry["workflow"]
             issue_item = self.store.get("issues", run["issue_id"])
             issue = Issue.model_validate(issue_item["issue"])
-            source_runs = [self.store.get("runs", rid) for rid in self.running]
-            same_source = [r for r in source_runs if r["source_id"] == run["source_id"]]
-            state_limit = workflow.config.agent.max_concurrent_agents_by_state.get(
-                issue.state.lower(), workflow.config.agent.max_concurrent_agents
-            )
-            same_state = [
-                r
-                for r in same_source
-                if self.store.get("issues", r["issue_id"])["issue"]["state"].lower() == issue.state.lower()
-            ]
-            if (
-                len(same_source) >= workflow.config.agent.max_concurrent_agents
-                or len(same_state) >= state_limit
-            ):
+            if not self.has_capacity(run):
                 continue
             if not self.approval_matches(run, issue):
                 run["status"], issue_item["status"] = "stale", "stale"
@@ -1082,20 +1133,30 @@ class Orchestrator:
 
         async def save(step):
             nonlocal active
-            if step.status == "running":
+            if step.status in {"waiting_approval", "waiting_capacity"}:
+                run["waiting_step"] = step.step_id
+                run["waiting_status"] = step.status
+            elif step.status == "running":
                 active = step
                 run["active_step"] = step.step_id
             elif step is active:
                 active = None
                 run.pop("active_step", None)
+                run.pop("waiting_step", None)
+                run.pop("waiting_status", None)
             self.store.save_step(run["id"], redact(step.model_dump()))
             if step.status != "pending":
                 await event({"event": "step_status", "step_id": step.step_id, "status": step.status})
 
-        async def start_runtime(agent, env):
+        async def start_runtime(agent, env, extra=None):
             nonlocal started
             try:
-                await backend.start(name, workspace, agent, env)
+                options = {}
+                if extra is not None:
+                    files = skills.distribution(self.settings, agent, extra, run.get("skill_hashes", {}))
+                    if files:
+                        options["skills"] = files
+                await backend.start(name, workspace, agent, env, **options)
                 started = True
             except (Exception, asyncio.CancelledError):
                 # Podman may have created the named container before start failed.
@@ -1114,7 +1175,7 @@ class Orchestrator:
             await backend.stop(name)
             started = False
             try:
-                await start_runtime(agent, env)
+                await start_runtime(agent, env, step.inputs["skills"])
                 async with self.acp_session(
                     backend, name, agent, workflow.config.agent, event, servers, step.model
                 ) as session:
@@ -1125,6 +1186,65 @@ class Orchestrator:
                     await backend.stop(name)
                     started = False
                 await start_runtime(profile, {})
+
+        async def snapshot_tree():
+            if hasattr(backend, "workspace_path"):
+                return await asyncio.to_thread(approval_snapshot, Path(backend.workspace_path(name)))
+            return await backend.file_or_terminal(name, {"op": "approval_snapshot"})
+
+        async def approve(step):
+            before = await snapshot_tree()
+
+            async def unchanged():
+                try:
+                    for item in step.artifacts:
+                        if item.get("id"):
+                            documents.read(self.store, run["id"], item["id"])
+                    return await snapshot_tree() == before
+                except Exception:
+                    return False
+
+            token = digest(
+                [
+                    run["id"],
+                    run["attempt"],
+                    step.step_id,
+                    step.prompt,
+                    step.title,
+                    step.artifacts,
+                    before,
+                    uuid.uuid4().hex,
+                ]
+            )
+            key = (run["id"], step.step_id, token)
+            future = asyncio.get_running_loop().create_future()
+            try:
+                async with self.capacity:
+                    self.approvals[key] = (future, step, unchanged, save)
+                    self.paused.add(run["id"])
+                    step.status, step.approval_id = "waiting_approval", token
+                    await save(step)
+                    self.capacity.notify_all()
+                    self.wake.set()
+                decision = await future
+                if decision["decision"] == "reject":
+                    raise FactoryError("approval_rejected", "Étape refusée par l’opérateur.")
+                async with self.capacity:
+                    await self.capacity.wait_for(lambda: self.has_capacity(run))
+                    self.paused.discard(run["id"])
+                if not await unchanged():
+                    raise FactoryError(
+                        "approval_stale", "Le worktree ou un document a changé pendant l’attente."
+                    )
+                return decision
+            finally:
+                self.approvals.pop(key, None)
+                step.approval_id = None
+                run.pop("waiting_step", None)
+                run.pop("waiting_status", None)
+
+        async def collect(spec):
+            return await documents.collect(backend, name, self.store.directory, spec, secret_values)
 
         async def command(argv):
             result = redact(
@@ -1152,7 +1272,7 @@ class Orchestrator:
                 self.store.put("runs", run["id"], run)
             workspace = await backend.prepare(run["workspace_key"], source, run["base_sha"])
             run["workspace"] = workspace.model_dump()
-            await start_runtime(profile, env)
+            await start_runtime(profile, env, None if definition else [])
             if workspace.created_now and workflow.config.hooks.after_create:
                 await backend.hook(name, workflow.config.hooks.after_create, workflow.config.hooks.timeout_ms)
             if workflow.config.hooks.before_run:
@@ -1165,6 +1285,8 @@ class Orchestrator:
                     steps={},
                     acp=acp,
                     command=command,
+                    collect=collect,
+                    approve=approve,
                     error=safe_error,
                     validation=workflow.config.validation,
                     validations=run["validations"],
@@ -1287,6 +1409,8 @@ class Orchestrator:
                 item["status"] = "reviewed" if outcome == "completed" else outcome
                 self.store.put("issues", item["id"], item)
                 self.running.pop(run["id"], None)
+                self.paused.discard(run["id"])
+                self.capacity.notify_all()
                 await self.emit(
                     {"event": "run_finished", "run_id": run["id"], "status": outcome, "error": error}
                 )
@@ -1404,7 +1528,8 @@ class Orchestrator:
             "demo": self.demo,
             "execution_mode": self.execution_mode,
             "counts": {
-                "running": len(self.running),
+                "running": len(self.occupied),
+                "waiting": len(self.paused),
                 "retrying": len(retrying),
                 "planning": len(self.planner.tasks),
             },
@@ -1496,10 +1621,16 @@ def definition_hash(settings, workflow_id):
     if not definition:
         raise FactoryError("workflow_not_found", f"Unknown workflow: {workflow_id}")
     ids = {node.profile for node in definition.steps.values()}
+    # Preserve pre-V1 approvals when no new options are selected.
+    steps = definition.model_dump()["steps"]
+    for fields in steps.values():
+        for key in ("skills", "artifacts", "artifacts_from", "title"):
+            if not fields[key]:
+                del fields[key]
     # Insertion order also determines the order of independent steps.
     return digest(
         [
-            list(definition.model_dump()["steps"].items()),
+            list(steps.items()),
             {p.id: profile_hash(p) for p in settings.profiles if p.id in ids},
         ]
     )
@@ -1525,6 +1656,8 @@ def profile_hash(profile):
     Omit empty optional settings to preserve earlier approvals.
     """
     excluded = set()
+    if not profile.skills:
+        excluded.add("skills")
     if not profile.mcp_servers:
         excluded.add("mcp_servers")
     if profile.prompt is None:

@@ -152,6 +152,7 @@ export function ExecutionsView({
                     >
                       <div className="flex items-center justify-between gap-gutter-sm">
                         <span className="font-mono text-mono-sm text-light-on-surface font-medium">{ticket.issue.identifier}</span>
+                        {run?.waiting_status === 'waiting_approval' && <span className="text-status-attention-fg">À valider</span>}
                         <StatusBadge status={ticket.status} />
                       </div>
                       <p className="font-title text-title-sm text-light-on-surface break-words">{ticket.issue.title}</p>

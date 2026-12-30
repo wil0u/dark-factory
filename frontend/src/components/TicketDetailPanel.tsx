@@ -7,7 +7,7 @@ import { TicketBadge } from './StatusBadge';
 import { AssignmentActions } from './ticket/AssignmentActions';
 import { DecisionActions, type Decision } from './ticket/DecisionActions';
 import { ExternalLink } from './ticket/links';
-import { WorkflowSteps } from './ticket/WorkflowSteps';
+import { PendingApproval, WorkflowSteps } from './ticket/WorkflowSteps';
 import { ActivityTab, DiffTab, ResultTab, TicketTab } from './ticket/tabs';
 import { TicketPlanRow } from './ticket/TicketPlanRow';
 import { useNow, useRunDetail } from './ticket/useRunDetail';
@@ -131,6 +131,7 @@ export function TicketDetailPanel({
           </div>
         </div>
 
+        {detail && detail.id === runId && <PendingApproval run={detail} reload={reload} />}
         {detail && detail.id === runId && !runSummary?.workspace_removed && (
           <WorktreeActions
             key={detail.id}
@@ -193,7 +194,7 @@ export function TicketDetailPanel({
           </p>
         )}
 
-        {run?.workflow_id && (activeTab === 'activite' || activeTab === 'resultat') && <WorkflowSteps run={run} />}
+        {run?.workflow_id && (activeTab === 'activite' || activeTab === 'resultat') && <WorkflowSteps key={run.id} run={run} />}
         {activeTab === 'ticket' && <TicketTab ticket={ticket} kind={sourceKind} />}
         {activeTab === 'resultat' && <ResultTab run={run} mode={effectiveMode} branch={branch} />}
         {activeTab === 'diff' && <DiffTab key={`${ticket.id}|${run?.worktree_refreshed_at}`} run={run} diff={diff} />}

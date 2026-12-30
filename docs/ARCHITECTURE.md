@@ -34,6 +34,12 @@ Les identifiants de tickets sont qualifiés par fournisseur et instance. Les mé
 
 Une acceptation (manuelle par défaut, ou automatique selon `Source.auto_launch_rules`, avec compatibilité `auto_approve_labels`) capture le contenu normalisé du ticket, le hash du workflow, le routage, le profil effectif (`profile_id`, commande), le mode d’exécution, l’identifiant résolu de l’image pour Podman et, si elle est lancée avec un plan, le hash et la version du plan validé. Modifier ce plan rend l’accord caduc. Le worker résout et enregistre le commit Git juste avant de préparer le nouvel espace de travail. Les sessions en cours gardent leur prompt, leurs hooks et leur profil capturés ; la réconciliation suit l’éligibilité actuelle du board. Corrections et reprises internes conservent le profil effectif et le commit enregistré.
 
+### Sessions, documents et décisions du graphe
+
+Les empreintes des skills sélectionnés sont conservées sur le run. Le moteur vérifie les octets livrés avant chaque session. Le pont Podman reçoit les ressources et crée le montage en lecture seule du côté Linux. Les pièces jointes figées restent séparées des exports Git actualisables. Le manifeste de chaque StepRun référence les copies par identifiant opaque et empreinte SHA-256.
+
+Un run en attente reste dans `running` pour réserver le worktree et permettre la réconciliation. `waiting_status` distingue `waiting_approval` et `waiting_capacity`. Seuls les runs occupant une place entrent dans le calcul des plafonds. Le serveur conserve le Future en mémoire et les décisions dans SQLite. L’action opérateur authentifiée `POST /api/v1/runs/{run_id}/steps/{step_id}/decision` attend `approval_id`, `action` (approve, reject ou cancel) et éventuellement `comment`. L’identifiant est propre à une présentation et à une tentative. Un accord périmé renvoie HTTP 409. Après redémarrage, les attentes sont interrompues. Aucun outil MCP ne valide une étape.
+
 ## Déclenchement par tag
 
 `automation.py` résout les tags vers un profil unique, refuse les tags implicites ou nécessaires au périmètre de la source, et exige que le dernier plan créé soit validé et à jour. La vérification est répétée dans le dispatch. `Store.queue_run` écrit le run, la décision du ticket et les claims `(source_id, issue_id, tag)` de `consumed_tags` dans une seule transaction. Les anciennes approbations sont migrées une seule fois ; les champs vides ajoutés au routage ne changent pas les anciennes empreintes.

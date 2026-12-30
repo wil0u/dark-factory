@@ -304,7 +304,7 @@ class Planner:
     async def start(self, plan, snapshot, *, comment):
         """Called with the lock held. Planning uses an agent slot, like a run."""
         orchestrator = self.orchestrator
-        if len(orchestrator.running) + len(self.tasks) >= orchestrator.settings.max_concurrent_agents:
+        if orchestrator.slots_full:
             raise FactoryError("agents_busy", "Every agent slot is in use: wait for a run to finish")
         model = snapshot.get("model")
         plan.update(
@@ -441,6 +441,7 @@ class Planner:
                         plan["status"] = "obsolete"
                 plan["generation"] = None
                 self.tasks.pop(plan_id, None)
+                orchestrator.capacity.notify_all()
                 await event(
                     {"event": "generation_finished", "status": plan["status"], "error": plan["error"]}
                 )
