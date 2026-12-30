@@ -1225,6 +1225,31 @@ describe('ticket list and detail', () => {
 });
 
 describe('unsaved configuration', () => {
+  it('copies workflow examples using the saved profile without changing the draft', async () => {
+    vi.spyOn(apiModule, 'api').mockImplementation(async path => path === '/settings'
+      ? { profiles: [{ id: 'dev' }], sources: [], workflows_yaml: '# brouillon' }
+      : []);
+    const user = userEvent.setup();
+    render(<ConfigurationView section="workflows" state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    const editor = await screen.findByDisplayValue<HTMLTextAreaElement>('# brouillon');
+    await user.click(screen.getByText(/Aide aux workflows/));
+    await user.click(screen.getByRole('button', { name: /Copier.*Transmettre le plan/ }));
+    const text = await navigator.clipboard.readText();
+    expect(text).toContain('profile: "dev"');
+    expect(text).toContain('{{ results.plan }}');
+    expect(text).toContain('function: run_tests');
+    expect(text).toContain('depends_on: [implementation]');
+    expect(text).toContain('revue_qualite:');
+    expect(text).toContain('{{ results.tests.checks | json }}');
+    expect(text).not.toContain('outputs:');
+    await user.click(screen.getByText(/Séparer les actions/));
+    await user.click(screen.getByRole('button', { name: /Copier.*Plan avec sorties structurées/ }));
+    const structured = await navigator.clipboard.readText();
+    expect(structured).toContain('risques: list[string]');
+    expect(structured).toContain('{{ results.plan.actions }}');
+    expect(editor.value).toBe('# brouillon');
+  });
+
   it('uses the source prompt as a starting point for a profile override', async () => {
     const initial = {
       execution_mode: 'local',
@@ -1241,9 +1266,16 @@ describe('unsaved configuration', () => {
     render(<ConfigurationView section="agents" state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
     const editor = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Prompt du profil dcode' });
     expect(editor.value).toBe('');
-    await user.click(screen.getByText('Prompt du workflow app'));
-    await user.click(await screen.findByRole('button', { name: 'Copier dans le prompt du profil' }));
+    await user.click(screen.getByText(/Aide aux prompts/));
+    expect(screen.getByText('You are working on {{ issue.identifier }}: {{ issue.title }}')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: /Copier.*Exemple de prompt/ }));
+    expect(await navigator.clipboard.readText()).toContain('{{ issue.description }}');
+    expect(editor.value).toBe('');
+    await user.click(screen.getByText('Voir le prompt par défaut de app'));
+    await user.click(await screen.findByRole('button', { name: 'Personnaliser à partir de ce texte' }));
     expect(editor.value).toBe(inherited);
+    expect(screen.queryByText('Voir le prompt par défaut de app')).toBeNull();
+    expect(screen.getByText(/Prompt personnalisé ·/)).toBeTruthy();
 
     const customized = 'Implement {{ issue.identifier }}. Update the ticket via MCP.';
     fireEvent.change(editor, { target: { value: customized } });
@@ -1255,6 +1287,7 @@ describe('unsaved configuration', () => {
     });
 
     await user.clear(editor);
+    expect(screen.getByText('Voir le prompt par défaut de app')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Enregistrer la configuration' }));
     expect(api).toHaveBeenCalledWith('/settings', 'PUT', {
       ...initial,

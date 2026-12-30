@@ -1,3 +1,4 @@
+import { PromptHelp } from './PromptHelp';
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { Field, inputClass, technicalInput } from '../../components/AddSourceForm';
@@ -48,6 +49,7 @@ export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onMo
     if (!settings) return;
     let active = true;
     setPromptError('');
+    setWorkflowPrompts({});
     api<Record<string, string>>('/workflow-prompts')
       .then((prompts) => { if (active) setWorkflowPrompts(prompts); })
       .catch((e) => { if (active) setPromptError(message(e)); });
@@ -126,8 +128,9 @@ export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onMo
       <Section
         id="sec-profiles"
         title="Profils d'agents"
-        description="Le prompt du profil remplace celui de la source au premier tour. Laissez le champ vide pour utiliser le workflow de la source."
+        description="Le profil choisit l’agent. Pour un lancement direct, laissez son prompt vide pour suivre les consignes du projet dont vient le ticket."
       >
+        <PromptHelp />
         {promptError && <FeedbackLine feedback={{ type: 'error', message: promptError }} />}
         {!settings?.profiles.length ? (
           <p className="font-body text-body-sm text-light-on-surface-variant">Aucun profil configuré.</p>
@@ -139,6 +142,8 @@ export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onMo
                 source.auto_launch_rules?.some((rule) => rule.profile === profile.id)
               ).map((source) => source.id);
               const draftProfile = draftProfiles.find((item) => item?.id === profile.id);
+              const prompt = (draftProfile ?? profile).prompt ?? '';
+              const custom = Boolean(prompt.trim());
               const canEditPrompt = canEdit && Boolean(draftProfile);
               const promptId = `profile-prompt-${profile.id}`;
               return (
@@ -153,22 +158,26 @@ export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onMo
                   <Field
                     id={promptId}
                     label={`Prompt du profil ${profile.id}`}
-                    hint="Vous pouvez utiliser les variables Liquid issue, attempt et plan."
+                    hint={custom
+                      ? 'Prompt personnalisé · Ce texte remplace les consignes de la source.'
+                      : sources.length
+                        ? 'Par défaut · Le ticket détermine quelle source fournit le prompt.'
+                        : 'Par défaut · Aucun projet associé. Le prompt dépendra de la source du ticket.'}
                   >
                     <textarea
                       id={promptId}
                       {...technicalInput}
                       rows={4}
                       className={inputClass}
-                      placeholder="Utiliser le workflow de la source"
-                      value={(draftProfile ?? profile).prompt ?? ''}
+                      placeholder="Facultatif · Écrivez ici pour remplacer le prompt par défaut"
+                      value={prompt}
                       disabled={!canEditPrompt}
                       onChange={(e) => onPromptChange(profile.id, e.target.value)}
                     />
                   </Field>
-                  {sources.map((sourceId) => (
+                  {!custom && sources.map((sourceId) => (
                     <details key={sourceId} className="font-body text-body-sm">
-                      <summary className="cursor-pointer">Prompt du workflow {sourceId}</summary>
+                      <summary className="cursor-pointer">Voir le prompt par défaut de {sourceId}</summary>
                       {Object.hasOwn(workflowPrompts, sourceId) ? (
                         <>
                           <pre className="my-gutter-xs whitespace-pre-wrap break-words font-mono text-mono-xs">{workflowPrompts[sourceId]}</pre>
@@ -178,10 +187,10 @@ export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onMo
                             onClick={() => onPromptChange(profile.id, workflowPrompts[sourceId])}
                             className={secondaryButton}
                           >
-                            Copier dans le prompt du profil
+                            Personnaliser à partir de ce texte
                           </button>
                         </>
-                      ) : <p>Prompt indisponible.</p>}
+                      ) : <p>Aperçu indisponible. Vérifiez le fichier de la source dans Configuration → Sources.</p>}
                     </details>
                   ))}
                 </li>
