@@ -118,3 +118,43 @@ def test_hook_timeout_has_an_upper_bound():
     with pytest.raises(ValidationError):
         Hooks(timeout_ms=3600001)
     assert Hooks(timeout_ms=3600000).timeout_ms == 3600000
+
+
+def test_skill_mount_only_allows_reads(tmp_path):
+    ops = container_ops()
+    ops.SKILLS = tmp_path
+    file = tmp_path / "SKILL.md"
+    file.write_text("test")
+    assert ops.main(dict(op="read", path=str(file)))["content"] == "test"
+    with pytest.raises(ValueError):
+        ops.main(dict(op="write", path=str(file), content="changed"))
+
+
+def test_podman_stages_and_removes_read_only_skills(monkeypatch, tmp_path):
+    module = bridge(monkeypatch)
+    module.ROOT = tmp_path / "workspaces"
+    name = "df-" + "0" * 32
+    module.workspace("task").mkdir()
+    commands = []
+
+    def checked(args, **kwargs):
+        commands.append(args)
+        return b'{"host":{"security":{"rootless":true},"cgroupVersion":"v2"}}'
+
+    monkeypatch.setattr(module, "checked", checked)
+    monkeypatch.setattr(module, "owned", lambda name: {})
+    key = ".claude/skills/test/SKILL.md"
+    module.main(
+        dict(
+            op="start",
+            name=name,
+            key="task",
+            profile=dict(image="fake", cpus=1, memory_mb=256, pids=64),
+            skills={key: ["YWJj", False]},
+        )
+    )
+    root = module.skill_root(name)
+    assert (root / key).read_text() == "abc"
+    assert any(str(root) + ":/df-skills:ro" in args for args in commands)
+    module.main(dict(op="stop", name=name))
+    assert not root.exists()

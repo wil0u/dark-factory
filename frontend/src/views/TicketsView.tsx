@@ -367,6 +367,7 @@ export function TicketsView({
                           <span className="font-mono text-mono-sm text-light-on-surface font-medium">
                             {ticket.issue.identifier}
                           </span>
+                          {ticket.run_id && runs[ticket.run_id]?.waiting_status === 'waiting_approval' && <span className="text-status-attention-fg">À valider</span>}
                           <TicketBadge ticket={ticket} />
                         </div>
                         <p className="font-title text-title-sm text-light-on-surface break-words">{ticket.issue.title}</p>

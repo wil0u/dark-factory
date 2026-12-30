@@ -1250,6 +1250,17 @@ describe('unsaved configuration', () => {
     expect(editor.value).toBe('# brouillon');
   });
 
+  it('selects a permanent skill from the local catalog', async () => {
+    const initial = { skills: { guide: '/tmp/guide' }, sources: [], profiles: [{ id: 'codex', command: ['codex-acp'] }] };
+    vi.spyOn(apiModule, 'api').mockImplementation(async path => path === '/settings' ? initial : {});
+    const user = userEvent.setup();
+    render(<ConfigurationView section="agents" state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    const toggle = await screen.findByLabelText('Skill guide · codex') as HTMLInputElement;
+    await user.click(toggle);
+    expect(toggle.checked).toBe(true);
+    expect((screen.getByText('Retirer guide') as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('uses the source prompt as a starting point for a profile override', async () => {
     const initial = {
       execution_mode: 'local',
@@ -1826,4 +1837,52 @@ describe('auto-approve labels', () => {
     render(<CreateTicketForm sources={state.sources} onCreated={vi.fn()} onClose={() => {}} />);
     expect(screen.getByText(/Démarrage automatique actif pour : agent-ready/)).toBeTruthy();
   });
+});
+
+it('opens, expands and closes a Markdown snapshot', async () => {
+  const { Documents } = await import('./components/ticket/Documents');
+  vi.spyOn(apiModule, 'api').mockResolvedValue({ files: { 'guide.md': btoa('# Guide') } });
+  render(<Documents runId="r" items={[{ id: 'key', label: 'Plan', entrypoint: 'guide.md' }]} />);
+  fireEvent.click(screen.getByText('Ouvrir'));
+  expect(await screen.findByRole('heading', { name: 'Guide' })).toBeTruthy();
+  fireEvent.click(screen.getByText('Agrandir'));
+  expect(screen.getByText('Réduire')).toBeTruthy();
+  expect(screen.getByText('Télécharger').getAttribute('href')).toBe('/api/v1/runs/r/documents/key?download=true');
+  fireEvent.click(screen.getByText('Retour'));
+  expect(screen.queryByText('Guide')).toBeNull();
+});
+
+it('limits HTML to internal anchors and bundled resources', async () => {
+  const { report } = await import('./components/ticket/report');
+  const html = await report({
+    'index.html': btoa('<meta http-equiv=refresh content="0;url=/api/v1"><script>fetch("/api/v1")</script><form action="/api/v1"></form><img src="/api/v1" onerror="alert(1)"><a target="_top" href="next.html#here">go</a><a href="/api/v1">bad</a>'),
+    'next.html': btoa('<p id="here">text</p>'),
+  }, 'index.html');
+  expect(html).toContain('href="#target0"');
+  expect(html).toContain("default-src 'none'");
+  expect(html).not.toMatch(/api\/v1|<script|<form|onerror|_top/);
+});
+
+it('binds a single operator decision to the current approval and hides interrupted actions', async () => {
+  const { PendingApproval } = await import('./components/ticket/WorkflowSteps');
+  const step = {
+    step_id: 'check', type: 'approval', approval_id: 'current', status: 'waiting_approval', title: 'Risques',
+    prompt: '# Lire avant accord', inputs: {}, result: null, logs: [], artifacts: [{ label: 'Dossier', id: 'key', entrypoint: 'a.md' }],
+  };
+  const current = { ...run, id: 'active', status: 'running', steps: [step] };
+  const api = vi.spyOn(apiModule, 'api').mockResolvedValue({});
+  const reload = vi.fn();
+  const view = render(<PendingApproval run={current} reload={reload} />);
+  expect(screen.getByRole('heading', { name: 'Lire avant accord' })).toBeTruthy();
+  expect(screen.getByText('Dossier')).toBeTruthy();
+  expect((screen.getByText('Refuser') as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'à revoir' } });
+  fireEvent.click(screen.getByText('Refuser'));
+  fireEvent.click(screen.getByText('Approuver l’étape'));
+  await waitFor(() => expect(reload).toHaveBeenCalledOnce());
+  expect(api).toHaveBeenCalledOnce();
+  expect(api).toHaveBeenCalledWith('/runs/active/steps/check/decision', 'POST',
+    { action: 'reject', comment: 'à revoir', approval_id: 'current' });
+  view.rerender(<PendingApproval run={{ ...current, status: 'interrupted' }} reload={reload} />);
+  expect(screen.queryByText('Approuver l’étape')).toBeNull();
 });

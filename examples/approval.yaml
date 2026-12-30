@@ -1,0 +1,20 @@
+id: exemple-validation
+steps:
+  analyse:
+    type: acp
+    profile: codex
+    prompt: "Utilise le skill spec-plan pour résumer les risques de {{ ticket.title }} et écrire risques.md."
+    skills: [spec-plan]
+    artifacts:
+      - path: risques.md
+        label: Analyse des risques
+  accord:
+    type: approval
+    depends_on: [analyse]
+    artifacts_from: [analyse]
+    title: Valider les risques
+    prompt: "{{ results.analyse }}"
+  suite:
+    type: command
+    depends_on: [accord]
+    command: [git, status, --short]

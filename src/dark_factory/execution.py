@@ -124,6 +124,7 @@ class PodmanBackend:
             + base64.b64encode(bridge.encode()).decode()
             + "'),'<dark-factory-bridge>','exec'))"
         )
+        self._skill_sessions = set()
         self.ops = files("dark_factory.runtime").joinpath("container_ops.py").read_text(encoding="utf-8")
 
     def command(self):
@@ -187,8 +188,16 @@ class PodmanBackend:
                 )
             )
 
-    async def start(self, name: str, workspace: Workspace, profile: AgentProfile, env: dict):
-        await self.rpc("start", name=name, key=workspace.key, profile=profile.model_dump(), env=env)
+    async def start(self, name: str, workspace: Workspace, profile: AgentProfile, env: dict, *, skills=None):
+        await self.rpc(
+            "start", name=name, key=workspace.key, profile=profile.model_dump(), env=env, skills=skills
+        )
+        self._skill_sessions.discard(name)
+        if skills:
+            self._skill_sessions.add(name)
+
+    def skill_root(self, name):
+        return "/df-skills" if name in self._skill_sessions else None
 
     def agent_command(self, name: str, profile: AgentProfile):
         payload = base64.b64encode(json.dumps({"name": name, "command": profile.command}).encode()).decode()
@@ -208,6 +217,7 @@ class PodmanBackend:
         return result
 
     async def stop(self, name: str):
+        self._skill_sessions.discard(name)
         await self.rpc("stop", name=name)
 
     async def quiesce(self, name: str):

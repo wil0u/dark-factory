@@ -217,7 +217,7 @@ class LocalBackend:
         ready = all(c["ready"] for c in checks if not c.get("optional"))
         return {"ready": ready, "execution_mode": self.mode, "checks": checks}
 
-    async def start(self, name, workspace, profile, env):
+    async def start(self, name, workspace, profile, env, *, skills=None):
         owned = self.read_workspace(workspace.key)
         await self.verify(owned)
         if any(s["workspace"].key == owned.key for s in self.names.values()):
@@ -228,6 +228,20 @@ class LocalBackend:
             "processes": [],
             "terminals": {},
         }
+
+        if skills:
+            temp = tempfile.TemporaryDirectory(prefix="df-skills-")
+            self.names[name]["skills"] = temp
+            for key, (content, executable) in skills.items():
+                target = Path(temp.name) / key
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(base64.b64decode(content))
+                if executable:
+                    target.chmod(0o700)
+
+    def skill_root(self, name):
+        temp = self.names[name].get("skills")
+        return temp.name if temp else None
 
     def workspace_path(self, name):
         return self.names[name]["workspace"].path
@@ -300,6 +314,8 @@ class LocalBackend:
         for terminal in self.names[name]["terminals"].values():
             terminal["log"].close()
             terminal["temp"].cleanup()
+        if temp := self.names[name].get("skills"):
+            temp.cleanup()
         self.names.pop(name)
 
     def confined(self, name, value=None):
@@ -312,7 +328,10 @@ class LocalBackend:
     async def file_or_terminal(self, name, data):
         state, op = self.names[name], data["op"]
         if op in {"read", "write"}:
-            path = self.confined(name, data["path"])
+            root = self.skill_root(name)
+            path = Path(data["path"])
+            if not (op == "read" and root and path.is_absolute() and path.resolve().is_relative_to(root)):
+                path = self.confined(name, data["path"])
             if op == "read":
                 if path.stat().st_size > LIMIT:
                     raise ValueError("File exceeds 10 MiB")

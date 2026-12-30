@@ -171,3 +171,23 @@ async def test_refresh_worktree_and_review_external_edits(desktop):
     store.put("issues", issue.id, item | {"run_id": "new"})
     assert client.get(status).json()["error"]["code"] == "not_reviewable"
     assert client.post(refresh).json()["error"]["code"] == "not_reviewable"
+
+
+def test_report_limits_and_links(tmp_path, monkeypatch):
+    from dark_factory.runtime import container_ops as ops
+
+    root = tmp_path / "report"
+    root.mkdir()
+    (root / "index").write_text("ok")
+    (root / "out").symlink_to(tmp_path)
+    with pytest.raises(ValueError):
+        ops.document(tmp_path, "report", "index")
+    (root / "out").unlink()
+    with pytest.raises(ValueError):
+        ops.document(tmp_path, "report", "missing")
+    monkeypatch.setattr(ops, "DOCUMENT_BYTES", 1)
+    with pytest.raises(ValueError):
+        ops.document(tmp_path, "report", "index")
+    monkeypatch.setattr(ops, "DOCUMENT_FILES", 0)
+    with pytest.raises(ValueError):
+        ops.document(tmp_path, "report/index", None)

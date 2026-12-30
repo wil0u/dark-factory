@@ -100,3 +100,63 @@ def test_settings_unknown_profile_is_visible_configuration_error(tmp_path):
     with TestClient(create_app(tmp_path, token=TOKEN)) as client:
         assert client.get("/health").json() == {"ok": True}
         assert client.get("/api/v1/settings").status_code == 401
+
+
+def test_document_manifest_is_bound_to_run(tmp_path):
+    import asyncio
+    import io
+    import zipfile
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from dark_factory import documents
+    from dark_factory.workflow_models import ArtifactDefinition
+
+    app = create_app(tmp_path, demo=True, token=TOKEN, start_loop=False)
+    with TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}) as client:
+        store = app.state.orchestrator.store
+        backend = SimpleNamespace(workspace_path=lambda _: Path(__file__).parents[1])
+        spec = ArtifactDefinition(path="examples/report/", entrypoint="index.html")
+        item = asyncio.run(documents.collect(backend, "test", tmp_path, spec, []))
+        for key in ["one", "two"]:
+            store.put("runs", key, {"id": key})
+        store.save_step("one", {"step_id": "step", "artifacts": [item]})
+        url = "/api/v1/runs/one/documents/" + item["id"]
+        assert client.get(url.replace("/one/", "/two/")).status_code == 404
+        assert client.get(url).headers["content-type"] == "application/json"
+        data = client.get(url + "?download=true")
+        assert "attachment" in data.headers["content-disposition"]
+        assert set(zipfile.ZipFile(io.BytesIO(data.content)).namelist()) == {
+            "index.html",
+            "details.html",
+            "style.css",
+            "dot.png",
+        }
+        (tmp_path / "documents" / item["id"]).write_text("{}")
+        assert client.get(url).status_code == 404
+
+
+def test_step_decision_only_once_after_reopening(tmp_path):
+    from test_orchestrator import waiting
+
+    app = create_app(tmp_path, demo=True, token=TOKEN, start_loop=False)
+    with TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}) as client:
+        engine = app.state.orchestrator
+        engine.settings.workflows_yaml = (
+            "id: test\nsteps:\n  check: {type: approval, title: Review, prompt: Read}"
+        )
+        client.portal.call(engine.tick)
+        run = client.post(
+            "/api/v1/issues/demo:1/decision", json={"action": "approve", "workflow_id": "test"}
+        ).json()
+        client.portal.call(engine.tick)
+        client.portal.call(waiting, engine, run, "check")
+        root = "/api/v1/runs/" + run["id"]
+        current = client.get(root).json()
+        assert current["steps"][0]["status"] == "waiting_approval"
+        url = root + "/steps/check/decision"
+        data = {"action": "approve", "approval_id": current["steps"][0]["approval_id"]}
+        assert client.post(url.replace(run["id"], "wrong"), json=data).status_code == 409
+        assert client.post(url, json=data | {"approval_id": "old"}).status_code == 409
+        assert client.post(url, json=data).status_code == 200
+        assert client.post(url, json=data).status_code == 409

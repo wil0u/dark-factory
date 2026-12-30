@@ -1,0 +1,11 @@
+id: exemple-rapport
+steps:
+  rapport:
+    type: command
+    command: [git, status, --short]
+    artifacts:
+      - path: examples/report/
+        entrypoint: index.html
+        label: Parcours
+      - path: README.md
+        label: Guide

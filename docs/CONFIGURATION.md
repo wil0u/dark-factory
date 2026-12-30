@@ -79,6 +79,28 @@ Les étapes s’exécutent en série dans un même worktree. `depends_on` rend a
 
 Une erreur technique arrête le graphe et bloque les étapes restantes. Dans **Exécutions**, ouvrez une étape dans l’activité ou le résultat pour lire ses entrées, sa réponse brute, son résultat validé et son journal. L’API les fournit dans `steps` sur `GET /api/v1/runs/{run_id}`. Le sélecteur de reprise externe distingue les sessions par étape. Une reprise ou une correction dans Dark Factory réexécute le graphe depuis le début sur le worktree conservé.
 
+### Skills locaux pour ACP
+
+Dans Configuration → Agents, ajoutez un identifiant et un chemin absolu vers un dossier de confiance contenant SKILL.md. Cochez les références permanentes sur le profil. Dans les réglages JSON, le catalogue est `"skills": {"spec-plan": "/opt/skills/spec-plan"}` et le profil porte `"skills": ["spec-plan"]`. Les listes sont vides par défaut. Les dossiers sont copiés avec leurs ressources, sans liens symboliques. Le contenu sélectionné fait partie de l’acceptation du ticket.
+
+L’exemple [skills.yaml](../examples/skills.yaml) ajoute une référence pour un seul nœud. Le profil passe en premier, sans doublons. Chaque session reçoit un dossier temporaire hors worktree, monté en lecture seule sous Podman. Utilisez codex-acp (.agents/skills) ou claude-agent-acp (.claude/skills) annonçant sessionCapabilities.additionalDirectories. La capacité autorise l’accès mais ne certifie pas la découverte. Demandez explicitement le skill dans le prompt et vérifiez sa prise en compte avec votre version. Dcode et les adaptateurs inconnus sont refusés avec des skills.
+
+### Documents d’étape
+
+Voir [documents.yaml](../examples/documents.yaml). Déclarez `artifacts` sur un nœud ACP, Python ou commande. Chaque élément contient un `path` relatif au worktree, un `label` facultatif et, pour un dossier, un `entrypoint` relatif à celui-ci. La copie a lieu après validation de la sortie et avant le nœud suivant. Une pièce indisponible est signalée séparément. Limites par étape de 10 pièces, chacune de 200 fichiers et 10 Mio au maximum. Les liens, chemins cachés, fichiers spéciaux et noms sensibles sont refusés. Les valeurs des secrets résolus pour les agents de cette exécution sont filtrées. Ne joignez jamais de données confidentielles, le filtre ne peut pas reconnaître tous les secrets.
+
+Dans Tickets ou Exécutions, ouvrez Activité ou Résultat. Les documents persistent dans le répertoire de données `documents/` après suppression du worktree et actualisation du patch. L’API authentifiée `GET /api/v1/runs/{run_id}/documents/{id}` vérifie le manifeste de l’étape et l’empreinte. Avec `?download=true`, elle renvoie le fichier original ou une archive ZIP. N’ouvrez les originaux hors du lecteur que si vous leur faites confiance.
+
+Le lecteur HTML statique regroupe les pages dans un cadre sandboxé. Liens relatifs, ancres, styles locaux et images PNG/JPEG sont pris en charge. La mise en page peut différer, les styles sont partagés entre pages. Les scripts, formulaires, ressources réseau et liens nécessitant un serveur sont désactivés.
+
+### Validation humaine d’une étape
+
+[approval.yaml](../examples/approval.yaml) combine les trois fonctions. Configurez le profil codex et le skill spec-plan ou adaptez l’exemple. Une étape `approval` exige un titre et un prompt Markdown rendu par Liquid. `depends_on` et `when` suivent les mêmes règles que les autres étapes. `artifacts_from` ne peut citer que des ancêtres. Vous pouvez ajouter plusieurs validations successives.
+
+Accepter le ticket lance le travail. Chaque validation suspend ensuite le workflow et libère la place de l’agent. Rouvrez Tickets ou Exécutions pour répondre tant que le serveur fonctionne. L’accord rend disponible `{{ results.accord.decision }}` (approve), `comment` et `at` (date UTC). Un refus exige un commentaire et arrête le run. Annuler l’interrompt. Aucune de ces deux actions ne publie le résultat ni ne relance le workflow.
+
+Pendant l’attente, laissez le worktree intact, y compris les fichiers ignorés par Git. Une modification invalide l’accord. Après arrêt du serveur, l’historique reste consultable et la relance manuelle recommence à la première étape, dans le worktree conservé si disponible. Il n’y a pas de reprise du graphe.
+
 ## Données et secrets
 
 Les données réelles sont dans le répertoire utilisateur `DarkFactory` retourné par `platformdirs` ; la démo utilise `DarkFactory-Demo`. `--data-dir` permet de choisir un répertoire. Chaque répertoire est protégé par un verrou d’instance et possède un espace runtime distinct.

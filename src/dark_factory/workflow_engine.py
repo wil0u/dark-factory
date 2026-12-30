@@ -76,7 +76,21 @@ async def execute_acp(node, ctx, step):
         raise FactoryError("invalid_output", f"Invalid JSON: {exc}") from exc
 
 
-EXECUTORS = {"acp": execute_acp, "python": execute_python, "command": execute_command}
+async def execute_approval(node, ctx, step):
+    step.title = node.title
+    step.prompt = render_prompt(node.prompt, step.inputs["context"])
+    step.artifacts = [
+        item for name in dict.fromkeys(node.artifacts_from) for item in ctx["records"][name].artifacts
+    ]
+    return await ctx["approve"](step)
+
+
+EXECUTORS = {
+    "approval": execute_approval,
+    "acp": execute_acp,
+    "python": execute_python,
+    "command": execute_command,
+}
 
 
 def validate_output(node, step, result):
@@ -118,9 +132,21 @@ async def execute_workflow(workflow, ctx, save):
             else:
                 step.status = "running"
                 await save(step)
-                result = await EXECUTORS[node.type](node, {**ctx, **view}, step)
+                execution = {**ctx, **view}
+                if node.type == "approval":
+                    execution["records"] = {key: records[key] for key in allowed}
+                result = await EXECUTORS[node.type](node, execution, step)
                 result = validate_output(node, step, result)
                 step.result, step.status = result, "completed"
+                for spec in node.artifacts:
+                    item = {"label": spec.label or spec.path}
+                    try:
+                        item.update(await ctx["collect"](spec))
+                    except Exception:
+                        item["error"] = (
+                            "Pièce indisponible. Vérifiez le chemin, le point d’entrée, les secrets et les limites de taille."
+                        )
+                    step.artifacts.append(item)
             ctx["results"][name] = step.result
             ctx["steps"][name] = step.status
         except (Exception, asyncio.CancelledError) as exc:

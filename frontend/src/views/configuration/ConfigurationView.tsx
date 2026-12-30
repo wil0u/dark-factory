@@ -203,6 +203,7 @@ export function ConfigurationView({
             dirty={dirty}
             onModeSelect={selectMode}
             onPromptChange={editPrompt}
+            onEdit={value => editDraft(JSON.stringify(value, null, 2))}
           />
         )}
         {current === 'workflows' && (
