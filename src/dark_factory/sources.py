@@ -105,6 +105,7 @@ class SourceDraft(BaseModel):
     kind: Literal["github", "gitlab", "azure_devops", "m365_excel", "m365_list", "excel_file"]
     repository: str = Field(min_length=1, description="Local Git repository the agent works in")
     base_ref: str = Field(default="HEAD", min_length=1, max_length=200)
+    default_workflow: str | None = None
     agent: str = Field(default="claude", min_length=1)
     # None only for a source without a secret (a local Excel file).
     token_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{1,100}$")
@@ -115,6 +116,11 @@ class SourceDraft(BaseModel):
     active_filter: list[str] = Field(default_factory=list)
     color: str | None = None
     auto_approve_labels: list[str] = Field(default_factory=list, max_length=20)
+
+    def resolve_profile(self, settings: Settings) -> AgentProfile:
+        if self.default_workflow is not None and self.default_workflow not in settings.workflows:
+            raise FactoryError("workflow_not_found", f"Workflow introuvable : {self.default_workflow}")
+        return source_profile(settings, self.agent)
 
     @field_validator("color", mode="before")
     @classmethod
@@ -265,7 +271,7 @@ async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Se
         raise FactoryError("source_exists", f"A source named {draft.id} already exists")
     if orchestrator.running:
         raise FactoryError("runs_active", "Stop active runs before changing connections")
-    selected = source_profile(settings, draft.agent)
+    selected = draft.resolve_profile(settings)
     repository = Path(draft.repository).expanduser().resolve()
     await asyncio.to_thread(verify_repository, repository, draft.base_ref)
     text = draft.workflow_text()
@@ -288,10 +294,11 @@ async def create_source(draft: SourceDraft, orchestrator, directory: Path) -> Se
         profiles.append(selected)
     source = Source(
         id=draft.id,
-        workflow=str(path),
+        source_config=str(path),
         repository=str(repository),
         base_ref=draft.base_ref,
         profile=draft.agent,
+        default_workflow=draft.default_workflow,
         color=draft.color,
         auto_approve_labels=draft.auto_approve_labels,
     )

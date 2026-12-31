@@ -1,5 +1,4 @@
-import { WorkflowHelp, developmentWorkflow } from './PromptHelp';
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { api } from '../../api';
 import { PageHeader } from '../../components/common';
 import type { ExecutionMode, FactoryState, SavedSecret, Settings, Ticket } from '../../types/factory';
@@ -9,6 +8,8 @@ import { McpSection } from './McpSection';
 import { SecretsSection } from './SecretsSection';
 import { FeedbackLine, message, primaryButton, type Feedback } from './shared';
 import { SourcesSection } from './SourcesSection';
+
+const WorkflowsSection = lazy(() => import('./WorkflowsSection'));
 
 export const CONFIGURATION_SECTIONS = [
   { id: 'sources', label: 'Sources' },
@@ -45,6 +46,7 @@ export function ConfigurationView({
   isRefreshing,
 }: ConfigurationViewProps) {
   const [current, setCurrent] = useState<ConfigurationSection>(asSection(section));
+  const [profileId, setProfileId] = useState('');
   const [settings, setSettings] = useState<Settings | null>(null);
   const [jsonDraft, setJsonDraft] = useState('');
   const [feedback, setFeedback] = useState<Feedback>(null);
@@ -96,7 +98,10 @@ export function ConfigurationView({
     if (!parsedDraft?.profiles) return;
     editDraft(JSON.stringify({
       ...parsedDraft,
-      profiles: parsedDraft.profiles.map((profile) => profile?.id === id ? { ...profile, prompt: prompt || null } : profile),
+      profiles: parsedDraft.profiles.map((profile) => profile?.id === id ? {
+        ...profile, prompt: prompt || null,
+        ...(!prompt.trim() && profile.inherit_prompt ? { inherit_prompt: false } : {}),
+      } : profile),
     }, null, 2));
   };
 
@@ -184,6 +189,12 @@ export function ConfigurationView({
       <div id="config-panel" role="tabpanel" aria-labelledby={`config-tab-${current}`} className="flex flex-col gap-gutter-xl">
         {current === 'sources' && (
           <SourcesSection
+            refreshing={isRefreshing}
+            onOpenProfile={id => {
+              setProfileId(id);
+              changeSection('agents');
+              document.getElementById('config-tab-agents')?.focus();
+            }}
             settings={settings}
             dirty={dirty}
             state={state}
@@ -196,6 +207,10 @@ export function ConfigurationView({
         )}
         {current === 'agents' && (
           <AgentsSection
+            refreshing={isRefreshing}
+            profileId={profileId}
+            onProfileSelect={setProfileId}
+            tickets={tickets}
             settings={settings}
             draft={parsedDraft}
             draftMode={draftMode}
@@ -203,20 +218,14 @@ export function ConfigurationView({
             dirty={dirty}
             onModeSelect={selectMode}
             onPromptChange={editPrompt}
+            onEdit={value => editDraft(JSON.stringify(value, null, 2))}
           />
         )}
         {current === 'workflows' && (
-          <section className="flex flex-col gap-gutter-md">
-            <label htmlFor="workflow-yaml" className="font-title text-title-sm">Workflows YAML</label>
-            <p>Séparez les workflows par une ligne <code>---</code>.</p>
-            <p>En mode local, les commandes s’exécutent sur votre machine, y compris lors d’un lancement par tag.</p>
-            <WorkflowHelp profile={settings?.profiles[0]?.id} />
-            <textarea id="workflow-yaml" rows={20} spellCheck={false} disabled={!parsedDraft || saving}
-              className="rounded border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md font-mono text-mono-sm"
-              placeholder={developmentWorkflow(settings?.profiles[0]?.id || "dcode")}
-              value={parsedDraft?.workflows_yaml || ''}
-              onChange={e => editDraft(JSON.stringify({ ...parsedDraft, workflows_yaml: e.target.value }, null, 2))} />
-          </section>
+          <Suspense fallback={<p>Chargement de l’éditeur YAML…</p>}>
+            <WorkflowsSection draft={parsedDraft} tickets={tickets} saving={saving}
+              onChange={workflows_yaml => editDraft(JSON.stringify({ ...parsedDraft, workflows_yaml }, null, 2))} />
+          </Suspense>
         )}
         {current === 'mcp' && (
           <McpSection

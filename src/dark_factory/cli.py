@@ -58,8 +58,9 @@ def _desktop_smoke_test(window, output: Path):
     result = {"ready": False}
     try:
         deadline = time.monotonic() + 30
+        evaluate = window.run_js if sys.platform == "linux" else window.evaluate_js
         while time.monotonic() < deadline:
-            if window.evaluate_js("document.querySelector('.app-shell') !== null"):
+            if evaluate("document.querySelector('.app-shell') !== null") is True:
                 result = {"ready": True, "desktop_rendered": True}
                 break
             time.sleep(0.1)
@@ -70,7 +71,13 @@ def _desktop_smoke_test(window, output: Path):
     finally:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(result), encoding="utf-8")
-        window.destroy()
+        if sys.platform == "linux":
+            # A hidden GTK window never signals "shown", which pywebview.destroy waits for.
+            from gi.repository import GLib
+
+            GLib.idle_add(window.native.destroy)
+        else:
+            window.destroy()
 
 
 async def doctor(settings, directory):
@@ -85,7 +92,9 @@ async def doctor(settings, directory):
     adapters, failed = {}, []
     for source in settings.sources:
         try:
-            adapters[source.id] = build_tracker(Workflow(Path(source.workflow)).config.tracker, Secrets())
+            adapters[source.id] = build_tracker(
+                Workflow(Path(source.source_config)).config.tracker, Secrets()
+            )
         except Exception:
             failed.append(
                 {
@@ -146,14 +155,19 @@ def main(argv=None):
         nargs="?",
         default="desktop",
     )
-    parser.add_argument("workflow", nargs="?", help="Optional WORKFLOW.md for a single source")
-    parser.add_argument("--repository", help="Local Git repository for a positional workflow")
+    parser.add_argument(
+        "workflow",
+        nargs="?",
+        metavar="source_config",
+        help="Optional Markdown configuration for a single source",
+    )
+    parser.add_argument("--repository", help="Local Git repository for a positional source configuration")
     parser.add_argument("--base-ref", default="HEAD")
     parser.add_argument(
         "--auto-approve-label",
         action="append",
         default=[],
-        help="Tag that auto-starts eligible tickets for a positional workflow (repeatable)",
+        help="Tag that auto-starts eligible tickets for a positional source configuration (repeatable)",
     )
     parser.add_argument("--data-dir", type=Path)
     from .mcp_server import TICKET_TOOLS
@@ -224,11 +238,11 @@ def main(argv=None):
         workflow = Path(args.workflow).resolve()
         Workflow(workflow)  # Fail explicitly before starting any listeners.
         if not args.repository:
-            parser.error("--repository is required with a workflow path")
+            parser.error("--repository is required with a source configuration path")
         try:
             source = Source(
                 id="default",
-                workflow=str(workflow),
+                source_config=str(workflow),
                 repository=str(Path(args.repository).resolve()),
                 base_ref=args.base_ref,
                 auto_approve_labels=args.auto_approve_label,
@@ -299,6 +313,7 @@ def main(argv=None):
             private_mode=True,
         )
     finally:
+        app.state.closing = True
         server.should_exit = True
         worker.join(timeout=40)
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 from typing import Literal
 
@@ -11,10 +10,6 @@ from liquid import Environment, StrictUndefined
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .domain import FactoryError, Issue, digest
-
-# A workflow that places the approved plan itself uses `{{ plan }}` (nil without a plan, so
-# `{% if plan %}` works); otherwise the plan is appended to the prompt.
-PLAN_VARIABLE = re.compile(r"\{[{%][^}]*\bplan\b")
 
 
 class TrackerConfig(BaseModel):
@@ -79,8 +74,6 @@ def render_prompt(body, context):
         text = prompt_environment().from_string(body).render(**context)
     except Exception as exc:
         raise FactoryError("template_render_error", str(exc)) from exc
-    if context.get("plan") and not PLAN_VARIABLE.search(body):
-        text += "\n\nApproved implementation plan (follow it):\n\n" + context["plan"]
     return text
 
 
@@ -135,11 +128,27 @@ class Workflow:
     def prompt_template(self) -> str:
         return self.body or "You are working on {{ issue.identifier }}: {{ issue.title }}"
 
-    def render(self, issue: Issue, attempt: int | None, plan: str = "", *, prompt: str | None = None) -> str:
-        body = prompt or self.prompt_template
-        return render_prompt(
-            body, dict(issue=issue.model_dump(mode="json"), attempt=attempt, plan=plan or None)
+    def profile_parts(
+        self, issue: dict | None, attempt: int | None, *, prompt: str | None, inherit_prompt: bool
+    ) -> dict[str, str]:
+        # Render each template once, in its own Liquid scope. Never evaluate text supplied by a ticket.
+        parts = {}
+        if not prompt or inherit_prompt:
+            parts["source"] = self.prompt_template
+        if prompt:
+            parts["profile"] = prompt
+        if issue is None:
+            return parts
+        context = dict(issue=issue, attempt=attempt)
+        return {key: render_prompt(body, context) for key, body in parts.items()}
+
+    def render(
+        self, issue: Issue, attempt: int | None, *, prompt: str | None = None, inherit_prompt: bool = False
+    ) -> str:
+        parts = self.profile_parts(
+            issue.model_dump(mode="json"), attempt, prompt=prompt, inherit_prompt=inherit_prompt
         )
+        return "\n\n".join(parts.values())
 
     def eligible(self, issue: Issue) -> bool:
         tracker = self.config.tracker

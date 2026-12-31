@@ -11,20 +11,33 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import excel_setup, microsoft, sessions, worktrees
+from . import documents, excel_setup, microsoft, sessions, worktrees
 from .domain import FactoryError, Settings
 from .instance import InstanceLock
 from .orchestrator import Orchestrator
-from .plans import COMMENT_LIMIT, PLAN_LIMIT
 from .publish import publish_pull_request
 from .sources import SourceDraft, SourceUpdate, check_source, create_source, source_profile, update_source
 from .store import Store
+from .workflow_engine import acp_parts
 
 SECRET_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
+
+
+class PromptPreview(BaseModel, extra="forbid"):
+    source_id: str
+    issue_id: str | None = None
+    profile_id: str | None = None
+    draft: Settings
+
+
+class StepDecision(BaseModel, extra="forbid"):
+    approval_id: str
+    action: Literal["approve", "reject", "cancel"]
+    comment: str = Field(default="", max_length=10000)
 
 
 class OpenWorktree(BaseModel, extra="forbid"):
@@ -36,28 +49,11 @@ class ResumeSession(BaseModel, extra="forbid"):
     target: Literal["zed", "zed_terminal", "vscode", "claude_code", "acp_id"]
 
 
-class Decision(BaseModel):
+class Decision(BaseModel, extra="forbid"):
     workflow_id: str | None = None
     action: str
     message: str = Field(default="", max_length=20000)
-    # Launch with this validated plan (approve only).
-    plan_id: str | None = Field(default=None, max_length=64)
     # Empty: the profile's default model, or the previous run's for a resume or a correction.
-    model: str | None = Field(default=None, max_length=200)
-
-
-class PlanEdit(BaseModel):
-    content: str = Field(min_length=1, max_length=PLAN_LIMIT)
-
-
-class PlanComment(BaseModel):
-    comment: str = Field(min_length=1, max_length=COMMENT_LIMIT)
-    # Empty: the model that wrote the plan.
-    model: str | None = Field(default=None, max_length=200)
-
-
-class PlanStart(BaseModel):
-    # Empty: the profile's default model.
     model: str | None = Field(default=None, max_length=200)
 
 
@@ -164,6 +160,7 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
         openapi_url=None,
     )
     app.state.access_token = access_token
+    app.state.closing = False
 
     @app.middleware("http")
     async def local_security(request: Request, call_next):
@@ -191,7 +188,7 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+            "img-src 'self' data:; connect-src 'self'; frame-src blob:; frame-ancestors 'none'; base-uri 'none'"
         )
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
@@ -211,10 +208,6 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
                 "approval_stale",
                 "not_reviewable",
                 "agents_busy",
-                "plan_busy",
-                "plan_not_draft",
-                "plan_not_validated",
-                "plan_changed",
             }
             else 400
         )
@@ -279,41 +272,20 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
             decision.action,
             decision.message,
             decision.model,
-            plan_id=decision.plan_id,
             workflow_id=decision.workflow_id,
         )
 
+    @app.post("/api/v1/runs/{run_id}/steps/{step_id}/decision")
+    async def decide_step(run_id: str, step_id: str, decision: StepDecision):
+        return await app.state.orchestrator.decide_step(run_id, step_id, **decision.model_dump())
+
     @app.get("/api/v1/plans")
     async def plans(issue_id: str | None = None):
-        return app.state.orchestrator.planner.list(issue_id)
-
-    @app.post("/api/v1/issues/{issue_id}/plans", status_code=201)
-    async def generate_plan(issue_id: str, value: PlanStart | None = None):
-        return await app.state.orchestrator.planner.generate(issue_id, value.model if value else None)
+        return app.state.orchestrator.plan_history.list(issue_id)
 
     @app.get("/api/v1/plans/{plan_id}")
     async def plan(plan_id: str):
-        return app.state.orchestrator.planner.with_events(plan_id)
-
-    @app.put("/api/v1/plans/{plan_id}")
-    async def edit_plan(plan_id: str, value: PlanEdit):
-        return await app.state.orchestrator.planner.edit(plan_id, value.content)
-
-    @app.post("/api/v1/plans/{plan_id}/revise")
-    async def revise_plan(plan_id: str, value: PlanComment):
-        return await app.state.orchestrator.planner.revise(plan_id, value.comment, value.model)
-
-    @app.post("/api/v1/plans/{plan_id}/validate")
-    async def validate_plan(plan_id: str):
-        return await app.state.orchestrator.planner.validate(plan_id)
-
-    @app.post("/api/v1/plans/{plan_id}/publish")
-    async def publish_plan(plan_id: str):
-        return await app.state.orchestrator.planner.publish(plan_id)
-
-    @app.post("/api/v1/plans/{plan_id}/cancel")
-    async def cancel_plan(plan_id: str):
-        return await app.state.orchestrator.planner.cancel(plan_id)
+        return app.state.orchestrator.plan_history.with_events(plan_id)
 
     @app.get("/api/v1/profiles/{profile_id}/models")
     async def models(profile_id: str, refresh: bool = False):
@@ -360,6 +332,20 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.post("/api/v1/runs/{run_id}/resume-session")
     async def resume_session(run_id: str, request: ResumeSession):
         return await sessions.prepare(app.state.orchestrator, run_id, request.target, request.step_id)
+
+    @app.get("/api/v1/runs/{run_id}/documents/{key}")
+    async def document(run_id: str, key: str, download: bool = False):
+        from urllib.parse import quote
+
+        item, files = documents.read(store, run_id, key)
+        if not download:
+            return {"files": files}
+        filename, data = documents.download(item, files)
+        return Response(
+            data,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe="")},
+        )
 
     @app.get("/api/v1/runs/{run_id}/artifacts/{filename}")
     async def artifact(run_id: str, filename: str):
@@ -411,6 +397,43 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
             for source_id, entry in app.state.orchestrator.sources.items()
             if not entry["workflow"].error
         }
+
+    @app.post("/api/v1/prompt-preview")
+    async def prompt_preview(value: PromptPreview):
+        # Only use sources already loaded by the application. Never open a path from the draft.
+        entry = app.state.orchestrator.sources.get(value.source_id)
+        if not entry or entry["workflow"].error:
+            raise FactoryError("source_unavailable", "Vérifiez le fichier de la source sélectionnée.")
+        workflow = entry["workflow"]
+        issue = None
+        if value.issue_id is not None:
+            item = store.get("issues", value.issue_id)
+            if not item or item.get("source_id") != value.source_id or not item.get("visible", True):
+                raise FactoryError("issue_not_found", "Ticket indisponible pour cette source.")
+            issue = item["issue"]
+        profiles = {profile.id: profile for profile in value.draft.profiles}
+        if value.profile_id is not None:
+            profile = profiles.get(value.profile_id)
+            if profile is None:
+                raise FactoryError("profile_not_found", "Profil indisponible.")
+            parts = workflow.profile_parts(
+                issue, None, prompt=profile.prompt, inherit_prompt=profile.inherit_prompt
+            )
+            return [{"profile": profile.id, "parts": parts}]
+
+        previews = []
+        view = dict(issue=issue, ticket=issue, attempt=None)
+        for flow in value.draft.workflows.values():
+            for name, node in flow.steps.items():
+                if node.type != "acp":
+                    continue
+                parts, deferred = acp_parts(
+                    node, dict(workflow=workflow, profiles=profiles), view, preview=True
+                )
+                previews.append(
+                    dict(workflow=flow.id, step=name, profile=node.profile, parts=parts, deferred=deferred)
+                )
+        return previews
 
     @app.post("/api/v1/secrets", status_code=204)
     async def save_secret(value: SecretInput):
@@ -528,7 +551,7 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
     @app.post("/api/v1/sources/check")
     async def check_new_source(draft: SourceDraft):
         orchestrator = app.state.orchestrator
-        source_profile(orchestrator.settings, draft.agent)
+        draft.resolve_profile(orchestrator.settings)
         return await check_source(draft, orchestrator.secrets)
 
     @app.post("/api/v1/sources")
@@ -580,7 +603,7 @@ def create_app(directory: Path, *, demo=False, token=None, factory=None, start_l
 
         async def stream():
             cursor = after
-            while not await request.is_disconnected():
+            while not app.state.closing and not await request.is_disconnected():
                 values = store.events(cursor)
                 for event in values:
                     cursor = event["id"]

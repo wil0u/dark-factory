@@ -71,6 +71,10 @@ def git(path, *args):
     )
 
 
+def skill_root(name):
+    return ROOT.parent / ("skills-" + NAMESPACE) / container_name(name)
+
+
 def main(data):
     op = data["op"]
     if op == "doctor":
@@ -100,6 +104,7 @@ def main(data):
         )
         for name in names:
             checked(["podman", "rm", "-f", container_name(name)])
+        shutil.rmtree(ROOT.parent / ("skills-" + NAMESPACE), ignore_errors=True)
         return {"removed": len(names)}
     if op == "image":
         identifier = (
@@ -201,12 +206,29 @@ def main(data):
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or any(c in value for c in "\r\n\0"):
                 raise ValueError("Invalid model environment variable")
             lines.append(key + "=" + value)
-        checked(args, input=("\n".join(lines) + "\n").encode())
-        checked(["podman", "start", name])
+        root = skill_root(name)
+        try:
+            if data.get("skills"):
+                root.mkdir(mode=0o700, parents=True)
+                for key, (content, executable) in data["skills"].items():
+                    target = root / key
+                    if not target.resolve().is_relative_to(root.resolve()) or Path(key).is_absolute():
+                        raise ValueError("Invalid skill path")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(base64.b64decode(content))
+                    if executable:
+                        target.chmod(0o700)
+                args[2:2] = ["--volume", str(root) + ":/df-skills:ro"]
+            checked(args, input=("\n".join(lines) + "\n").encode())
+            checked(["podman", "start", name])
+        except Exception:
+            shutil.rmtree(root, ignore_errors=True)
+            raise
         return {"name": name}
     if op == "stop":
         owned(data["name"])
         checked(["podman", "rm", "--force", data["name"]])
+        shutil.rmtree(skill_root(data["name"]), ignore_errors=True)
         return {}
     if op == "quiesce":
         owned(data["name"])

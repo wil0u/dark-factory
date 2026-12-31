@@ -20,7 +20,7 @@ Les erreurs métier utilisent `{error:{code,message,retryable}}`. Les erreurs de
 
 ## Tickets et plans
 
-- `POST /issues/{id}/decision` : `{action, message?, model?, plan_id?, workflow_id?}` ; actions `approve`, `ignore`, `cancel`, `resume`, `correct`, `review`. `model` vide : modèle par défaut (voir « Choix du modèle »). `plan_id` (avec `approve`) lance l’implémentation avec ce plan, qui doit être validé et appartenir au ticket.
+- `POST /issues/{id}/decision` accepte `{action, message?, model?, workflow_id?}`. Les actions sont `approve`, `ignore`, `cancel`, `resume`, `correct` et `review`. Pour `approve`, omettez `workflow_id` pour hériter du choix de la source ou envoyez une chaîne vide pour utiliser son agent.
 - `POST /sources/{id}/issues` : crée un ticket sur le tracker de la source (`title`, `description` Markdown, `labels`, `launch`), assigné à l’utilisateur du token, puis l’observe aussitôt et relance l’actualisation de la source. Avec `launch: true` et un ticket éligible, il est accepté et lancé comme avec `approve`. Même avec `launch: false`, si le ticket éligible porte un tag configuré dans `auto_launch_rules` ou `auto_approve_labels` de la source, il est mis en file automatiquement (`trigger: "auto"`). Réponse : `{ticket, run, warning}` ; `warning` explique pourquoi un ticket créé n’est pas encore lançable (assignation ignorée, label ou colonne inactifs, état). `GET /state` indique pour chaque source `can_create`. Refus du fournisseur : `tracker_write_denied` (droits du token) ou `issue_create_error`.
 - `GET /board/others` renvoie les tickets actifs des sources du dernier cycle réussi qui ne sont pas assignés au compte de la source. Ces aperçus restent en mémoire, hors de la file personnelle et du serveur MCP. `assignment` vaut `unassigned` pour un ticket libre ou `other` pour un ticket déjà attribué.
 - `POST /sources/{source_id}/issues/{issue_id}/assign` relit un ticket libre avant de l’attribuer au compte du token. L’application attend la confirmation du tracker et n’exécute aucun agent. GitHub utilise [l’ajout d’un responsable](https://docs.github.com/en/rest/issues/assignees#add-assignees-to-an-issue) avec Issues en écriture. Azure DevOps [vérifie la révision](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/update?view=azure-devops-rest-7.1) avec Work items en écriture. GitLab utilise [la mutation GraphQL `issueSetAssignees`](https://docs.gitlab.com/api/graphql/reference/mutations/#issuesetassignees) en mode `APPEND` pour préserver les assignations concurrentes. Le scope `api` et le droit d’assignation sont nécessaires.
@@ -28,16 +28,12 @@ Les erreurs métier utilisent `{error:{code,message,retryable}}`. Les erreurs de
 ### Plans
 
 - `GET /plans` (filtre `?issue_id=`), `GET /plans/{id}`
-- `POST /issues/{id}/plans` `{model?}` génère un nouveau plan (sans `model` : `default_model` du profil)
-- `PUT /plans/{id}` `{content}` enregistre une version écrite à la main
-- `POST /plans/{id}/revise` `{comment, model?}` demande une nouvelle version à l’agent (sans `model` : celui de la génération précédente)
-- `POST /plans/{id}/validate` valide la dernière version d’un brouillon
-- `POST /plans/{id}/publish` publie le plan en commentaire sur le ticket (la version validée, sinon la dernière) et l’enregistre dans `published` (`version`, `validated`, `url`, `published_at`)
-- `POST /plans/{id}/cancel` arrête une génération.
-
-La publication demande le droit d’écrire sur le tracker (GitHub : Issues read and write ; GitLab : scope `api` ; Azure DevOps : Work items read and write) ; un refus renvoie `tracker_write_denied`, `comment_error` ou, pour une source sans commentaires, `comment_unsupported`. Le modèle de chaque génération est vérifié comme au lancement (`invalid_model`, `model_unsupported`). Statuts : `generating`, `draft`, `validated`, `obsolete`, `failed`. Une génération occupe une place d’agent (`max_concurrent_agents`) : sans place libre, l’erreur `agents_busy` est renvoyée.
+- Les anciens plans sont consultables en lecture seule. Utilisez les [workflows avec validation](CONFIGURATION.md#validation-humaine-dune-étape) pour les nouveaux tickets.
 
 ## Exécutions
+
+- `POST /runs/{run_id}/steps/{step_id}/decision` reçoit `approval_id`, `action` (`approve`, `reject` ou `cancel`) et `comment` (obligatoire en cas de refus).
+- `GET /runs/{run_id}/documents/{key}` permet de consulter une pièce figée. Ajoutez `?download=true` pour la télécharger.
 
 - Pour lancer un [workflow hybride](CONFIGURATION.md#workflows-hybrides), utilisez `approve` avec `workflow_id` et omettez `model`. Les identifiants disponibles figurent dans `GET /state` sous `workflows`. Le détail `GET /runs/{id}` inclut les étapes dans `steps`.
 - `POST /runs/{id}/open-worktree` ouvre le dossier local dans la cible demandée (`folder`, `zed`, `vscode`).
@@ -50,6 +46,8 @@ La publication demande le droit d’écrire sur le tracker (GitHub : Issues read
 
 ## Configuration
 
+- `GET /workflow-prompts` fournit les prompts des sources. `POST /prompt-preview` permet de vérifier les consignes du brouillon sans lancer d’agent.
+
 - `GET /sources`, `PATCH /sources/{id}`, `GET /workflow-prompts`.
 - `GET /profiles/{id}/authentication` et `GET /sources/{id}/authentication` pour le [diagnostic de connexion](AGENTS-ACP.md#connexion-des-agents).
 - `POST /microsoft/login` et `POST /microsoft/login/{login_id}` pour Microsoft 365.
@@ -57,7 +55,7 @@ La publication demande le droit d’écrire sur le tracker (GitHub : Issues read
 - `GET /profiles/{id}/models` et `GET /sources/{id}/models` (profil de la source), `?refresh=true` pour redemander à l’agent : `models` (`id`, `name`, `declared`, `announced`), `default_model`, `agent_default`, `selection` (`argument`, `acp`, `none` ou `unknown` tant que l’agent n’a pas été découvert), `discovered_at`, `error`.
 - `PUT /settings`, `POST /secrets` (écriture seule), `POST /doctor`.
 - `GET /secrets` : noms des secrets enregistrés par l’application ou référencés par une source, présence dans le coffre et sources qui les utilisent ; `GET /secrets/{nom}` : présence d’un nom. Aucune valeur n’est renvoyée.
-- `POST /sources/check` et `POST /sources` : ajout guidé d’une source (`id`, `kind`, `repository` local, `base_ref`, `agent`, `token_name`, `token?`, `provider`, `active_states`, `terminal_states`, `active_filter`, `auto_approve_labels?`). La vérification utilise le token saisi sans l’enregistrer. La création vérifie le dépôt local et la branche de base, enregistre le token, écrit `<data-dir>/workflows/<id>.md`, puis enregistre la source. Le champ `agent` accepte les identifiants de `profiles[]` (par exemple `codex`) et les profils intégrés. Un profil existant est toujours réutilisé. Seuls les profils intégrés manquants sont créés automatiquement. Les états sont déduits pour GitHub et GitLab, à fournir pour Azure DevOps.
+- `POST /sources/check` et `POST /sources` : ajout guidé d’une source (`id`, `kind`, `repository` local, `base_ref`, `agent`, `default_workflow?`, `token_name`, `token?`, `provider`, `active_states`, `terminal_states`, `active_filter`, `auto_approve_labels?`). La vérification utilise le token saisi sans l’enregistrer. La création vérifie le dépôt local et la branche de base, enregistre le token, écrit `<data-dir>/workflows/<id>.md`, puis enregistre la source. Le champ `agent` accepte les identifiants de `profiles[]` (par exemple `codex`) et les profils intégrés. Un profil existant est toujours réutilisé. Seuls les profils intégrés manquants sont créés automatiquement. Les états sont déduits pour GitHub et GitLab, à fournir pour Azure DevOps.
 - `POST /doctor` ajoute, pour chaque source, une vérification non bloquante « ticket creation » : le token peut-il créer des tickets, et le compte assigner et étiqueter.
 - `GET /connections/{source-id}/boards` : identité et découverte des boards.
 

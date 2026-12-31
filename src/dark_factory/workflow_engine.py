@@ -8,7 +8,7 @@ import time
 
 from pydantic import ValidationError
 
-from .config import render_prompt
+from .config import prompt_environment, render_prompt
 from .domain import FactoryError
 from .workflow_models import StepRun, output_schema
 
@@ -28,7 +28,10 @@ def evaluate_when(condition, ctx):
 
 async def run_tests(ctx):
     if not any(ctx["validation"]):
-        raise FactoryError("validation_missing", "run_tests requires validation commands in WORKFLOW.md")
+        raise FactoryError(
+            "validation_missing",
+            "run_tests nécessite des commandes dans la section validation du fichier de configuration de la source (source_config).",
+        )
     checks = [await ctx["command"](argv) for argv in ctx["validation"] if argv]
     ctx["validations"].extend(checks)
     return {"passed": all(c["exit_code"] == 0 for c in checks), "checks": checks}
@@ -56,16 +59,37 @@ async def execute_command(node, ctx, step):
     return result
 
 
-async def execute_acp(node, ctx, step):
-    prompt = render_prompt(node.prompt, step.inputs["context"])
+def acp_parts(node, ctx, view, *, preview=False):
+    parts = {}
+    if node.inherit_prompt:
+        profile = ctx["profiles"][node.profile]
+        parts = ctx["workflow"].profile_parts(
+            view["issue"], view["attempt"], prompt=profile.prompt, inherit_prompt=profile.inherit_prompt
+        )
+    # A future workspace, step status or result cannot be inferred before launch.
+    deferred = preview and (
+        view["issue"] is None
+        or any(
+            path[0] in {"workspace", "steps", "results"}
+            for path in prompt_environment().from_string(node.prompt).global_variable_segments()
+        )
+    )
+    parts["step"] = node.prompt if deferred else render_prompt(node.prompt, view)
     if ctx.get("history"):
-        prompt += "\n\n" + ctx["history"]
+        parts["history"] = ctx["history"]
     if ctx.get("correction"):
-        prompt += "\n\nOperator correction:\n" + ctx["correction"]
+        parts["correction"] = "Operator correction:\n" + ctx["correction"]
     if node.outputs is not None:
-        prompt += "\nReturn only a JSON object matching this JSON Schema:\n" + json.dumps(
+        last = next(reversed(parts))
+        parts[last] += "\nReturn only a JSON object matching this JSON Schema:\n" + json.dumps(
             output_schema(node.outputs).model_json_schema(), ensure_ascii=False
         )
+    return parts, deferred
+
+
+async def execute_acp(node, ctx, step):
+    parts, _ = acp_parts(node, ctx, step.inputs["context"])
+    prompt = "\n\n".join(parts.values())
     step.prompt = prompt
     step.raw_output = await ctx["acp"](node.profile, prompt, step)
     if node.outputs is None:
@@ -76,7 +100,21 @@ async def execute_acp(node, ctx, step):
         raise FactoryError("invalid_output", f"Invalid JSON: {exc}") from exc
 
 
-EXECUTORS = {"acp": execute_acp, "python": execute_python, "command": execute_command}
+async def execute_approval(node, ctx, step):
+    step.title = node.title
+    step.prompt = render_prompt(node.prompt, step.inputs["context"])
+    step.artifacts = [
+        item for name in dict.fromkeys(node.artifacts_from) for item in ctx["records"][name].artifacts
+    ]
+    return await ctx["approve"](step)
+
+
+EXECUTORS = {
+    "approval": execute_approval,
+    "acp": execute_acp,
+    "python": execute_python,
+    "command": execute_command,
+}
 
 
 def validate_output(node, step, result):
@@ -107,9 +145,8 @@ async def execute_workflow(workflow, ctx, save):
         start = time.monotonic()
         try:
             # Expose only upstream values, even to templates using dynamic lookups.
-            view = {k: ctx.get(k) for k in ("ticket", "workspace", "plan", "attempt")}
+            view = {k: ctx.get(k) for k in ("ticket", "workspace", "attempt")}
             view["issue"] = view["ticket"]
-            view["plan"] = view["plan"] or None
             for key in ("results", "steps"):
                 view[key] = {d: v for d, v in ctx[key].items() if d in allowed}
             step.inputs = {**node.model_dump(exclude_none=True), "context": view}
@@ -118,9 +155,21 @@ async def execute_workflow(workflow, ctx, save):
             else:
                 step.status = "running"
                 await save(step)
-                result = await EXECUTORS[node.type](node, {**ctx, **view}, step)
+                execution = {**ctx, **view}
+                if node.type == "approval":
+                    execution["records"] = {key: records[key] for key in allowed}
+                result = await EXECUTORS[node.type](node, execution, step)
                 result = validate_output(node, step, result)
                 step.result, step.status = result, "completed"
+                for spec in node.artifacts:
+                    item = {"label": spec.label or spec.path}
+                    try:
+                        item.update(await ctx["collect"](spec))
+                    except Exception:
+                        item["error"] = (
+                            "Pièce indisponible. Vérifiez le chemin, le point d’entrée, les secrets et les limites de taille."
+                        )
+                    step.artifacts.append(item)
             ctx["results"][name] = step.result
             ctx["steps"][name] = step.status
         except (Exception, asyncio.CancelledError) as exc:

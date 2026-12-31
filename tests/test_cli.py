@@ -54,10 +54,15 @@ def test_desktop_starts_with_no_standard_streams(tmp_path, monkeypatch, demo):
             handler.close()
 
 
-def test_smoke_test_reports_rendered_window_and_closes_it(tmp_path):
+def test_smoke_test_reports_rendered_window_and_closes_it(tmp_path, monkeypatch):
     closed = []
     output = tmp_path / "ready.json"
     window = SimpleNamespace(evaluate_js=lambda _: True, destroy=lambda: closed.append(True))
+    if sys.platform == "linux":
+        window.run_js = window.evaluate_js
+        window.native = SimpleNamespace(destroy=window.destroy)
+        glib = SimpleNamespace(idle_add=lambda callback: callback())
+        monkeypatch.setitem(sys.modules, "gi.repository", SimpleNamespace(GLib=glib))
     cli._desktop_smoke_test(window, output)
     assert json.loads(output.read_text()) == {"ready": True, "desktop_rendered": True}
     assert closed == [True]

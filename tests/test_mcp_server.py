@@ -429,7 +429,7 @@ def test_ticket_actions_are_bound_to_the_approved_run(tmp_path):
             )
         )
     store.save_settings(settings)
-    workflow = Workflow(Path(source.workflow))
+    workflow = Workflow(Path(source.source_config))
     writes = []
     record = dict(number=12, title="Fix", body="Old", state="open", assignees=[{"id": 7}])
 

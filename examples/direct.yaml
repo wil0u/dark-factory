@@ -1,0 +1,6 @@
+id: direct
+steps:
+  implement:
+    type: acp
+    profile: dcode
+    prompt: "Implémente {{ ticket.title }}. {{ ticket.description }}"

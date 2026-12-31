@@ -146,7 +146,7 @@ describe('source color configuration', () => {
     const settings: Settings = {
       execution_mode: 'local',
       sources: [
-        { id: 'source-ci', workflow: '/data/workflows/source-ci.md', repository: '/w/source-ci', base_ref: 'dev', profile: 'claude', color: null },
+        { id: 'source-ci', source_config: '/data/workflows/source-ci.md', repository: '/w/source-ci', base_ref: 'dev', profile: 'claude', color: null },
       ],
       profiles: [],
     };

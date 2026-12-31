@@ -61,7 +61,7 @@ it('preserves other errors without probing authentication', () => {
 });
 
 const settings: Settings = {
-  execution_mode: 'local', sources: [{ id: 's', workflow: '/w', repository: '/repo', profile: 'claude' }],
+  execution_mode: 'local', sources: [{ id: 's', source_config: '/w', repository: '/repo', profile: 'claude' }],
   profiles: [{ id: 'claude', command: ['claude-agent-acp'] }],
 };
 
@@ -74,7 +74,7 @@ it('doctor reports missing authentication and updates its summary after reconnec
       message: required.message, authentication: required,
     }],
   }).mockResolvedValueOnce(connected);
-  render(<AgentsSection settings={settings} draft={settings} draftMode="local" canEdit dirty={false} onModeSelect={() => {}} onPromptChange={() => {}} />);
+  render(<AgentsSection onEdit={() => {}} settings={settings} draft={settings} draftMode="local" canEdit dirty={false} onModeSelect={() => {}} onPromptChange={() => {}} />);
   await user.click(screen.getByRole('button', { name: 'Lancer le diagnostic' }));
   expect(await screen.findByText(/Environnement incomplet/)).toBeTruthy();
   expect(screen.getByText(required.message)).toBeTruthy();
@@ -91,7 +91,7 @@ it('doctor labels unsupported authentication checks as unverified', async () => 
       authentication: { ...required, profile_id: 'dcode', status: 'unknown', login_command: null,
         message: 'Connexion non vérifiée.' } }],
   });
-  render(<AgentsSection settings={settings} draft={settings} draftMode="local" canEdit dirty={false} onModeSelect={() => {}} onPromptChange={() => {}} />);
+  render(<AgentsSection onEdit={() => {}} settings={settings} draft={settings} draftMode="local" canEdit dirty={false} onModeSelect={() => {}} onPromptChange={() => {}} />);
   await user.click(screen.getByRole('button', { name: 'Lancer le diagnostic' }));
   expect(await screen.findByText(/certaines connexions restent à vérifier/)).toBeTruthy();
   expect(screen.queryByText('Environnement prêt.')).toBeNull();

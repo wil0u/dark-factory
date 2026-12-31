@@ -5,6 +5,7 @@ import { pickUnusedSourceColor } from '../utils/sourceColors';
 import { Icon } from './Icon';
 import { ExcelFilePreview, type Columns } from './ExcelFilePreview';
 import { MicrosoftSignIn } from './MicrosoftSignIn';
+import { WorkflowPicker } from './ModelPicker';
 import { SourceColorPicker } from './SourceColorPicker';
 
 type Kind = 'github' | 'gitlab' | 'azure_devops' | 'm365_excel' | 'm365_list' | 'excel_file';
@@ -183,11 +184,13 @@ export function Field({ id, label, hint, children }: { id: string; label: string
 }
 
 export function AddSourceForm({
+  workflows,
   existingSources,
   profiles,
   onCreated,
   onCancel,
 }: {
+  workflows?: string[];
   profiles?: Settings['profiles'];
   existingSources?: { id: string; color?: string | null }[];
   onCreated: (settings: Settings) => void;
@@ -224,6 +227,7 @@ export function AddSourceForm({
   const [baseRef, setBaseRef] = useState('HEAD');
   const [id, setId] = useState('');
   const [idEdited, setIdEdited] = useState(false);
+  const [defaultWorkflow, setDefaultWorkflow] = useState('');
   const [agent, setAgent] = useState('claude');
   const agents = agentOptions(profiles);
   const [color, setColor] = useState(() => pickUnusedSourceColor(existingSources));
@@ -350,6 +354,7 @@ export function AddSourceForm({
       repository: repository.trim(),
       base_ref: baseRef.trim() || 'HEAD',
       agent,
+      default_workflow: defaultWorkflow || undefined,
       token_name: needsSecret ? tokenName.trim() : null,
       token: needsSecret ? token || null : null,
       provider,
@@ -687,7 +692,12 @@ export function AddSourceForm({
           <input {...technicalInput} id="source-base-ref" value={baseRef} onChange={(e) => setBaseRef(e.target.value)} className={inputClass} />
         </Field>
 
-        <Field id="source-agent" label="Agent">
+        {!!workflows?.length && <div className="flex flex-col gap-gutter-xs">
+          <span>Lancement par défaut</span>
+          <WorkflowPicker workflows={workflows} value={defaultWorkflow} onChange={setDefaultWorkflow}
+            label="Lancement par défaut" disabled={false} />
+        </div>}
+        <Field id="source-agent" label={defaultWorkflow ? "Agent pour un lancement direct" : "Agent"}>
           <select id="source-agent" value={agent} onChange={(e) => setAgent(e.target.value)} className={inputClass}>
             {agents.map(({ id, label }) => (
               <option key={id} value={id}>

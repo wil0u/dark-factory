@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
 from .config import prompt_environment
 from .domain import FactoryError
+from .runtime.container_ops import document_path
 
 Identifier = Annotated[str, Field(pattern=r"^[a-zA-Z_][a-zA-Z0-9_-]*$")]
 
@@ -35,18 +36,51 @@ def output_schema(outputs):
     )
 
 
+class ArtifactDefinition(BaseModel, extra="forbid"):
+    path: str
+    entrypoint: str | None = None
+    label: str | None = None
+
+    @model_validator(mode="after")
+    def paths(self):
+        self.path = document_path(self.path.removesuffix("/"))
+        if self.entrypoint is not None:
+            document_path(self.entrypoint)
+        return self
+
+
 class StepDefinition(BaseModel, extra="forbid"):
-    type: Literal["acp", "python", "command"]
+    type: Literal["acp", "python", "command", "approval"]
+    title: str | None = None
+    artifacts_from: list[Identifier] = Field(default_factory=list)
+    artifacts: list[ArtifactDefinition] = Field(default_factory=list, max_length=10)
+    skills: list[str] = Field(default_factory=list)
     profile: str | None = None
     function: str | None = None
     command: list[str] | None = None
     depends_on: list[str] = Field(default_factory=list)
     prompt: str | None = None
+    inherit_prompt: bool = False
     when: str | None = None
     outputs: dict[str, str] | None = None
 
     @model_validator(mode="after")
     def parameters(self):
+        if self.type == "approval":
+            allowed = {"type", "title", "prompt", "depends_on", "when", "artifacts_from"}
+            if (
+                self.model_fields_set - allowed
+                or not (self.title or "").strip()
+                or not (self.prompt or "").strip()
+            ):
+                raise ValueError("Approval requires title and prompt, without executor parameters")
+            return self
+        if self.model_fields_set & {"title", "artifacts_from"}:
+            raise ValueError("Only approvals accept title and artifacts_from")
+        if self.type != "acp" and "inherit_prompt" in self.model_fields_set:
+            raise ValueError("Only ACP steps accept inherit_prompt")
+        if self.type != "acp" and "skills" in self.model_fields_set:
+            raise ValueError("Only ACP steps accept skills")
         params = {"acp": self.profile, "python": self.function, "command": self.command}
         if not params[self.type] or any(v is not None for k, v in params.items() if k != self.type):
             raise ValueError(f"Invalid parameters for {self.type}")
@@ -80,6 +114,8 @@ class WorkflowDefinition(BaseModel, extra="forbid"):
     def references(self):
         for name, allowed in self.dependencies().items():
             step = self.steps[name]
+            if not set(step.artifacts_from) <= allowed:
+                raise ValueError(f"{name}: artifacts_from must reference ancestors")
             paths = [step.when.split(".")] if step.when is not None else []
             if step.prompt:
                 paths.extend(prompt_environment().from_string(step.prompt).global_variable_segments())
@@ -94,9 +130,21 @@ class WorkflowDefinition(BaseModel, extra="forbid"):
 class StepRun(BaseModel):
     step_id: str
     type: str
-    status: Literal["pending", "running", "completed", "skipped", "blocked", "failed", "interrupted"] = (
-        "pending"
-    )
+    title: str | None = None
+    approval_id: str | None = None
+    decision: dict | None = None
+    status: Literal[
+        "waiting_approval",
+        "waiting_capacity",
+        "pending",
+        "running",
+        "completed",
+        "skipped",
+        "blocked",
+        "failed",
+        "interrupted",
+    ] = "pending"
+    artifacts: list[dict] = Field(default_factory=list)
     inputs: dict = Field(default_factory=dict)
     prompt: str | None = None
     result: Any = None
@@ -122,7 +170,7 @@ class UniqueLoader(yaml.SafeLoader):
 
 
 @lru_cache(maxsize=8)
-def load_workflows(text: str, profiles: frozenset[str], functions: frozenset[str]):
+def load_workflows(text: str, profiles: frozenset[str], functions: frozenset[str], skills=frozenset()):
     """Read-only definitions shared across polling ticks, keyed by YAML and available names."""
     definitions = {}
     try:
@@ -133,6 +181,9 @@ def load_workflows(text: str, profiles: frozenset[str], functions: frozenset[str
             if flow.id in definitions:
                 raise ValueError(f"Duplicate workflow: {flow.id}")
             for name, step in flow.steps.items():
+                for key in step.skills:
+                    if key not in skills:
+                        raise ValueError(f"{name}: unknown skill {key}")
                 if step.profile and step.profile not in profiles:
                     raise ValueError(f"{name}: unknown profile {step.profile}")
                 if step.function and step.function not in functions:

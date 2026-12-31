@@ -73,7 +73,7 @@ export function PlansView({
                   Tous ({counts.all})
                 </FilterButton>
                 <FilterButton selected={filter === 'relire'} onClick={() => setFilter('relire')}>
-                  À relire ({counts.relire})
+                  Brouillons ({counts.relire})
                 </FilterButton>
                 <FilterButton selected={filter === 'valides'} onClick={() => setFilter('valides')}>
                   Validés ({counts.valides})
@@ -85,7 +85,7 @@ export function PlansView({
                 <div className="p-gutter-xl text-center flex flex-col items-center gap-gutter-xs">
                   <p className="font-title text-title-sm text-light-on-surface">{plans.length ? 'Aucun plan dans ce filtre' : 'Aucun plan pour le moment'}</p>
                   <p className="font-body text-body-sm text-light-on-surface-variant">
-                    {plans.length ? 'Modifiez le filtre pour voir les autres plans.' : 'Ouvrez un ticket et choisissez « Générer un plan ».'}
+                    {plans.length ? 'Modifiez le filtre pour voir les autres plans.' : 'Les anciens plans restent consultables ici.'}
                   </p>
                   {!plans.length && (
                     <button

@@ -44,7 +44,7 @@ Authentification, au choix :
 2. [Créez un jeton GitHub](https://github.com/settings/personal-access-tokens/new) limité à ce dépôt. Pour lire les issues, choisissez **Issues → Read-only**. Ajoutez les [droits de publication](REVUE.md#publier-une-pull-request) seulement si nécessaire.
 3. Dans **Configuration → Ajouter une source**, choisissez GitHub. Indiquez `propriétaire/dépôt`, le dossier du clone, la [branche de base](SOURCES.md#branche-de-base) et le profil Claude.
 4. Choisissez `dark-factory` comme label lançable. Laissez le démarrage automatique désactivé. Saisissez le jeton et son nom dans le formulaire.
-5. Cliquez sur **Vérifier la connexion** et contrôlez le compte reconnu. **Ajouter la source** enregistre le jeton dans le coffre et crée le [workflow](CONFIGURATION.md#workflow).
+5. Cliquez sur **Vérifier la connexion** et contrôlez le compte reconnu. **Ajouter la source** enregistre le jeton dans le coffre et crée la [configuration de la source](CONFIGURATION.md#configuration-de-la-source).
 6. Lancez le diagnostic. Vérifiez Git, la source et la connexion de Claude. En cas d’erreur, suivez le [guide de dépannage](DEPANNAGE.md).
 
 ## 4. Relire le premier résultat

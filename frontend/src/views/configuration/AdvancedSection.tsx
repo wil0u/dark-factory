@@ -16,6 +16,11 @@ export function AdvancedSection({ draft, disabled, onDraftChange }: AdvancedSect
       title="Configuration avancée"
       description="Toute la configuration en JSON, pour les réglages sans formulaire. Les secrets n'y figurent que par référence."
     >
+      <p className="text-body-sm text-light-on-surface-variant">
+        Pour chaque source, <code>source_config</code> indique le fichier Markdown du projet.
+        Le champ <code>default_workflow</code> sélectionne un scénario par son <code>id</code> dans <code>workflows_yaml</code>.
+        S’il est vide, la source utilise son profil d’agent.
+      </p>
       <label htmlFor="json-config-editor" className="font-label text-label-md text-light-on-surface">
         Configuration de l&apos;application
       </label>

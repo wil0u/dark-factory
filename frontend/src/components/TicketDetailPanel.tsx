@@ -7,7 +7,7 @@ import { TicketBadge } from './StatusBadge';
 import { AssignmentActions } from './ticket/AssignmentActions';
 import { DecisionActions, type Decision } from './ticket/DecisionActions';
 import { ExternalLink } from './ticket/links';
-import { WorkflowSteps } from './ticket/WorkflowSteps';
+import { PendingApproval, WorkflowSteps } from './ticket/WorkflowSteps';
 import { ActivityTab, DiffTab, ResultTab, TicketTab } from './ticket/tabs';
 import { TicketPlanRow } from './ticket/TicketPlanRow';
 import { useNow, useRunDetail } from './ticket/useRunDetail';
@@ -33,6 +33,7 @@ interface TicketDetailPanelProps {
   variant: 'tickets' | 'executions';
   busy: boolean;
   /** `model` is omitted to let the backend pick the default. */
+  defaultWorkflow?: string | null;
   workflows?: string[];
   onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string, workflowId?: string) => Promise<boolean>;
   /** Plans of every ticket, with their actions: shown in the Tickets view only. */
@@ -61,6 +62,7 @@ export function TicketDetailPanel({
   globalExecutionMode,
   variant,
   busy,
+  defaultWorkflow,
   workflows,
   onDecision,
   plans = [],
@@ -131,6 +133,7 @@ export function TicketDetailPanel({
           </div>
         </div>
 
+        {detail && detail.id === runId && <PendingApproval run={detail} reload={reload} />}
         {detail && detail.id === runId && !runSummary?.workspace_removed && (
           <WorktreeActions
             key={detail.id}
@@ -193,7 +196,7 @@ export function TicketDetailPanel({
           </p>
         )}
 
-        {run?.workflow_id && (activeTab === 'activite' || activeTab === 'resultat') && <WorkflowSteps run={run} />}
+        {run?.workflow_id && (activeTab === 'activite' || activeTab === 'resultat') && <WorkflowSteps key={run.id} run={run} />}
         {activeTab === 'ticket' && <TicketTab ticket={ticket} kind={sourceKind} />}
         {activeTab === 'resultat' && <ResultTab run={run} mode={effectiveMode} branch={branch} />}
         {activeTab === 'diff' && <DiffTab key={`${ticket.id}|${run?.worktree_refreshed_at}`} run={run} diff={diff} />}
@@ -215,7 +218,7 @@ export function TicketDetailPanel({
         </div>}
         <ResumeSessions key={ticket.id} issueId={ticket.id} version={`${runId}|${run?.status}|${run?.finished_at}`} />
       </div>}
-      {!ticket.assignment && planHandlers && !active && <TicketPlanRow ticket={ticket} plans={plans} busy={busy} handlers={planHandlers} />}
+      {!ticket.assignment && planHandlers && !active && <TicketPlanRow ticket={ticket} plans={plans} handlers={planHandlers} />}
 
       {ticket.assignment ? (
         <AssignmentActions key={ticket.id} ticket={ticket} source={assignmentSource} onAssigned={onAssigned} />
@@ -228,8 +231,9 @@ export function TicketDetailPanel({
         branch={branch}
         busy={busy}
         workflows={workflows}
+        defaultWorkflow={defaultWorkflow}
         decide={(action, message, model, workflowId) =>
-          workflowId ? onDecision(ticket, action, message, undefined, workflowId) :
+          workflowId !== undefined ? onDecision(ticket, action, message, model, workflowId) :
           model ? onDecision(ticket, action, message, model) : onDecision(ticket, action, message)
         }
       />}

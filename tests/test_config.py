@@ -104,3 +104,16 @@ def test_source_auto_approve_labels_validation_and_matching():
                 repository="/tmp/repo",
                 auto_approve_labels=invalid,
             )
+
+
+def test_profile_inheritance_and_blank_fallback(workflow):
+    from dark_factory.domain import AgentProfile
+
+    source = workflow.render(issue(), None)
+    custom = "Review {{ issue.identifier }}."
+    assert workflow.render(issue(), None, prompt=custom) == "Review TEST-1."
+    for inherit in [False, True]:
+        empty = AgentProfile(prompt="  ", inherit_prompt=inherit)
+        assert workflow.render(issue(), None, prompt=empty.prompt, inherit_prompt=inherit) == source
+    combined = workflow.render(issue(), None, prompt=custom, inherit_prompt=True)
+    assert combined == source + "\n\nReview TEST-1."

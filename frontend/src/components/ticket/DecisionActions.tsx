@@ -16,6 +16,7 @@ interface DecisionActionsProps {
   freshRun: boolean;
   branch?: string | null;
   busy: boolean;
+  defaultWorkflow?: string | null;
   workflows?: string[];
   decide: (action: Decision, message?: string, model?: string, workflowId?: string) => Promise<boolean>;
 }
@@ -24,9 +25,10 @@ const row = 'flex flex-wrap items-center justify-between gap-gutter-md';
 const buttons = 'flex flex-wrap items-center gap-gutter-sm';
 
 /** Each button maps to one API decision. Mounted per ticket, so a draft correction never leaks to another. */
-export function DecisionActions({ ticket, run, active, freshRun, branch, busy, decide, workflows = [] }: DecisionActionsProps) {
+export function DecisionActions({ ticket, run, active, freshRun, branch, busy, decide, defaultWorkflow, workflows = [] }: DecisionActionsProps) {
   const [correctionText, setCorrectionText] = useState('');
-  const [workflow, setWorkflow] = useState('');
+  const [selection, setWorkflow] = useState<string>();
+  const workflow = selection ?? defaultWorkflow ?? '';
   const [model, setModel] = useState('');
   const ineligibleText = ticket.routing_conflict
     ? 'Ce ticket est associé à plusieurs dépôts ou workflows incompatibles.'
@@ -34,6 +36,7 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
 
   const send = (action: Decision, message?: string) => {
     if (action === 'approve' && workflow) return decide(action, message, undefined, workflow);
+    if (action === 'approve' && defaultWorkflow) return decide(action, message, model || undefined, '');
     const continues = action === 'resume' || action === 'correct';
     if (model && (action === 'approve' || (continues && !run?.workflow_id))) return decide(action, message, model);
     return decide(action, message);
@@ -113,13 +116,13 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
               onClick={() => send(freshRun ? 'approve' : 'resume')}
               className={primaryButton}
             >
-              {freshRun ? 'Nouveau lancement →' : 'Reprendre →'}
+              {freshRun ? 'Nouveau lancement →' : run?.workflow_id ? 'Relancer depuis le début →' : 'Reprendre →'}
             </button>
           </div>
         </div>
       )}
 
-      {active && (
+      {active && !run?.steps?.some(s => s.status === 'waiting_approval' && s.approval_id) && (
         <div className={row}>
           <span className="font-body text-body-sm text-light-on-surface-variant">
             {branch ? (
