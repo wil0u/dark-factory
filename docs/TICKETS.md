@@ -14,7 +14,7 @@ Les descriptions Azure DevOps conservent leurs listes, tableaux et extraits de c
 
 Le menu **Thème** en haut de page suit par défaut le réglage du système. Choisissez **Clair** ou **Sombre** pour conserver le même thème sur tous les écrans, même après redémarrage.
 
-Sur ordinateur, le bouton de menu masque ou réaffiche la navigation. Dans **Mes tickets**, **Plans** et **Exécutions**, faites glisser le séparateur ou placez le focus dessus et utilisez les flèches gauche et droite. Les trois boutons de disposition affichent la liste seule, les deux panneaux ou le détail seul. La vue partagée retrouve la largeur choisie pour chaque écran, même après redémarrage.
+Sur ordinateur, le bouton de menu masque ou réaffiche la navigation. Dans **Mes tickets** et **Exécutions**, faites glisser le séparateur ou placez le focus dessus et utilisez les flèches gauche et droite. Les trois boutons de disposition affichent la liste seule, les deux panneaux ou le détail seul. La vue partagée retrouve la largeur choisie pour chaque écran, même après redémarrage.
 
 <details>
 <summary>Exemple de revue d’un ticket Azure DevOps (données fictives)</summary>
@@ -43,37 +43,9 @@ Le token doit avoir les droits en écriture (voir les [sources](SOURCES.md)). **
 
 ## Planifier avant de coder
 
-```mermaid
-flowchart LR
-  T["Ticket"] --> B["Brouillon"]
-  B -->|Modifier ou réviser| B
-  B -->|Valider| V["Version validée"]
-  V -->|Implémenter| E["Exécution"]
-  V -->|Titre ou description modifiés| O["Plan obsolète"]
-  O -->|Réviser| B
-  style V fill:#dcfce7,stroke:#15803d,color:#14532d
-  style O fill:#fef3c7,stroke:#d97706,color:#78350f
-```
+Choisissez un [workflow](CONFIGURATION.md#workflows-hybrides) avec une étape de planification et une validation humaine. L’[exemple avec accord](../examples/plan-review.yaml) attend votre décision avant de passer à l’implémentation.
 
-**Générer un plan** demande à l’agent d’analyser le ticket dans un espace jetable. Le client ACP refuse les écritures de fichiers déléguées. Les commandes natives locales gardent vos droits. Dans **Plans**, vous pouvez ensuite
-
-- relire le plan, le **modifier** à la main (éditeur Markdown avec aperçu) ou **demander une révision** à l’agent avec vos commentaires ;
-- comparer les versions dans **Historique** ;
-- **valider** le plan, puis **Implémenter avec ce plan** (aussi depuis la fiche du ticket) ;
-- **publier** le plan en commentaire sur le ticket, pour que l’équipe le lise dans le tracker.
-
-Quand Claude demande **Approve Plan**, Dark Factory conserve le plan reçu comme brouillon et refuse de quitter le mode lecture seule. Vous pouvez relire et valider ce brouillon dans **Plans**. Pour démarrer manuellement, l’action **Implémenter avec ce plan** lance le travail avec cette version.
-
-Chaque étape a son modèle : « Modèle du plan » pour la génération et les révisions, « Modèle d’implémentation » pour l’exécution, par exemple un modèle fort pour planifier et un modèle rapide pour coder.
-
-Le plan validé est transmis à l’agent dans le prompt (variable `{{ plan }}` du workflow, ou ajouté à la fin). Modifier le plan après le lancement rend l’exécution caduque ; modifier le titre ou la description du ticket rend le plan obsolète. Une génération occupe une place d’agent, comme une exécution.
-
-<details>
-<summary>Voir un brouillon dans Plans</summary>
-
-![Brouillon de plan avant validation](plan-brouillon.png)
-
-</details>
+Sur un ticket déjà associé à un plan, **Voir le plan historique** donne accès aux versions en lecture seule. Consultez le [guide de migration](CONFIGURATION.md#plans-historiques) avant de réactiver les règles automatiques.
 
 ## Suivre une exécution
 

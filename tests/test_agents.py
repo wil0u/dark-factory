@@ -127,3 +127,10 @@ def test_unknown_agent_notifications_are_not_logged(caplog):
                 logger.exception(message, "quota/status_update", exc_info=exc)
     # Only the internal error remains: real failures are still reported.
     assert [r.exc_info[1].code for r in caplog.records] == [-32603]
+
+
+def test_unknown_skill_adapter():
+    from dark_factory.skills import distribution
+
+    with pytest.raises(FactoryError, match="discovery"):
+        distribution(None, AgentProfile(skills=["guide"]), [], {})

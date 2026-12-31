@@ -1,10 +1,10 @@
-import { PromptHelp } from './PromptHelp';
+import { ProfileEditor } from './ProfileEditor';
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
-import { Field, inputClass, technicalInput } from '../../components/AddSourceForm';
+import { inputClass, technicalInput } from '../../components/AddSourceForm';
 import { Icon } from '../../components/Icon';
 import { AuthenticationHelp } from '../../components/AgentError';
-import type { AgentAuthentication, ExecutionMode, Settings } from '../../types/factory';
+import type { AgentAuthentication, ExecutionMode, Settings, Ticket } from '../../types/factory';
 import { FeedbackLine, ModeCard, Section, message, secondaryButton } from './shared';
 
 interface DoctorResult {
@@ -24,6 +24,10 @@ const optionalHint = (item: { kind?: string; detail?: string }) =>
       : ' (introuvable : écarté des sessions)';
 
 interface AgentsSectionProps {
+  tickets?: Ticket[];
+  refreshing?: boolean;
+  profileId?: string;
+  onProfileSelect?: (id: string) => void;
   settings: Settings | null;
   draft: Settings | null;
   /** The mode chosen in the pending draft, saved with the rest of the configuration. */
@@ -31,30 +35,21 @@ interface AgentsSectionProps {
   canEdit: boolean;
   dirty: boolean;
   onModeSelect: (mode: ExecutionMode) => void;
+  onEdit: (value: Settings) => void;
   onPromptChange: (profileId: string, prompt: string) => void;
 }
 
-export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onModeSelect, onPromptChange }: AgentsSectionProps) {
+export function AgentsSection({ profileId, onProfileSelect, refreshing, tickets = [], settings, draft, draftMode, canEdit, dirty, onModeSelect, onPromptChange, onEdit }: AgentsSectionProps) {
+  const [skill, setSkill] = useState('');
+  const [path, setPath] = useState('');
+  const catalog = draft?.skills ?? {};
   const [doctor, setDoctor] = useState<DoctorResult | null>(null);
   const [doctorError, setDoctorError] = useState('');
   const [runningDoctor, setRunningDoctor] = useState(false);
-  const [workflowPrompts, setWorkflowPrompts] = useState<Record<string, string>>({});
-  const [promptError, setPromptError] = useState('');
   const draftProfiles = Array.isArray(draft?.profiles) ? draft.profiles : [];
 
   // A diagnostic describes the saved configuration only.
   useEffect(() => setDoctor(null), [settings]);
-
-  useEffect(() => {
-    if (!settings) return;
-    let active = true;
-    setPromptError('');
-    setWorkflowPrompts({});
-    api<Record<string, string>>('/workflow-prompts')
-      .then((prompts) => { if (active) setWorkflowPrompts(prompts); })
-      .catch((e) => { if (active) setPromptError(message(e)); });
-    return () => { active = false; };
-  }, [settings]);
 
   const runDoctor = async () => {
     setRunningDoctor(true);
@@ -92,126 +87,30 @@ export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onMo
 
   return (
     <>
-      <Section id="sec-mode" title="Mode d'exécution" description="Où les agents travaillent. Le changement s'applique aux prochains lancements.">
-        <div className="flex flex-col gap-gutter-sm">
-          <div role="radiogroup" aria-labelledby="sec-mode" className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
-            <ModeCard
-              mode="local"
-              current={draftMode}
-              disabled={!canEdit}
-              title="Local — worktrees Git"
-              description="L'agent travaille directement dans un worktree dédié sur votre poste."
-              onSelect={onModeSelect}
-            />
-            <ModeCard
-              mode="podman"
-              current={draftMode}
-              disabled={!canEdit}
-              title="Isolé — Podman"
-              description="Exécution confinée dans un conteneur sans racine."
-              onSelect={onModeSelect}
-            />
-          </div>
+      <ProfileEditor settings={settings} draft={draft} tickets={tickets} refreshing={refreshing}
+        canEdit={canEdit} profileId={profileId} onProfileSelect={onProfileSelect}
+        onPromptChange={onPromptChange} onEdit={onEdit} />
 
-          {draftMode === 'local' && (
-            <div className="flex items-start gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-status-attention-bg text-status-attention-fg">
-              <Icon name="warning" className="mt-0.5" />
-              <p className="font-body text-body-sm">
-                L&apos;agent s&apos;exécute sur votre machine dans un worktree par tâche. Les demandes ponctuelles de permission
-                sont autorisées après acceptation du ticket. Relisez toujours le diff avant validation.
-              </p>
-            </div>
-          )}
-        </div>
-      </Section>
-
-      <Section
-        id="sec-profiles"
-        title="Profils d'agents"
-        description="Le profil choisit l’agent. Pour un lancement direct, laissez son prompt vide pour suivre les consignes du projet dont vient le ticket."
-      >
-        <PromptHelp />
-        {promptError && <FeedbackLine feedback={{ type: 'error', message: promptError }} />}
-        {!settings?.profiles.length ? (
-          <p className="font-body text-body-sm text-light-on-surface-variant">Aucun profil configuré.</p>
-        ) : (
-          <ul aria-label="Profils d'agents" className="divide-y divide-light-outline-variant border border-light-outline-variant rounded">
-            {settings.profiles.map((profile) => {
-              const sources = settings.sources.filter((source) =>
-                (source.profile || 'dcode') === profile.id ||
-                source.auto_launch_rules?.some((rule) => rule.profile === profile.id)
-              ).map((source) => source.id);
-              const draftProfile = draftProfiles.find((item) => item?.id === profile.id);
-              const prompt = (draftProfile ?? profile).prompt ?? '';
-              const custom = Boolean(prompt.trim());
-              const canEditPrompt = canEdit && Boolean(draftProfile);
-              const promptId = `profile-prompt-${profile.id}`;
-              return (
-                <li key={profile.id} className="px-gutter-md py-gutter-sm flex flex-col gap-gutter-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-                    <span className="font-mono text-mono-sm text-light-on-surface font-medium">{profile.id}</span>
-                    <span className="font-body text-body-sm text-light-on-surface-variant">
-                      {sources.length ? `Utilisé par : ${sources.join(', ')}` : 'Utilisé par aucune source'}
-                    </span>
-                  </div>
-                  <span className="font-mono text-mono-xs text-light-on-surface-variant break-all">{profile.command.join(' ')}</span>
-                  <Field
-                    id={promptId}
-                    label={`Prompt du profil ${profile.id}`}
-                    hint={custom
-                      ? 'Prompt personnalisé · Ce texte remplace les consignes de la source.'
-                      : sources.length
-                        ? 'Par défaut · Le ticket détermine quelle source fournit le prompt.'
-                        : 'Par défaut · Aucun projet associé. Le prompt dépendra de la source du ticket.'}
-                  >
-                    <textarea
-                      id={promptId}
-                      {...technicalInput}
-                      rows={4}
-                      className={inputClass}
-                      placeholder="Facultatif · Écrivez ici pour remplacer le prompt par défaut"
-                      value={prompt}
-                      disabled={!canEditPrompt}
-                      onChange={(e) => onPromptChange(profile.id, e.target.value)}
-                    />
-                  </Field>
-                  {!custom && sources.map((sourceId) => (
-                    <details key={sourceId} className="font-body text-body-sm">
-                      <summary className="cursor-pointer">Voir le prompt par défaut de {sourceId}</summary>
-                      {Object.hasOwn(workflowPrompts, sourceId) ? (
-                        <>
-                          <pre className="my-gutter-xs whitespace-pre-wrap break-words font-mono text-mono-xs">{workflowPrompts[sourceId]}</pre>
-                          <button
-                            type="button"
-                            disabled={!canEditPrompt}
-                            onClick={() => onPromptChange(profile.id, workflowPrompts[sourceId])}
-                            className={secondaryButton}
-                          >
-                            Personnaliser à partir de ce texte
-                          </button>
-                        </>
-                      ) : <p>Aperçu indisponible. Vérifiez le fichier de la source dans Configuration → Sources.</p>}
-                    </details>
-                  ))}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </Section>
-
-      <Section
-        id="sec-env"
-        title="Environnement d'exécution"
-        description={`Diagnostic du mode enregistré : ${settings?.execution_mode === 'podman' ? 'Isolé — Podman' : 'Local — worktrees Git'}.${
-          dirty ? ' Enregistrez la configuration avant de lancer le diagnostic.' : ''
-        }`}
+      <Section id="sec-mode" title="Exécution" description="Ce mode s’applique aux prochains lancements de tous les profils."
         aside={
           <button type="button" disabled={runningDoctor || dirty || !settings} onClick={runDoctor} className={`shrink-0 ${secondaryButton}`}>
             {runningDoctor ? 'Diagnostic en cours...' : 'Lancer le diagnostic'}
           </button>
         }
       >
+        <div role="radiogroup" aria-labelledby="sec-mode" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <ModeCard mode="local" current={draftMode} disabled={!canEdit} title="Local — worktrees Git"
+            description="Un dossier Git dédié par tâche sur ce poste." onSelect={onModeSelect} />
+          <ModeCard mode="podman" current={draftMode} disabled={!canEdit} title="Isolé — Podman"
+            description="Un conteneur sans privilèges par tâche." onSelect={onModeSelect} />
+        </div>
+        {draftMode === 'local' && (
+          <div className="flex items-start gap-2 text-light-on-surface-variant text-body-sm">
+            <Icon name="warning" size={16} className="mt-0.5 text-status-attention-fg" />
+            <p>En local, les demandes ponctuelles de permission sont accordées automatiquement après acceptation du ticket.</p>
+          </div>
+        )}
+        {dirty && <p className="text-body-sm">Enregistrez la configuration avant de lancer le diagnostic.</p>}
         {doctorError && <FeedbackLine feedback={{ type: 'error', message: doctorError }} />}
 
         {doctor && (
@@ -265,12 +164,38 @@ export function AgentsSection({ settings, draft, draftMode, canEdit, dirty, onMo
           </div>
         )}
 
-        <p className="font-body text-body-sm text-light-on-surface-variant">
-          {settings?.execution_mode === 'podman'
-            ? 'WSL 2 et Podman rootless sur Windows ; Podman rootless sous Linux. Préparation Windows : scripts/bootstrap-wsl.ps1. Images : scripts/build-images.sh.'
-            : 'Git et les commandes ACP des profils doivent être installés localement. Les hooks nécessitent Git Bash sous Windows, ou Bash sous Linux.'}
-        </p>
+        <details className="text-body-sm text-light-on-surface-variant">
+          <summary className="cursor-pointer text-light-primary">Prérequis du mode {draftMode === 'podman' ? 'Podman' : 'local'}</summary>
+          <p className="mt-2">{draftMode === 'podman'
+            ? 'Sous Windows, installez WSL 2 et Podman avec scripts/bootstrap-wsl.ps1. Sous Linux, utilisez Podman sans privilèges. Préparez les images avec scripts/build-images.sh.'
+            : 'Installez Git et les commandes ACP des profils sur votre poste. Les hooks utilisent Git Bash sous Windows et Bash sous Linux.'}</p>
+        </details>
       </Section>
+
+      <details className="rounded-md border border-light-outline-variant bg-light-surface-container-lowest p-5">
+        <summary className="cursor-pointer font-headline text-headline-md">Skills locaux · {Object.keys(catalog).length}</summary>
+        <div className="mt-3 flex flex-col gap-3 text-body-md">
+          <p className="text-light-on-surface-variant">Ajoutez les dossiers contenant SKILL.md, puis sélectionnez les skills dans chaque profil.</p>
+          {Object.entries(catalog).map(([id, directory]) => (
+            <div className="flex items-center justify-between gap-2" key={id}>
+              <code className="break-all">{id} · {directory}</code>
+              <button disabled={!canEdit || !draft || draftProfiles.some(p => p.skills?.includes(id))} className={secondaryButton}
+                onClick={() => draft && onEdit({ ...draft, skills: Object.fromEntries(Object.entries(catalog).filter(([key]) => key !== id)) })}>
+                Retirer {id}
+              </button>
+            </div>
+          ))}
+          <div className="flex flex-wrap gap-2">
+            <input disabled={!canEdit} className={inputClass} aria-label="Identifiant du skill" placeholder="spec-plan" value={skill} onChange={e => setSkill(e.target.value)} />
+            <input disabled={!canEdit} className={inputClass + ' flex-1 min-w-40'} {...technicalInput} aria-label="Dossier du skill" placeholder="Chemin absolu" value={path} onChange={e => setPath(e.target.value)} />
+            <button className={secondaryButton} disabled={!canEdit || !/^[\w-]+$/.test(skill) || skill.startsWith('-') || skill in catalog || !path.trim()}
+              onClick={() => {
+                if (draft) onEdit({ ...draft, skills: { ...catalog, [skill]: path.trim() } });
+                setSkill(''); setPath('');
+              }}>Ajouter le skill</button>
+          </div>
+        </div>
+      </details>
     </>
   );
 }

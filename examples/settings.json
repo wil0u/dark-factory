@@ -1,7 +1,7 @@
 {
   "execution_mode": "local",
   "sources": [
-    {"id": "azure", "workflow": "C:/projects/my-app/WORKFLOW.md", "repository": "C:/projects/my-app", "base_ref": "HEAD", "profile": "dcode"}
+    {"id": "azure", "source_config": "C:/projects/my-app/WORKFLOW.md", "repository": "C:/projects/my-app", "base_ref": "HEAD", "profile": "dcode"}
   ],
   "profiles": [
     {"id": "dcode", "image": "localhost/dark-factory-dcode:0.1.0", "command": ["dcode", "--acp"], "model_arg": ["--model", "{model}"], "models": ["anthropic:claude-sonnet-5"], "default_model": "anthropic:claude-sonnet-5", "secret_env": {"ANTHROPIC_API_KEY": "keyring:anthropic"}, "memory_mb": 4096, "cpus": 2, "pids": 512},

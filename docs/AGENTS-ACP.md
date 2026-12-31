@@ -25,12 +25,12 @@ bloque pas les autres sources. Une vérification indisponible ou un autre agent
 est explicitement indiqué comme « connexion non vérifiée », sans certifier sa connexion.
 Le statut du CLI ne garantit pas les droits, le quota ou la disponibilité du service distant.
 
-Lorsqu’un ticket ou un plan échoue avec `agent_auth_required`, l’interface affiche
+Lorsqu’un ticket échoue avec `agent_auth_required`, l’interface affiche
 une aide en français. Pour une commande Claude ACP reconnue, elle propose la
 commande de connexion correspondant au profil (y compris les chemins Windows),
 un bouton pour la copier et **Vérifier la connexion**. L’utilisateur effectue
 la connexion dans son terminal et son navigateur, puis relance explicitement
-le ticket ou le plan. L’application ne collecte pas ses identifiants et ne lance
+le ticket. L’application ne collecte pas ses identifiants et ne lance
 pas une connexion ou une tâche automatiquement.
 
 Les vérifications sont accessibles via `GET /api/v1/profiles/{id}/authentication`
@@ -45,7 +45,6 @@ faut vérifier les identifiants dans l’environnement isolé.
 
 Le modèle se choisit au lancement, à la reprise et à la correction (sélecteur « Modèle » de la fiche ticket). Sans choix, l’exécution utilise `default_model` du profil (réglable dans la carte de la source, « Modèle par défaut »), sinon le modèle par défaut de l’agent. Une reprise ou une correction garde le modèle de l’exécution précédente, sauf choix contraire.
 
-Un plan a ses propres modèles, distincts de celui de l’implémentation : par exemple un modèle fort pour planifier et un modèle rapide pour coder. Le sélecteur « Modèle du plan » choisit celui de la génération, et une révision garde celui de la génération précédente sauf choix contraire. « Modèle d’implémentation » choisit celui de l’exécution lancée avec le plan. Chaque version du plan garde le modèle qui l’a écrite (aucun pour une version écrite à la main).
 
 Deux façons de transmettre le modèle à l’agent :
 
@@ -60,7 +59,33 @@ Le modèle fait partie de l’accord : il est enregistré dans l’exécution (`
 
 ## Prompt des profils ACP
 
-Dans **Configuration → Agents et exécution**, ouvrez le prompt d’un workflow pour le consulter ou le copier dans le profil. Le champ `profiles[].prompt` remplace le modèle Liquid de la source pour le premier tour d’une exécution et pour le texte de la tâche en planification. Il accepte `issue`, `attempt` et `plan`. Videz le champ pour réutiliser le prompt de chaque source.
+Dans **Configuration → Sources**, chaque fiche affiche le **Prompt de la source**, même quand le profil par défaut le remplace. Vous pouvez le copier et ouvrir le profil associé. Pour changer le texte de la source, modifiez la partie Markdown après le bloc YAML dans le fichier indiqué sur la fiche.
+
+Dans **Agents et exécution**, sélectionnez un profil dans la liste pour modifier ses consignes et choisir ses skills. La liste indique quelles instructions s’appliquent en lancement direct. Vous pouvez changer de profil sans perdre les modifications en cours. **Enregistrer la configuration** enregistre tous les brouillons ensemble.
+
+Dans **Configuration → Agents et exécution**, un profil dont le prompt est vide reprend les instructions de la source du ticket. Si vous remplissez le champ, ce texte remplace celui de la source. Cochez **Inclure les instructions de la source** (`profiles[].inherit_prompt: true`) pour placer les consignes du projet avant celles du profil. Le réglage du profil est partagé par toutes les sources qui l’utilisent.
+
+Dans **Configuration → Workflows**, chaque étape ACP possède son propre réglage `inherit_prompt`, désactivé par défaut. Le prompt de l’étape reste obligatoire.
+
+```yaml
+id: exemple
+steps:
+  implementation:
+    type: acp
+    profile: codex
+    inherit_prompt: true
+    prompt: "Implémente {{ ticket.title }} et résume les modifications."
+```
+
+| Profil avec un prompt personnalisé | Étape ACP | Consignes envoyées dans l’ordre |
+|---|---|---|
+| Décoché ou coché | `inherit_prompt: false` ou absent | Étape |
+| Décoché | `inherit_prompt: true` | Profil → Étape |
+| Coché | `inherit_prompt: true` | Source → Profil → Étape |
+
+Si le prompt du profil est vide et que l’étape hérite du profil, l’agent reçoit la source puis l’étape. Chaque texte Liquid est rendu séparément. La source et le profil utilisent `issue` et `attempt`. L’étape peut aussi utiliser `ticket`, `workspace`, `results` et `steps`. Dark Factory sépare les textes par une ligne vide dans un seul message.
+
+**Prévisualiser le prompt final** utilise le brouillon en cours et la source enregistrée, sans enregistrer ni lancer d’agent. Choisissez un ticket pour remplacer les variables connues lors du premier envoi. Si une étape dépend de résultats, de statuts ou du dossier de travail à venir, son bloc conserve les variables Liquid. Vérifiez que les consignes sont compatibles avant d’activer l’héritage, par exemple pour une étape de revue en lecture seule.
 
 ## Isolation
 

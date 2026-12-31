@@ -79,7 +79,20 @@ export interface RunEvent {
 
 export type WorktreeTarget = 'folder' | 'vscode' | 'zed';
 
+export interface StepArtifact {
+  id?: string;
+  entrypoint?: string;
+  label: string;
+  error?: string;
+  sha256?: string;
+  folder?: boolean;
+}
+
 export interface StepRun {
+  title?: string;
+  approval_id?: string | null;
+  decision?: { decision: 'approve' | 'reject' | 'cancel'; comment?: string | null; at: string } | null;
+  artifacts?: StepArtifact[];
   step_id: string;
   type: string;
   status: string;
@@ -97,6 +110,8 @@ export interface StepRun {
 }
 
 export interface Run {
+  waiting_step?: string;
+  waiting_status?: string;
   workflow_id?: string;
   steps?: StepRun[];
   profile_id?: string;
@@ -124,7 +139,7 @@ export interface Run {
   worktree_targets?: WorktreeTarget[];
   worktree_refreshed_at?: string;
   pull_request?: PullRequest | null;
-  /** The validated plan this run implements, if launched with one. */
+  /** Historical reference, read only. */
   plan_id?: string | null;
   plan_version?: number | null;
   trigger?: 'manual' | 'auto';
@@ -198,10 +213,11 @@ export interface FactoryState {
   layout?: Layout;
   demo: boolean;
   execution_mode: string;
-  counts: { running: number; retrying: number; planning?: number };
+  counts: { running: number; retrying: number };
   last_error: PublicError | null;
   sources: {
     id: string;
+    default_workflow?: string | null;
     user: { id: string; name?: string | null } | null;
     error: PublicError | null;
     kind?: string | null;
@@ -233,9 +249,11 @@ export interface McpServer {
 }
 
 export interface AgentProfile {
+  skills?: string[];
   id: string;
   command: string[];
   prompt?: string | null;
+  inherit_prompt?: boolean;
   mcp_servers?: McpServer[];
   models?: string[];
   default_model?: string | null;
@@ -252,13 +270,15 @@ export interface CreatedTicket {
 }
 
 export interface Settings {
+  skills?: Record<string, string>;
   workflows_yaml?: string;
   execution_mode: ExecutionMode;
   sources: {
     id: string;
-    workflow: string;
+    source_config: string;
     repository: string;
     base_ref?: string;
+    default_workflow?: string | null;
     profile?: string;
     color?: string | null;
     auto_approve_labels?: string[];

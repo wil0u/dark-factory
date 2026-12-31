@@ -1,6 +1,8 @@
 import asyncio
 import time
 
+import pytest
+
 from dark_factory.demo import configure_demo
 from dark_factory.domain import FactoryError, Issue, Settings, Source
 from dark_factory.orchestrator import Orchestrator, safe_error
@@ -560,7 +562,7 @@ async def test_auto_approve_is_tracker_adapter_agnostic(tmp_path):
     demo_source = store.settings().sources[0]
     custom_source = Source(
         id="custom",
-        workflow=demo_source.workflow,
+        source_config=demo_source.source_config,
         repository=demo_source.repository,
         base_ref=demo_source.base_ref,
         profile=demo_source.profile,
@@ -603,6 +605,89 @@ async def test_auto_approve_is_tracker_adapter_agnostic(tmp_path):
         assert store.get("runs", auto_item["run_id"])["trigger"] == "auto"
         assert store.get("runs", auto_item["run_id"])["trigger_label"] == "agent-ready"
         assert manual_item["status"] == "detected" and manual_item["run_id"] is None
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def waiting(engine, run, name):
+    async with asyncio.timeout(10), engine.capacity:
+        await engine.capacity.wait_for(lambda: any(key[:2] == (run["id"], name) for key in engine.approvals))
+        return next(key for key in engine.approvals if key[:2] == (run["id"], name))
+
+
+@pytest.mark.parametrize("quota", ["global", "source", "state"])
+async def test_approval_releases_then_reacquires_slot(tmp_path, quota):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    turns = []
+
+    class Gate(WaitingSession):
+        async def turn(self, prompt):
+            turns.append(prompt)
+            started.set()
+            await release.wait()
+            return "OK"
+
+    store, engine = await setup(tmp_path, Gate)
+    try:
+        limits = engine.sources["demo"]["workflow"].config.agent
+        if quota == "global":
+            engine.settings.max_concurrent_agents = 1
+        elif quota == "source":
+            limits.max_concurrent_agents = 1
+        else:
+            limits.max_concurrent_agents_by_state = {"ready": 1}
+        engine.settings.workflows_yaml = """
+id: checks
+steps:
+  first: {type: approval, title: Review, prompt: 'Check {{ ticket.title }}'}
+  second: {type: approval, title: Confirm, prompt: '{{ results.first.comment }}', depends_on: [first]}
+  work: {type: acp, profile: dcode, prompt: go, depends_on: [second]}
+"""
+        a = await engine.decide("demo:1", "approve", workflow_id="checks")
+        await engine.tick()
+        key = await waiting(engine, a, "first")
+        assert not turns and not engine.occupied
+        await engine.decide_step(*key, "approve", "next")
+        second = await waiting(engine, a, "second")
+        assert store.steps(a["id"])[1]["prompt"] == "next"
+        assert not turns
+        b = await engine.decide("demo:2", "approve")
+        await engine.tick()
+        await asyncio.wait_for(started.wait(), 10)
+        await engine.decide_step(*second, "approve")
+        assert engine.occupied == {b["id"]}
+        assert len(turns) == 1
+        release.set()
+        await settled(engine)
+        assert turns[-1] == "go"
+        assert store.steps(a["id"])[1]["result"]["decision"] == "approve"
+        assert not engine.approvals and not engine.paused
+    finally:
+        await engine.close()
+        store.close()
+
+
+async def test_orphan_approval_and_shutdown(tmp_path):
+    store, engine = await setup(tmp_path)
+    try:
+        engine.settings.workflows_yaml = "id: x\nsteps:\n  a: {type: approval, title: Review, prompt: Check}"
+        run = await engine.decide("demo:1", "approve", workflow_id="x")
+        await engine.tick()
+        await waiting(engine, run, "a")
+        saved = store.get("runs", run["id"])
+        step = store.steps(run["id"])[0]
+        await engine.close()
+        assert not engine.approvals and not engine.paused
+        assert store.steps(run["id"])[0]["status"] == "interrupted"
+        store.put("runs", run["id"], saved)
+        store.save_step(run["id"], step)
+        engine = Orchestrator(store, demo=True, backend=engine.backend)
+        await engine.start()
+        recovered = store.run_with_events(run["id"])
+        assert recovered["status"] == recovered["steps"][0]["status"] == "interrupted"
+        assert not recovered["steps"][0]["approval_id"] and "waiting_step" not in recovered
     finally:
         await engine.close()
         store.close()

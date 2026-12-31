@@ -132,7 +132,7 @@ export default function App() {
   }, [load, showToast]);
 
   const handleDecision = useCallback(
-    async (ticket: Ticket, action: Decision, message = '', model?: string, workflowId?: string, planId?: string) => {
+    async (ticket: Ticket, action: Decision, message = '', model?: string, workflowId?: string) => {
       setBusy(true);
       setError('');
       try {
@@ -141,35 +141,14 @@ export default function App() {
           message,
           model,
           workflow_id: workflowId,
-          plan_id: planId ?? null,
         });
         await load();
         if (['approve', 'resume', 'correct'].includes(action)) setLastLaunchedId(ticket.id);
-        showToast(`${ticket.issue.identifier} : ${planId ? 'Implémentation lancée avec le plan' : DECISION_DONE[action]}`);
+        showToast(`${ticket.issue.identifier} : ${DECISION_DONE[action]}`);
         return true;
       } catch (e) {
         setError(`${ticket.issue.identifier} : ${e instanceof Error ? e.message : String(e)}`);
         return false;
-      } finally {
-        setBusy(false);
-      }
-    },
-    [load, showToast]
-  );
-
-  /** One plan call: reload, confirm, or show the backend's refusal. */
-  const planCall = useCallback(
-    async (label: string, path: string, method: string, body: unknown, done: string): Promise<Plan | null> => {
-      setBusy(true);
-      setError('');
-      try {
-        const plan = await api<Plan>(path, method, body);
-        await load();
-        showToast(`${label} : ${done}`);
-        return plan;
-      } catch (e) {
-        setError(`${label} : ${e instanceof Error ? e.message : String(e)}`);
-        return null;
       } finally {
         setBusy(false);
       }
@@ -190,30 +169,7 @@ export default function App() {
     [load, showToast]
   );
 
-  const planHandlers: PlanHandlers = useMemo(() => {
-    const at = (plan: Plan, action = '') => `/plans/${encodeURIComponent(plan.id)}${action}`;
-    return {
-      generate: async (ticket, model) => {
-        const plan = await planCall(
-          ticket.issue.identifier,
-          `/issues/${encodeURIComponent(ticket.id)}/plans`,
-          'POST',
-          model ? { model } : undefined,
-          'génération du plan lancée'
-        );
-        if (plan) navigate({ view: 'plans', param: plan.id });
-      },
-      edit: async (plan, content) => Boolean(await planCall(plan.identifier, at(plan), 'PUT', { content }, 'nouvelle version enregistrée')),
-      revise: async (plan, comment, model) =>
-        Boolean(await planCall(plan.identifier, at(plan, '/revise'), 'POST', model ? { comment, model } : { comment }, 'révision demandée à l’agent')),
-      validate: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/validate'), 'POST', undefined, 'plan validé')),
-      cancel: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/cancel'), 'POST', undefined, 'génération arrêtée')),
-      publish: async (plan) => Boolean(await planCall(plan.identifier, at(plan, '/publish'), 'POST', undefined, 'plan publié sur le ticket')),
-      workflows: state?.workflows,
-      implement: (ticket, plan, model, workflow) => handleDecision(ticket, 'approve', '', model || undefined, workflow, plan.id),
-      open: (planId) => navigate({ view: 'plans', param: planId }),
-    };
-  }, [planCall, handleDecision, state?.workflows]);
+  const planHandlers: PlanHandlers = useMemo(() => ({ open: (param) => navigate({ view: 'plans', param }) }), []);
   const runningCount = tickets.filter((t) => ACTIVE_STATUSES.includes(t.status)).length;
   const globalExecutionMode = state?.execution_mode || 'local';
   const listProps = {
@@ -238,7 +194,6 @@ export default function App() {
         activeRoute={activeRoute}
         onNavigate={goTo}
         ticketCount={tickets.length}
-        planCount={plans.filter((p) => p.status === 'draft').length}
         runningCount={runningCount}
         demo={Boolean(state?.demo)}
       />

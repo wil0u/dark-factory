@@ -35,11 +35,17 @@ def test_rules_normalize_migrate_and_resolve_without_changing_old_hashes():
         source.resolve_launch(["ready", "legacy"])
     plain = Source(id="a", workflow="w", repository="r")
     assert routing_hash(plain) == digest(
-        plain.model_dump(exclude={"color", "auto_approve_labels", "auto_launch_rules"})
+        {"id": "a", "workflow": "w", "repository": "r", "profile": "dcode", "base_ref": "HEAD"}
     )
     assert routing_hash(source.model_copy(update={"auto_launch_rules": []})) == digest(
-        source.model_dump(exclude={"color", "auto_launch_rules"})
-        | {"auto_approve_labels": source.auto_approve_labels}
+        {
+            "id": "a",
+            "workflow": "w",
+            "repository": "r",
+            "profile": "claude",
+            "base_ref": "HEAD",
+            "auto_approve_labels": source.auto_approve_labels,
+        }
     )
 
 
@@ -103,7 +109,7 @@ def put_plan(store, issue, status, *, created="2026-01-01", plan_id="plan"):
         "issue_id": issue.id,
         "status": status,
         "created_at": created,
-        "issue_fingerprint": issue.plan_fingerprint(),
+        "issue_fingerprint": digest({"title": issue.title, "description": issue.description or ""}),
         "validated_version": 3,
         "versions": [{"number": 3, "content": "Approved exact plan"}],
     }
@@ -119,32 +125,25 @@ async def test_latest_unvalidated_plan_waits_even_when_an_older_plan_is_validate
         put_plan(store, adapter.issues[0], status, created="2026-02-01")
         await engine.auto_approve()
         assert store.all("runs") == []
-        assert (
-            store.get("issues", "demo:1")["auto_launch_status"]["error"]["code"] == "auto_launch_plan_waiting"
-        )
+        assert store.get("issues", "demo:1")["auto_launch_status"]["error"]["code"] == "auto_launch_migration"
         assert not store.consumed_tags("demo", "demo:1")
     finally:
         await engine.close()
         store.close()
 
 
-async def test_validated_plan_used_and_checked_again_at_dispatch(tmp_path):
+async def test_manual_launch_ignores_history_and_legacy_queue_is_stale(tmp_path):
     store, engine, adapter = await tagged(tmp_path)
     try:
-        plan = put_plan(store, adapter.issues[0], "validated")
+        put_plan(store, adapter.issues[0], "validated")
         await engine.auto_approve()
-        run = store.all("runs")[0]
-        assert (run["plan_id"], run["plan_version"], engine.plan_text(run)) == (
-            "plan",
-            3,
-            "Approved exact plan",
-        )
-        plan["status"] = "draft"
-        store.put("plans", "plan", plan)
+        assert not store.all("runs")
+        run = await engine.decide("demo:1", "approve")
+        assert "plan_id" not in run
+        run.update(plan_id="plan", plan_version=3)
+        store.put("runs", run["id"], run)
         await engine.dispatch()
         assert store.get("runs", run["id"])["status"] == "stale"
-        assert not engine.running
-        assert "agent-ready" in adapter.issues[0].labels
     finally:
         await engine.close()
         store.close()
@@ -335,6 +334,38 @@ async def test_internal_correction_keeps_selected_profile_and_automatic_origin(t
         assert correction["profile_id"] == "other" and correction["auto_origin"]
         assert correction["workspace_key"] == run["workspace_key"]
         assert engine.run_profile(correction).id == "other"
+    finally:
+        await engine.close()
+        store.close()
+
+
+@pytest.mark.parametrize("guard", [True, False])
+async def test_migrate_historical_ticket_to_workflow(tmp_path, guard):
+    store, engine, adapter = await tagged(tmp_path)
+    try:
+        put_plan(store, adapter.issues[0], "draft")
+        engine.settings.workflows_yaml = """
+id: guarded
+steps:
+  gate: {type: approval, title: Confirmer, prompt: Relire}
+  work: {type: command, command: [git, status], depends_on: [gate]}
+"""
+        if not guard:
+            engine.settings.workflows_yaml = engine.settings.workflows_yaml.replace("[gate]", "[]")
+        engine.sources["demo"]["source"].auto_launch_rules = [
+            AutoLaunchRule(tag="agent-ready", profile="workflow:guarded")
+        ]
+        await engine.auto_approve()
+        runs = store.all("runs")
+        if guard:
+            assert len(runs) == 1 and runs[0]["workflow_id"] == "guarded"
+            assert engine.approval_matches(runs[0], adapter.issues[0])
+        else:
+            assert not runs
+            assert (
+                store.get("issues", "demo:1")["auto_launch_status"]["error"]["code"]
+                == "auto_launch_migration"
+            )
     finally:
         await engine.close()
         store.close()

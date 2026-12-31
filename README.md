@@ -7,9 +7,9 @@ Dark Factory transforme un ticket en proposition de code à relire. Vous choisis
 ```mermaid
 flowchart LR
   T["Ticket assigné"] --> A{"Votre choix"}
-  A -->|Planifier| P["Relire et valider le plan"]
-  A -->|Accepter| E["Agent ACP"]
-  P --> E
+  A -->|Workflow YAML| P["Étapes et validations humaines"]
+  A -->|Agent direct| E["Agent ACP"]
+  P --> D
   E --> D["Diff et tests"]
   D -->|Corriger| E
   D --> V["Validation locale"]
@@ -41,7 +41,7 @@ Avec le paquet Windows, gardez le dossier complet et lancez `DarkFactory.exe`. R
 | --- | --- |
 | Connecter GitHub, GitLab, Azure DevOps, Excel ou SharePoint | [Choisir une source](docs/SOURCES.md) |
 | Confier une tâche à Claude, dcode, Antigravity ou Pi | [Configurer un agent](docs/AGENTS-ACP.md) |
-| Planifier, corriger ou publier | [Tickets et plans](docs/TICKETS.md) · [Revue et PR](docs/REVUE.md) |
+| Configurer un workflow, corriger ou publier | [Tickets et plans](docs/TICKETS.md) · [Revue et PR](docs/REVUE.md) |
 | Déclencher un profil par tag ou lui donner des outils | [Automatisation](docs/AUTOMATISATION.md) · [MCP](docs/MCP.md) |
 | Contribuer | [Tests et distribution](docs/DEVELOPPEMENT.md) · [API locale](docs/API.md) |
 

@@ -124,7 +124,7 @@ def test_create_writes_workflow_saves_token_and_adds_claude_profile(client, repo
 
 def test_state_keeps_local_repository_when_workflow_cannot_load(client, repo):
     settings = client.post("/api/v1/sources", json=draft(repo)).json()
-    settings["sources"][0]["workflow"] = str(repo / "missing.md")
+    settings["sources"][0]["source_config"] = str(repo / "missing.md")
     assert client.put("/api/v1/settings", json=settings).status_code == 200
     source = client.get("/api/v1/state").json()["sources"][0]
     assert source["error"] and source["kind"] is None
@@ -310,6 +310,11 @@ def test_legacy_stored_settings_without_color_load_cleanly(tmp_path):
     loaded = store.settings()
     assert len(loaded.sources) == 1
     assert loaded.sources[0].id == "old" and loaded.sources[0].color is None
+    assert loaded.sources[0].source_config == "/w/a.md"
+    store.save_settings(loaded)
+    saved = store.db.execute("SELECT value FROM metadata WHERE key='settings'").fetchone()[0]
+    assert '"source_config":"/w/a.md"' in saved and '"workflow":' not in saved
+    assert store.settings() == loaded
     store.close()
 
 
@@ -368,3 +373,17 @@ def test_create_source_persists_and_exposes_auto_approve_labels(client, repo):
     assert settings["sources"][0]["auto_approve_labels"] == ["agent-ready", "auto-fix"]
     state = client.get("/api/v1/state").json()
     assert state["sources"][0]["auto_approve_labels"] == ["agent-ready", "auto-fix"]
+
+
+def test_create_source_with_default_workflow(client, repo):
+    payload = draft(repo, default_workflow="checks")
+    for path in ("/api/v1/sources/check", "/api/v1/sources"):
+        assert client.post(path, json=payload).status_code == 404
+    settings = client.get("/api/v1/settings").json()
+    assert not settings["sources"]
+    settings["workflows_yaml"] = "id: checks\nsteps:\n  status: {type: command, command: [git, status]}"
+    assert client.put("/api/v1/settings", json=settings).status_code == 200
+    created = client.post("/api/v1/sources", json=payload)
+    assert created.status_code == 200, created.text
+    assert client.get("/api/v1/settings").json()["sources"][0]["default_workflow"] == "checks"
+    assert client.get("/api/v1/state").json()["sources"][0]["default_workflow"] == "checks"

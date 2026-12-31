@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from .domain import AgentProfile, FactoryError, Settings, Source, Workspace
-from .execution import process
+from .execution import packaged_cli, process
 
 
 async def configure_demo(store):
@@ -39,7 +39,7 @@ async def configure_demo(store):
     )
     if not store.settings().sources:
         store.save_settings(
-            Settings(sources=[Source(id="demo", workflow=str(workflow), repository=str(repo))])
+            Settings(sources=[Source(id="demo", source_config=str(workflow), repository=str(repo))])
         )
     return DemoBackend(store.directory, repo)
 
@@ -77,16 +77,17 @@ class DemoBackend:
 
     def agent_command(self, name, profile: AgentProfile):
         if getattr(sys, "frozen", False):
-            helper = Path(sys.executable).with_name("DarkFactoryCLI.exe")
+            helper = packaged_cli()
             if not helper.is_file():
-                raise FactoryError(
-                    "demo_helper_missing", "DarkFactoryCLI.exe is required for the packaged demo"
-                )
+                raise FactoryError("demo_helper_missing", f"{helper.name} is required for the packaged demo")
             return [str(helper), "--demo-agent", str(self.names[name])]
         return [sys.executable, "-m", "dark_factory.demo_agent", str(self.names[name])]
 
     async def hook(self, name, script, timeout_ms):
         raise FactoryError("demo_hooks_disabled", "Shell hooks are disabled in demo mode")
+
+    def workspace_path(self, name):
+        return str(self.names[name])
 
     async def file_or_terminal(self, name, data):
         raise FactoryError(

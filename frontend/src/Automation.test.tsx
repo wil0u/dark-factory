@@ -12,7 +12,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 it('migrates historical tags, selects a configured profile, deletes and validates rules', async () => {
   const settings: Settings = {
     execution_mode: 'local', profiles: [{ id: 'claude', command: ['claude-agent-acp'] }, { id: 'reviewer', command: ['claude-agent-acp'] }],
-    sources: [{ id: 'app', repository: '/repo', workflow: '/workflow', profile: 'claude', auto_approve_labels: ['legacy'] }],
+    sources: [{ id: 'app', repository: '/repo', source_config: '/workflow', profile: 'claude', auto_approve_labels: ['legacy'] }],
   };
   const api = vi.spyOn(apiModule, 'api').mockImplementation(async (_path, method, body) => method === 'PUT' ? body : {});
   const state = { sources: [{ id: 'app', forbidden_auto_launch_tags: ['ready'] }] } as FactoryState;
@@ -115,4 +115,19 @@ it('reports a failed terminal launch and allows retrying', async () => {
   await user.click(button);
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByRole('status').textContent).toContain('Zed et terminal de reprise ouverts.');
+});
+
+it('assigns a workflow without replacing the source connection or direct agent', async () => {
+  const settings: Settings = {
+    execution_mode: 'local', profiles: [{ id: 'dev', command: ['dev'] }],
+    sources: [{ id: 'app', repository: '/repo', source_config: '/workflow', profile: 'dev' }],
+  };
+  const api = vi.spyOn(apiModule, 'api').mockImplementation(async (_path, method, body) => method === 'PUT' ? body : {});
+  const state = { sources: [{ id: 'app' }], workflows: ['checks'] } as FactoryState;
+  render(<SourcesSection settings={settings} dirty={false} state={state} tickets={[]} savedSecrets={[]}
+    onSettings={() => {}} onSaved={() => {}} onSecretsChanged={() => {}} />);
+  await userEvent.setup().selectOptions(screen.getByLabelText('Lancement par défaut pour app'), 'checks');
+  expect(api).toHaveBeenCalledWith('/settings', 'PUT', {
+    ...settings, sources: [{ ...settings.sources[0], default_workflow: 'checks' }],
+  });
 });

@@ -33,23 +33,26 @@ def validate_rules(source, tracker, profiles, adapter=None, workflows=()):
         )
     targets = {profile.id for profile in profiles} | {"workflow:" + key for key in workflows}
     for rule in source.launch_rules:
-        if (rule.profile or source.profile) not in targets:
+        if (rule.profile or source.launch_target) not in targets:
             raise FactoryError(
-                "profile_not_found", f"Profil ACP indisponible : {rule.profile or source.profile}"
+                "profile_not_found", f"Cible indisponible : {rule.profile or source.launch_target}"
             )
 
 
-def latest_plan(engine, issue):
-    plans = engine.planner.list(issue.id)
-    if not plans:
-        return None
-    plan = max(plans, key=lambda p: p.get("created_at", ""))
-    if plan["status"] != "validated" or plan["issue_fingerprint"] != issue.plan_fingerprint():
-        raise FactoryError(
-            "auto_launch_plan_waiting", f"En attente de validation du dernier plan ({plan['status']})."
-        )
-    engine.planner.approved(plan["id"], issue.id)
-    return plan["id"]
+def check_migration(engine, issue, target):
+    if not engine.plan_history.list(issue.id):
+        return
+    flow = (
+        engine.settings.workflows.get(target.removeprefix("workflow:"))
+        if target.startswith("workflow:")
+        else None
+    )
+    if flow and all(s.type == "approval" and not s.when for s in flow.steps.values() if not s.depends_on):
+        return
+    raise FactoryError(
+        "auto_launch_migration",
+        "Ancien plan lié. Migrez la règle vers un workflow commençant par une validation ou lancez manuellement.",
+    )
 
 
 def failure(previous, key, exc):
@@ -99,9 +102,9 @@ async def auto_approve(engine):
                 issue.fingerprint(),
                 workflow.hash,
                 engine.settings.workflows_yaml,
-                source.model_dump(),
+                source.fingerprint_data(),
                 [p.model_dump() for p in engine.settings.profiles],
-                engine.planner.list(issue.id),
+                bool(engine.plan_history.list(issue.id)),
             ]
         )
         prior = item.get("auto_launch_status")
@@ -120,9 +123,8 @@ async def auto_approve(engine):
                 engine.settings.workflows,
             )
             profile_id, tags = source.resolve_launch(issue.labels)
-            plan_id = latest_plan(engine, issue)
             await engine._queue_run_locked(
-                item, "approve", trigger="auto", trigger_label=tags[0], profile_id=profile_id, plan_id=plan_id
+                item, "approve", trigger="auto", trigger_label=tags[0], profile_id=profile_id
             )
         except Exception as exc:
             status = failure(prior, key, exc)

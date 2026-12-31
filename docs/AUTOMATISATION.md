@@ -36,13 +36,13 @@ Dans **Configuration › Sources › Démarrage auto**, associer des tags libres
 }
 ```
 
-`profile: null` choisit le profil de la source, avec son modèle par défaut et ses serveurs MCP. `auto_approve_labels` et l’option CLI `--auto-approve-label` restent acceptés : leurs tags utilisent ce profil par défaut. L’éditeur migre vers `auto_launch_rules` en vidant l’ancienne liste et sans dupliquer les tags. Les anciennes empreintes d’approbation restent reconnues.
+`profile: null` utilise le workflow par défaut de la source, ou son profil si aucun workflow n’est sélectionné. `auto_approve_labels` et l’option CLI `--auto-approve-label` suivent également ce choix. L’éditeur migre vers `auto_launch_rules` en vidant l’ancienne liste et sans dupliquer les tags. Les anciennes empreintes d’approbation restent reconnues.
 
 ## Conditions de lancement
 
 - Correspondance exacte, insensible à la casse et aux espaces périphériques ; pas de virgule ni de joker, 100 caractères par tag, 20 règles au maximum. Plusieurs tags vers un même profil produisent une seule exécution. Des profils différents bloquent le lancement avec une erreur explicite. Un profil absent est une erreur de configuration.
 - Le ticket doit être assigné au compte de la source, visible, éligible et sans conflit de routage. Une décision **Ignorer** est conservée. Les limites de concurrence et les priorités s’appliquent normalement.
-- Sans plan, l’exécution est directe. Sinon, le dernier plan créé doit être validé et correspondre au titre et à la description actuels ; un brouillon, une génération en cours, un plan obsolète ou en échec bloque l’automatisation. Version et contenu sont vérifiés de nouveau au démarrage.
+- Sur un ticket ayant un historique de plans, une règle automatique doit cibler un workflow dont chaque étape initiale est un `approval` inconditionnel. Ajoutez cet accord en tête, puis faites dépendre les premières étapes de cet accord. Sinon, lancez manuellement. Sans historique, les profils et workflows directs restent disponibles.
 - Les tags ajoutés automatiquement par une source, ses colonnes GitLab actives, les labels du périmètre du board GitLab et `required_labels` ne peuvent pas servir de déclencheurs. Une configuration historique incompatible suspend son automatisation et affiche un avertissement, sans empêcher les actions manuelles.
 
 ## Retrait et nouvelles tentatives

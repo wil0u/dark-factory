@@ -6,6 +6,8 @@ import * as apiModule from './api';
 import { safeUrl } from './api';
 import { TicketDetailPanel } from './components/TicketDetailPanel';
 import { LayoutProvider } from './components/Layout';
+import { MobileNav, Sidebar } from './components/Sidebar';
+import { TicketPlanRow } from './components/ticket/TicketPlanRow';
 import type { DetailTab, Run, Ticket } from './types/factory';
 import { activityEntries, agentPlan, parseUnifiedDiff } from './utils/formatters';
 import { githubRepository, sourceId } from './components/AddSourceForm';
@@ -202,6 +204,15 @@ describe('human decision surface', () => {
     expect(document.querySelector('script')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: /Accepter et lancer/ }));
     expect(onDecision).toHaveBeenCalledWith(ticket, 'approve', undefined);
+  });
+
+  it('preselects the source workflow and allows an explicit direct launch', async () => {
+    const panel = renderPanel({ workflows: ['development'], defaultWorkflow: 'development' });
+    const picker = screen.getByLabelText('Mode de lancement') as HTMLSelectElement;
+    expect(picker.value).toBe('development');
+    await userEvent.selectOptions(picker, '');
+    await userEvent.click(screen.getByRole('button', { name: /Accepter et lancer/ }));
+    expect(panel.onDecision).toHaveBeenCalledWith(ticket, 'approve', undefined, undefined, '');
   });
 
   it('launches a named workflow and shows step details in the execution panel', async () => {
@@ -497,7 +508,7 @@ describe('add source form', () => {
   it('checks the connection, then adds the source without exposing the token', async () => {
     const created = {
       ...empty,
-      sources: [{ id: 'source-ci', workflow: '/data/workflows/source-ci.md', repository: '/w/source-ci', profile: 'claude' }],
+      sources: [{ id: 'source-ci', source_config: '/data/workflows/source-ci.md', repository: '/w/source-ci', profile: 'claude' }],
       profiles: [{ id: 'claude', command: ['claude-agent-acp'] }],
     };
     const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => {
@@ -572,8 +583,8 @@ describe('connected sources', () => {
   const settings = {
     execution_mode: 'local',
     sources: [
-      { id: 'source-ci', workflow: '/data/workflows/source-ci.md', repository: '/w/source-ci', base_ref: 'dev', profile: 'claude' },
-      { id: 'other', workflow: '/w/other/WORKFLOW.md', repository: '/w/other' },
+      { id: 'source-ci', source_config: '/data/workflows/source-ci.md', repository: '/w/source-ci', base_ref: 'dev', profile: 'claude' },
+      { id: 'other', source_config: '/w/other/WORKFLOW.md', repository: '/w/other' },
     ],
     profiles: [],
   };
@@ -1250,6 +1261,17 @@ describe('unsaved configuration', () => {
     expect(editor.value).toBe('# brouillon');
   });
 
+  it('selects a permanent skill from the local catalog', async () => {
+    const initial = { skills: { guide: '/tmp/guide' }, sources: [], profiles: [{ id: 'codex', command: ['codex-acp'] }] };
+    vi.spyOn(apiModule, 'api').mockImplementation(async path => path === '/settings' ? initial : {});
+    const user = userEvent.setup();
+    render(<ConfigurationView section="agents" state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+    const toggle = await screen.findByLabelText('Skill guide · codex') as HTMLInputElement;
+    await user.click(toggle);
+    expect(toggle.checked).toBe(true);
+    expect((screen.getByText('Retirer guide') as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('uses the source prompt as a starting point for a profile override', async () => {
     const initial = {
       execution_mode: 'local',
@@ -1301,7 +1323,8 @@ describe('unsaved configuration', () => {
     const user = userEvent.setup();
     render(<ConfigurationView section="agents" state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
     const profiles = await screen.findByRole('list', { name: "Profils d'agents" });
-    expect(profiles.textContent).toContain('dcode --acp');
+    expect(within(profiles).getByRole('button', { name: 'dcode' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('dcode --acp')).toBeTruthy();
     await user.click(screen.getByRole('radio', { name: /Isolé — Podman/ }));
     await user.click(screen.getByRole('button', { name: 'Annuler les modifications' }));
     expect(screen.queryByText('Modifications non enregistrées')).toBeNull();
@@ -1329,20 +1352,27 @@ const plan: Plan = {
   updated_at: '2026-12-15T10:05:00Z',
 };
 
-function planHandlers(): PlanHandlers {
-  return {
-    generate: vi.fn(async () => undefined),
-    edit: vi.fn(async () => true),
-    revise: vi.fn(async () => true),
-    validate: vi.fn(async () => true),
-    cancel: vi.fn(async () => true),
-    publish: vi.fn(async () => true),
-    implement: vi.fn(async () => true),
-    open: vi.fn(),
-  };
-}
-
+function planHandlers(): PlanHandlers { return {open: vi.fn()}; }
 describe('plans', () => {
+  it('keeps historical plans accessible from tickets and out of both navigation menus', async () => {
+    const handlers = planHandlers();
+    const nav = { activeRoute: 'tickets' as const, onNavigate: vi.fn(), runningCount: 0 };
+    render(
+      <>
+        <Sidebar {...nav} ticketCount={1} demo={false} />
+        <MobileNav {...nav} />
+        <TicketPlanRow ticket={ticket} plans={[plan]} handlers={handlers} />
+      </>
+    );
+    for (const name of ['Navigation principale', 'Navigation mobile']) {
+      const menu = within(screen.getByRole('navigation', { name }));
+      expect(menu.queryByRole('button', { name: /^Plans\b/ })).toBeNull();
+      expect(menu.getByRole('button', { name: /Exécutions/ })).toBeTruthy();
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Voir le plan historique' }));
+    expect(handlers.open).toHaveBeenCalledWith(plan.id);
+  });
+
   it('renders Markdown as elements, never as HTML or executable links', () => {
     render(<Markdown text={'# Titre\n\n- [x] **fait** <img src=x onerror=alert(1)>\n- `code`\n\n[lien](javascript:alert(1)) [doc](https://example.com)\n\n```\n<script>x()</script>\n```'} />);
     expect(screen.getByRole('heading', { name: 'Titre' })).toBeTruthy();
@@ -1365,107 +1395,17 @@ describe('plans', () => {
     expect(lineDiff('', 'a')).toEqual([{ type: 'add', content: '+a' }]);
   });
 
-  it('edits, revises and validates a draft, and shows its history', async () => {
-    const handlers = planHandlers();
-    render(<PlanDetailPanel plan={plan} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
-    expect(screen.getByText(/Version 2 · rédigée par l'agent/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Implémenter/ })).toBeNull();
-
-    await userEvent.click(screen.getByRole('tab', { name: 'Modifier' }));
-    const save = screen.getByRole('button', { name: /Enregistrer une nouvelle version/ }) as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
-    await userEvent.type(screen.getByLabelText('Markdown'), '\n3. Documenter');
-    await userEvent.click(save);
-    expect(handlers.edit).toHaveBeenCalledWith(plan, '## Étapes\n\n1. Lire\n2. Tester\n3. Documenter');
-
-    await userEvent.type(screen.getByLabelText("Commentaires pour l'agent"), 'Plus court');
-    await userEvent.click(screen.getByRole('button', { name: /Demander une révision/ }));
-    expect(handlers.revise).toHaveBeenCalledWith(plan, 'Plus court', '');
-
-    await userEvent.click(screen.getByRole('button', { name: /Valider le plan/ }));
-    expect(handlers.validate).toHaveBeenCalledWith(plan);
-
-    await userEvent.click(screen.getByRole('tab', { name: 'Historique' }));
-    expect(screen.getByText('Changements depuis la version 1')).toBeTruthy();
-    expect(screen.getByText('+2. Tester')).toBeTruthy();
-    expect(screen.getByText(/Commentaires : Ajoute les tests/)).toBeTruthy();
+  it('keeps older versions read-only', async () => {
+    vi.spyOn(apiModule, 'api').mockResolvedValue({events: []});
+    render(<PlanDetailPanel plan={plan} ticket={ticket} busy={false} handlers={planHandlers()} onOpenTicket={() => {}} />);
+    expect(screen.queryByText("Modifier")).toBeNull();
+    await userEvent.click(screen.getByText("Historique"));
+    expect(screen.getByText(/Version 1 ·/)).toBeTruthy();
   });
-
-  it('implements a validated plan only for a launchable ticket, and stops a generation', async () => {
-    const handlers = planHandlers();
-    const validated = { ...plan, status: 'validated', validated_version: 2 };
-    const { rerender } = render(<PlanDetailPanel plan={validated} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
-    await userEvent.click(screen.getByRole('button', { name: /Implémenter avec ce plan/ }));
-    expect(handlers.implement).toHaveBeenCalledWith(ticket, validated, '');
-
-    rerender(<PlanDetailPanel plan={validated} ticket={{ ...ticket, status: 'running' }} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
-    expect((screen.getByRole('button', { name: /Implémenter avec ce plan/ }) as HTMLButtonElement).disabled).toBe(true);
-
-    const generating = { ...plan, status: 'generating', generation: { comment: '', started_at: '2026-12-15T10:06:00Z' } };
-    rerender(<PlanDetailPanel plan={generating} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
-    await userEvent.click(screen.getByRole('button', { name: /Arrêter la génération/ }));
-    expect(handlers.cancel).toHaveBeenCalledWith(generating);
-  });
-
-  it('shows progress and the agent activity while a plan is generated', async () => {
-    const events = [
-      { at: '2026-12-15T10:06:00Z', event: 'generation_started', revision: false },
-      { at: '2026-12-15T10:06:01Z', event: 'preparing_workspace' },
-      { at: '2026-12-15T10:06:05Z', event: 'agent_update', data: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read README.md' } },
-    ];
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ...plan, events }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    vi.stubGlobal('fetch', fetchMock);
-    try {
-      const generating = { ...plan, versions: [], status: 'generating', generation: { comment: '', started_at: '2026-12-15T10:06:00Z' } };
-      render(<PlanDetailPanel plan={generating} ticket={ticket} busy={false} handlers={planHandlers()} onOpenTicket={() => {}} />);
-      expect(screen.getByRole('status').textContent).toMatch(/L’agent rédige le plan/);
-      expect(await screen.findByText('Read README.md')).toBeTruthy();
-      expect(screen.getByText('Préparation de l’espace de travail')).toBeTruthy();
-      await userEvent.click(screen.getByRole('tab', { name: 'Journal' }));
-      expect(screen.getByText('Génération du plan lancée')).toBeTruthy();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('generates or implements a plan from the ticket detail', async () => {
-    const handlers = planHandlers();
-    const { rerender } = renderPanel({ plans: [], planHandlers: handlers });
-    await userEvent.click(screen.getByRole('button', { name: 'Générer un plan' }));
-    expect(handlers.generate).toHaveBeenCalledWith(ticket, '');
-
-    const validated = { ...plan, status: 'validated', validated_version: 2 };
-    rerender(
-      <TicketDetailPanel ticket={ticket} activeTab="ticket" onTabChange={() => {}} globalExecutionMode="local" variant="tickets" busy={false} onDecision={vi.fn()} plans={[plan, validated]} planHandlers={handlers} />
-    );
-    expect(screen.getByText('Plan validé (version 2).')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: /Implémenter avec ce plan/ }));
-    expect(handlers.implement).toHaveBeenCalledWith(ticket, validated, '');
-    await userEvent.click(screen.getByRole('button', { name: 'Voir le plan' }));
-    expect(handlers.open).toHaveBeenCalledWith('plan1');
-  });
-
   it('has its own route', () => {
     expect(parseRoute('#/plans/plan1')).toEqual({ view: 'plans', param: 'plan1' });
   });
 
-  it('publishes the plan on its ticket, once per version', async () => {
-    const handlers = planHandlers();
-    const { rerender } = render(<PlanDetailPanel plan={plan} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
-    expect(screen.getByText(/la version actuelle \(2\)/)).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: 'Publier sur le ticket' }));
-    expect(handlers.publish).toHaveBeenCalledWith(plan);
-
-    const published = { ...plan, published: { version: 2, validated: false, url: 'https://example.com/tickets/1#c1', published_at: '2026-12-15T10:07:00Z' } };
-    rerender(<PlanDetailPanel plan={published} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
-    expect(screen.getByRole('link', { name: 'voir le commentaire' }).getAttribute('href')).toBe('https://example.com/tickets/1#c1');
-    expect((screen.getByRole('button', { name: 'Publier à nouveau' }) as HTMLButtonElement).disabled).toBe(true);
-
-    // Validated afterwards: the validated version is not published yet.
-    rerender(<PlanDetailPanel plan={{ ...published, status: 'validated', validated_version: 2 }} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
-    expect(screen.getByText(/une version plus récente n’est pas publiée/)).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Publier à nouveau' }) as HTMLButtonElement).disabled).toBe(false);
-  });
 });
 
 describe('MCP configuration', () => {
@@ -1590,38 +1530,6 @@ describe('model choice', () => {
     expect(onDecision).toHaveBeenCalledWith(reviewing, 'correct', 'Plus court', 'demo-standard');
   });
 
-  it('chooses a model for each step of a plan', async () => {
-    serveModels();
-    const handlers = planHandlers();
-    const written = { ...plan, model: 'demo-standard', versions: plan.versions.map((v) => ({ ...v, model: 'demo-standard' })) };
-    const { unmount } = render(<PlanDetailPanel plan={written} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
-    expect(screen.getByText(/rédigée par l'agent \(demo-standard\)/)).toBeTruthy();
-    const revision = (await screen.findByLabelText('Modèle')) as HTMLSelectElement;
-    expect(revision.options[0].textContent).toBe('Comme la génération précédente (demo-standard)');
-    await userEvent.selectOptions(revision, 'demo-rapide');
-    await userEvent.type(screen.getByLabelText("Commentaires pour l'agent"), 'Plus court');
-    await userEvent.click(screen.getByRole('button', { name: /Demander une révision/ }));
-    expect(handlers.revise).toHaveBeenCalledWith(written, 'Plus court', 'demo-rapide');
-    unmount();
-
-    const validated = { ...written, status: 'validated', validated_version: 2 };
-    render(<PlanDetailPanel plan={validated} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
-    const implementation = (await screen.findByLabelText('Modèle d’implémentation')) as HTMLSelectElement;
-    expect(implementation.options[0].textContent).toBe('Par défaut de l’agent (demo-standard)');
-    await userEvent.selectOptions(implementation, 'demo-rapide');
-    await userEvent.click(screen.getByRole('button', { name: /Implémenter avec ce plan/ }));
-    expect(handlers.implement).toHaveBeenCalledWith(ticket, validated, 'demo-rapide');
-  });
-
-  it('chooses the planning model from the ticket detail', async () => {
-    serveModels();
-    const handlers = planHandlers();
-    renderPanel({ plans: [], planHandlers: handlers });
-    await userEvent.selectOptions(await screen.findByLabelText('Modèle du plan'), 'demo-rapide');
-    await userEvent.click(screen.getByRole('button', { name: 'Générer un plan' }));
-    expect(handlers.generate).toHaveBeenCalledWith(ticket, 'demo-rapide');
-  });
-
   it('hides the selector when the agent cannot change models', async () => {
     const api = serveModels({ ...models, selection: 'none', models: [] });
     renderPanel();
@@ -1659,7 +1567,6 @@ describe('agent connection recovery', () => {
     render(<PlanDetailPanel plan={failed} ticket={ticket} busy={false} handlers={handlers} onOpenTicket={() => {}} />);
     expect(await screen.findByText(connection.login_command)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Vérifier la connexion' })).toBeTruthy();
-    expect(handlers.generate).not.toHaveBeenCalled();
   });
 });
 
@@ -1714,7 +1621,7 @@ describe('auto-approve labels', () => {
     sources: [
       {
         id: 'source-ci',
-        workflow: '/data/workflows/source-ci.md',
+        source_config: '/data/workflows/source-ci.md',
         repository: '/w/source-ci',
         base_ref: 'dev',
         profile: 'claude',
@@ -1748,7 +1655,7 @@ describe('auto-approve labels', () => {
     ] };
     const created = {
       ...empty,
-      sources: [{ id: 'source-ci', workflow: '/w.md', repository: '/w/source-ci', auto_approve_labels: ['agent-ready'] }],
+      sources: [{ id: 'source-ci', source_config: '/w.md', repository: '/w/source-ci', auto_approve_labels: ['agent-ready'] }],
     };
     const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path: string) => {
       if (path === '/settings') return empty;
@@ -1826,4 +1733,161 @@ describe('auto-approve labels', () => {
     render(<CreateTicketForm sources={state.sources} onCreated={vi.fn()} onClose={() => {}} />);
     expect(screen.getByText(/Démarrage automatique actif pour : agent-ready/)).toBeTruthy();
   });
+});
+
+it('opens, expands and closes a Markdown snapshot', async () => {
+  const { Documents } = await import('./components/ticket/Documents');
+  vi.spyOn(apiModule, 'api').mockResolvedValue({ files: { 'guide.md': btoa('# Guide') } });
+  render(<Documents runId="r" items={[{ id: 'key', label: 'Plan', entrypoint: 'guide.md' }]} />);
+  fireEvent.click(screen.getByText('Ouvrir'));
+  expect(await screen.findByRole('heading', { name: 'Guide' })).toBeTruthy();
+  fireEvent.click(screen.getByText('Agrandir'));
+  expect(screen.getByText('Réduire')).toBeTruthy();
+  expect(screen.getByText('Télécharger').getAttribute('href')).toBe('/api/v1/runs/r/documents/key?download=true');
+  fireEvent.click(screen.getByText('Retour'));
+  expect(screen.queryByText('Guide')).toBeNull();
+});
+
+it('limits HTML to internal anchors and bundled resources', async () => {
+  const { report } = await import('./components/ticket/report');
+  const html = await report({
+    'index.html': btoa('<meta http-equiv=refresh content="0;url=/api/v1"><script>fetch("/api/v1")</script><form action="/api/v1"></form><img src="/api/v1" onerror="alert(1)"><a target="_top" href="next.html#here">go</a><a href="/api/v1">bad</a>'),
+    'next.html': btoa('<p id="here">text</p>'),
+  }, 'index.html');
+  expect(html).toContain('href="#target0"');
+  expect(html).toContain("default-src 'none'");
+  expect(html).not.toMatch(/api\/v1|<script|<form|onerror|_top/);
+});
+
+it('binds a single operator decision to the current approval and hides interrupted actions', async () => {
+  const { PendingApproval } = await import('./components/ticket/WorkflowSteps');
+  const step = {
+    step_id: 'check', type: 'approval', approval_id: 'current', status: 'waiting_approval', title: 'Risques',
+    prompt: '# Lire avant accord', inputs: {}, result: null, logs: [], artifacts: [{ label: 'Dossier', id: 'key', entrypoint: 'a.md' }],
+  };
+  const current = { ...run, id: 'active', status: 'running', steps: [step] };
+  const api = vi.spyOn(apiModule, 'api').mockResolvedValue({});
+  const reload = vi.fn();
+  const view = render(<PendingApproval run={current} reload={reload} />);
+  expect(screen.getByRole('heading', { name: 'Lire avant accord' })).toBeTruthy();
+  expect(screen.getByText('Dossier')).toBeTruthy();
+  expect((screen.getByText('Refuser') as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'à revoir' } });
+  fireEvent.click(screen.getByText('Refuser'));
+  fireEvent.click(screen.getByText('Approuver l’étape'));
+  await waitFor(() => expect(reload).toHaveBeenCalledOnce());
+  expect(api).toHaveBeenCalledOnce();
+  expect(api).toHaveBeenCalledWith('/runs/active/steps/check/decision', 'POST',
+    { action: 'reject', comment: 'à revoir', approval_id: 'current' });
+  view.rerender(<PendingApproval run={{ ...current, status: 'interrupted' }} reload={reload} />);
+  expect(screen.queryByText('Approuver l’étape')).toBeNull();
+});
+
+it('previews profile inheritance from the draft, switches ticket and saves the option', async () => {
+  const initial = {
+    sources: [{ id: 'demo', profile: 'codex' }, { id: 'other' }],
+    profiles: [{ id: 'codex', command: ['codex-acp'], prompt: 'Relire' }],
+  };
+  const api = vi.spyOn(apiModule, 'api').mockImplementation(async (path, method, body) => {
+    if (path === '/settings') return method === 'PUT' ? body : initial;
+    if (path === '/prompt-preview') {
+      const request = body as { issue_id?: string; source_id: string };
+      return [{ profile: 'codex', parts: { source: request.issue_id ? 'Une demande' : request.source_id, profile: 'Relire' } }];
+    }
+    return [];
+  });
+  const user = userEvent.setup();
+  render(<ConfigurationView section="agents" tickets={[ticket]} state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+  const checkbox = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Inclure les instructions de la source' });
+  expect(checkbox.checked).toBe(false);
+  await user.click(checkbox);
+  await user.click(screen.getByRole('button', { name: 'Prévisualiser le prompt final' }));
+  expect(await screen.findByText('Profil · codex')).toBeTruthy();
+  expect(api).toHaveBeenCalledWith('/prompt-preview', 'POST', expect.objectContaining({
+    source_id: 'demo', profile_id: 'codex',
+    draft: expect.objectContaining({ profiles: [{ ...initial.profiles[0], inherit_prompt: true }] }),
+  }));
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Ticket' }), ticket.id);
+  expect(await screen.findByText('Une demande')).toBeTruthy();
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Source' }), 'other');
+  expect(await screen.findByText('Source · other')).toBeTruthy();
+  expect(screen.queryByText('Une demande')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Enregistrer la configuration' }));
+  expect(api).toHaveBeenCalledWith('/settings', 'PUT', {
+    ...initial, profiles: [{ ...initial.profiles[0], inherit_prompt: true }],
+  });
+});
+
+it('previews each workflow step without launching the workflow', async () => {
+  const api = vi.spyOn(apiModule, 'api').mockImplementation(async path => {
+    if (path === '/settings') return { sources: [{ id: 'demo' }], profiles: [], workflows_yaml: '' };
+    if (path === '/prompt-preview') return [
+      { workflow: 'dev', step: 'plan', profile: 'codex', parts: { step: 'Planifier' } },
+      { workflow: 'dev', step: 'code', profile: 'codex', parts: { source: 'Projet', step: '{{ results.plan }}' }, deferred: true },
+    ];
+    return [];
+  });
+  const user = userEvent.setup();
+  render(<ConfigurationView section="workflows" tickets={[ticket]} state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+  const preview = await screen.findByRole('button', { name: 'Prévisualiser le prompt final' });
+  fireEvent.change(screen.getByLabelText('Workflows YAML'), { target: { value: 'id: dev' } });
+  await user.click(preview);
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Ticket' }), ticket.id);
+  const steps = await screen.findByRole('combobox', { name: 'Workflow et étape' });
+  expect(api).toHaveBeenCalledWith('/prompt-preview', 'POST', expect.objectContaining({
+    draft: expect.objectContaining({ workflows_yaml: 'id: dev' }),
+  }));
+  await user.selectOptions(steps, 'dev · code');
+  expect(screen.getByText('Source · demo')).toBeTruthy();
+  expect(screen.getByText(/L’étape dépend/)).toBeTruthy();
+  expect(screen.getByText('Étape · code')).toBeTruthy();
+});
+
+it('shows each source prompt even with a custom profile and opens that profile without losing edits', async () => {
+  const initial = {
+    sources: [{ id: 'alpha', profile: 'first' }, { id: 'beta', profile: 'other' }],
+    profiles: [
+      { id: 'first', command: ['agent'] },
+      { id: 'other', command: ['agent'], prompt: 'Revue' },
+    ],
+  };
+  const prompts = { alpha: 'Code {{ issue.title }}', beta: 'Projet beta' };
+  const api = vi.spyOn(apiModule, 'api').mockImplementation(async path => {
+    if (path === '/workflow-prompts') return prompts;
+    if (path === '/settings') return initial;
+    return [];
+  });
+  const user = userEvent.setup();
+  render(<ConfigurationView state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+  const beta = within(await screen.findByRole('listitem', { name: 'beta' }));
+  expect(await beta.findByText(prompts.beta)).toBeTruthy();
+  expect(beta.queryByText(prompts.alpha)).toBeNull();
+  expect(beta.getByText(/remplace ce prompt/)).toBeTruthy();
+  await user.click(beta.getByRole('button', { name: 'Copier' }));
+  expect(await navigator.clipboard.readText()).toBe(prompts.beta);
+  await user.click(beta.getByRole('button', { name: 'Voir le profil other →' }));
+  const editor = await screen.findByLabelText('Prompt du profil other');
+  expect(screen.queryByLabelText('Prompt du profil first')).toBeNull();
+  await user.type(editor, ' qualité');
+  await user.click(screen.getByRole('button', { name: 'first' }));
+  expect(screen.getByLabelText('Prompt du profil first')).toHaveProperty('value', '');
+  await user.click(screen.getByRole('button', { name: 'other · Modifié' }));
+  expect(screen.getByLabelText('Prompt du profil other')).toHaveProperty('value', 'Revue qualité');
+  expect(api).not.toHaveBeenCalledWith('/settings', 'PUT', expect.anything());
+});
+
+it('navigates the YAML outline and appends an example without rewriting existing workflows', async () => {
+  const original = '# conserver\nid: livraison\nsteps:\n  bilan: {type: command, command: [ls]}';
+  vi.spyOn(apiModule, 'api').mockImplementation(async path => path === '/settings'
+    ? { profiles: [{ id: 'dev' }], sources: [], workflows_yaml: original } : []);
+  const user = userEvent.setup();
+  render(<ConfigurationView section="workflows" state={null} onSaved={() => {}} onRefresh={() => {}} isRefreshing={false} />);
+  const editor = await screen.findByDisplayValue<HTMLTextAreaElement>(/conserver id: livraison/);
+  await user.click(await screen.findByRole('button', { name: /bilan/ }));
+  expect(editor.value.slice(editor.selectionStart, editor.selectionEnd)).toBe('bilan');
+  await user.click(screen.getByRole('button', { name: /Ajouter un exemple/ }));
+  expect(editor.value).toContain(original + '\n---\nid: livraison-2');
+  expect(await screen.findByText('Après implementation')).toBeTruthy();
+  fireEvent.change(editor, { target: { value: 'id: [broken' } });
+  expect(await screen.findByText(/YAML|sequence/i, { selector: 'pre[role="status"]' })).toBeTruthy();
 });

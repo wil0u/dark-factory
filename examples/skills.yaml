@@ -1,0 +1,7 @@
+id: exemple-skills
+steps:
+  analyse:
+    type: acp
+    profile: codex
+    skills: [spec-plan]
+    prompt: "Utilise le skill spec-plan pour analyser {{ ticket.title }}."

@@ -14,14 +14,27 @@ class LocalAgent(Agent):
         self.conn = conn
 
     async def initialize(self, protocol_version, **kwargs):
+        if "--skills" in sys.argv:
+            return InitializeResponse(
+                protocol_version=1, agent_capabilities={"sessionCapabilities": {"additionalDirectories": {}}}
+            )
         return InitializeResponse(protocol_version=1)
 
     async def new_session(self, cwd, **kwargs):
+        self.extra = kwargs.get("additional_directories")
         self.root = Path(cwd)
         assert self.root.resolve() == Path.cwd()
         return NewSessionResponse(session_id="local-real-acp")
 
     async def prompt(self, session_id, prompt, **kwargs):
+        if "--skills" in sys.argv:
+            (root,) = self.extra
+            path = Path(root) / ".agents/skills"
+            content = "".join((folder / "resource").read_text() for folder in sorted(path.iterdir()))
+            await self.conn.session_update(
+                session_id, AgentMessageChunk(content=TextContentBlock(text=content))
+            )
+            return PromptResponse(stop_reason="end_turn")
         permission = await self.conn.request_permission(
             session_id,
             ToolCallProgress(tool_call_id="edit"),

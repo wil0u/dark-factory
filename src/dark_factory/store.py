@@ -217,7 +217,8 @@ class Store:
 
     def interrupt_steps(self, run_id):
         for step in self.steps(run_id):
-            if step["status"] in {"running", "pending"}:
+            if step["status"] in {"running", "pending", "waiting_approval", "waiting_capacity"}:
+                step["approval_id"] = None
                 step.update(status="interrupted", error="Host restarted")
                 self.save_step(run_id, step)
 

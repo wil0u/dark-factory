@@ -1,8 +1,9 @@
+import { SourcePrompt, useSourcePrompts } from './SourcePrompt';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { api } from '../../api';
 import { AddSourceForm, agentOptions, BUILTIN_AGENTS, technicalInput, type BuiltInAgentId } from '../../components/AddSourceForm';
 import { Icon } from '../../components/Icon';
-import { useSourceModels } from '../../components/ModelPicker';
+import { WorkflowPicker, useSourceModels } from '../../components/ModelPicker';
 import { SourceBadge } from '../../components/SourceBadge';
 import { SourceColorPicker } from '../../components/SourceColorPicker';
 import type { AutoLaunchRule, FactoryState, SavedSecret, Settings, Ticket } from '../../types/factory';
@@ -15,6 +16,8 @@ type Verification =
   | { status: 'error'; message: string };
 
 interface SourcesSectionProps {
+  onOpenProfile?: (id: string) => void;
+  refreshing?: boolean;
   settings: Settings | null;
   /** Unsaved edits exist: changes made here would silently drop them. */
   dirty: boolean;
@@ -27,7 +30,7 @@ interface SourcesSectionProps {
   onSecretsChanged: () => void;
 }
 
-export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, onSettings, onSaved, onSecretsChanged }: SourcesSectionProps) {
+export function SourcesSection({ onOpenProfile, refreshing, settings, dirty, state, tickets, savedSecrets, onSettings, onSaved, onSecretsChanged }: SourcesSectionProps) {
   const [verifications, setVerifications] = useState<Record<string, Verification>>({});
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -39,6 +42,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
   const [sourcesFeedback, setSourcesFeedback] = useState<Feedback>(null);
   const [addFeedback, setAddFeedback] = useState<Feedback>(null);
   const show = onSettings;
+  const { prompts, error: promptError } = useSourcePrompts(settings, refreshing);
 
   // A saved change makes earlier connection checks meaningless.
   useEffect(() => setVerifications({}), [settings]);
@@ -62,7 +66,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
     }
   };
 
-  const changeSourceAgent = async (sourceId: string, nextProfile: string) => {
+  const changeSourceLaunch = async (sourceId: string, nextProfile: string, workflow?: string) => {
     if (!settings) return;
     setSourcesFeedback(null);
     setUpdatingAgent(sourceId);
@@ -72,10 +76,14 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
         profiles.push(BUILTIN_AGENTS[nextProfile as BuiltInAgentId].profile);
       }
       const sources = settings.sources.map((source) =>
-        source.id === sourceId ? { ...source, profile: nextProfile } : source
+        source.id === sourceId
+          ? { ...source, profile: nextProfile, ...(workflow !== undefined && { default_workflow: workflow || null }) }
+          : source
       );
       show(await api<Settings>('/settings', 'PUT', { ...settings, sources, profiles }));
-      setSourcesFeedback({ type: 'success', message: `Agent de ${sourceId} changé pour ${nextProfile}.` });
+      setSourcesFeedback({ type: 'success', message: workflow === undefined
+        ? `Agent de ${sourceId} changé pour ${nextProfile}.`
+        : `Lancement de ${sourceId} par défaut avec ${workflow || nextProfile}.` });
       onSaved();
     } catch (e) {
       setSourcesFeedback({ type: 'error', message: message(e) });
@@ -177,10 +185,11 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
     <Section
       id="sec-sources"
       title="Sources"
-      description="Ajoutez une source avec le formulaire : l'application écrit son WORKFLOW.md et range le token dans le coffre de secrets."
+      description="Reliez un tableau de tickets à un dépôt et choisissez un agent ou un workflow par défaut."
     >
       {adding ? (
         <AddSourceForm
+          workflows={state?.workflows}
           existingSources={settings?.sources}
           profiles={settings?.profiles}
           onCancel={() => setAdding(false)}
@@ -221,6 +230,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
       <div className="flex flex-col gap-gutter-sm pt-gutter-md border-t border-light-outline-variant">
         <h3 className="font-title text-title-sm text-light-on-surface">Sources connectées</h3>
         <FeedbackLine feedback={sourcesFeedback} />
+        {promptError && <FeedbackLine feedback={{ type: 'error', message: promptError }} />}
         {!settings?.sources.length ? (
           <p className="font-body text-body-sm text-light-on-surface-variant">
             Aucune source configurée. Utilisez « Ajouter une source ».
@@ -261,7 +271,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                           <span className="font-mono text-mono-xs text-light-on-surface break-all">{reported.remote}</span>
                         )}
                       </div>
-                      <dl className="grid grid-cols-[auto_1fr] gap-x-gutter-md gap-y-0.5 font-body text-body-sm text-light-on-surface-variant">
+                      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-gutter-lg gap-y-1 [&_select]:max-w-full [&_dd]:min-w-0 [&_dd]:[overflow-wrap:anywhere] font-body text-body-sm text-light-on-surface-variant">
                         <dt>Couleur</dt>
                         <dd className="flex flex-wrap items-center gap-gutter-sm">
                           <span className="inline-flex items-center gap-1.5 font-mono text-mono-xs text-light-on-surface">
@@ -297,8 +307,20 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                         <dd className="font-mono text-mono-xs break-all">{source.repository}</dd>
                         <dt>Branche de base</dt>
                         <dd className="font-mono text-mono-xs">{source.base_ref || 'HEAD'}</dd>
+                        <dt>Lancement par défaut</dt>
+                        <dd>
+                          {state?.workflows?.length ? <WorkflowPicker workflows={state.workflows}
+                            label={`Lancement par défaut pour ${source.id}`}
+                            value={source.default_workflow || ''}
+                            disabled={dirty || updatingAgent === source.id}
+                            onChange={id => changeSourceLaunch(source.id, source.profile || 'dcode', id)} />
+                            : 'Agent direct · Enregistrez un workflow dans l’onglet Workflows pour le sélectionner ici.'}
+                          {source.default_workflow && <p className="mt-gutter-xs text-light-on-surface-variant">
+                            Le workflow définit ses étapes et leurs profils. Les règles sans cible suivent ce choix.
+                          </p>}
+                        </dd>
                         <dt>
-                          <label htmlFor={`source-agent-${source.id}`}>Agent</label>
+                          <label htmlFor={`source-agent-${source.id}`}>{source.default_workflow ? 'Agent en mode direct' : 'Agent'}</label>
                         </dt>
                         <dd>
                           <select
@@ -307,7 +329,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                             value={source.profile || 'dcode'}
                             disabled={dirty || updatingAgent === source.id}
                             title={dirty ? DIRTY_HINT : undefined}
-                            onChange={(e) => changeSourceAgent(source.id, e.target.value)}
+                            onChange={(e) => changeSourceLaunch(source.id, e.target.value)}
                             className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-sm py-0.5 font-mono text-mono-xs text-light-on-surface focus:border-light-primary focus:outline-none disabled:opacity-60"
                           >
                             {agentOptions(settings.profiles, source.profile || 'dcode').map((option) => (
@@ -355,8 +377,8 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                           saving={updatingAutoLabels === source.id}
                           onSave={(rules) => changeAutoApproveLabels(source.id, rules)}
                         />
-                        <dt>Workflow</dt>
-                        <dd className="font-mono text-mono-xs break-all">{source.workflow}</dd>
+                        <dt>Configuration de la source</dt>
+                        <dd className="font-mono text-mono-xs break-all">{source.source_config}</dd>
                       </dl>
                       {reported?.automation_error && <p role="alert" className="text-status-error-fg">{reported.automation_error.message}</p>}
                       {check?.status === 'ok' ? (
@@ -380,7 +402,7 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                         <span className="font-body text-body-sm text-light-on-surface-variant">Connexion pas encore établie.</span>
                       )}
                     </div>
-                    <div className="shrink-0 flex flex-wrap items-center gap-gutter-sm">
+                    <div className="max-w-full flex flex-wrap items-center gap-gutter-sm">
                       <button
                         type="button"
                         disabled={check?.status === 'checking'}
@@ -420,6 +442,12 @@ export function SourcesSection({ settings, dirty, state, tickets, savedSecrets, 
                       )}
                     </div>
                   </div>
+                  <SourcePrompt
+                    prompt={prompts && Object.hasOwn(prompts, source.id) ? prompts[source.id] : undefined}
+                    loading={!prompts && !promptError}
+                    profile={settings.profiles.find(p => p.id === (source.profile || 'dcode'))}
+                    onOpen={onOpenProfile}
+                  />
                   {editingColor && (
                     <form
                       aria-label={`Modifier la couleur de ${source.id}`}
@@ -538,7 +566,7 @@ function AutoApproveLabelsRow({ sourceId, rules, profiles, forbidden, disabled, 
     ? 'Chaque règle nécessite un tag exact, sans virgule ni joker (100 caractères maximum).'
     : new Set(tags).size !== tags.length ? 'Chaque tag ne peut apparaître qu’une fois.'
     : tags.some(tag => forbidden.includes(tag)) ? 'Un tag ajouté automatiquement ou nécessaire à l’éligibilité ne peut pas déclencher une exécution.'
-    : draft.some(rule => rule.profile && !profiles.includes(rule.profile)) ? 'Un profil sélectionné est indisponible.' : '';
+    : draft.some(rule => rule.profile && !profiles.includes(rule.profile)) ? 'L’agent ou le workflow sélectionné est indisponible.' : '';
   const update = (index: number, patch: Partial<AutoLaunchRule>) => setDraft(prev => prev.map((rule, i) => i === index ? { ...rule, ...patch } : rule));
   return <>
     <dt>Démarrage auto</dt>
@@ -553,7 +581,7 @@ function AutoApproveLabelsRow({ sourceId, rules, profiles, forbidden, disabled, 
           <select aria-label={`Profil de la règle ${index + 1} pour ${sourceId}`} value={rule.profile || ''} disabled={saving}
             onChange={e => update(index, { profile: e.target.value || null })}
             className="rounded border border-light-outline-variant bg-light-surface-container-lowest p-gutter-xs">
-            <option value="">Profil par défaut de la source</option>
+            <option value="">Lancement par défaut de la source</option>
             {rule.profile && !profiles.includes(rule.profile) && <option value={rule.profile}>{rule.profile} (indisponible)</option>}
             {profiles.map(profile => <option key={profile} value={profile}>{profile}</option>)}
           </select>
@@ -569,7 +597,7 @@ function AutoApproveLabelsRow({ sourceId, rules, profiles, forbidden, disabled, 
           <button type="button" disabled={saving} onClick={() => setEditing(false)}>Annuler</button>
         </div>
       </> : <>
-        {rules.length ? rules.map(rule => <p key={rule.tag}><code>{rule.tag}</code> → {rule.profile || 'Profil par défaut de la source'}</p>) : <span>Manuel uniquement</span>}
+        {rules.length ? rules.map(rule => <p key={rule.tag}><code>{rule.tag}</code> → {rule.profile || 'Lancement par défaut de la source'}</p>) : <span>Manuel uniquement</span>}
         {rules.length > 0 && <p>Tickets assignés à vous uniquement ; permissions ACP accordées en mode local.</p>}
         <button type="button" disabled={disabled} title={disabled ? DIRTY_HINT : undefined}
           aria-label={`Modifier les tags de démarrage automatique pour ${sourceId}`} className="text-light-primary text-left"

@@ -2,6 +2,7 @@ import { lazy, Suspense, useMemo, useState } from 'react';
 import type { ActivityEntry, AgentPlanStep, Run, Ticket } from '../../types/factory';
 import { activityEntries, agentPlan, formatTime, modeLabel, parseUnifiedDiff } from '../../utils/formatters';
 import { Markdown } from '../../utils/markdown';
+import { Documents } from './Documents';
 import { ExportLinks } from './links';
 
 const AzureDescription = lazy(() => import('./AzureDescription'));
@@ -43,6 +44,7 @@ export function ResultTab({ run, mode, branch }: { run: Run | null; mode: string
     <div role="tabpanel" id="panel-resultat" aria-labelledby="tab-resultat" tabIndex={0} className={`${panelClass} gap-gutter-lg`}>
       <div className="flex flex-col gap-gutter-md">
         <h3 className="font-headline text-headline-sm text-light-on-surface">Compte rendu de l&apos;agent</h3>
+        {run && <Documents runId={run.id} items={run.steps?.flatMap(step => step.type === 'approval' ? [] : step.artifacts ?? [])} />}
         {run?.final_message ? (
           <Markdown text={run.final_message} />
         ) : (

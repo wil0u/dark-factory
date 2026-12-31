@@ -247,7 +247,7 @@ class FactoryTools:
         run, source, allowed = self.approved_ticket()
         if action not in allowed or action in self.published or not content.strip():
             raise ToolError("Action unavailable, empty content or already published")
-        workflow = Workflow(Path(source.workflow))
+        workflow = Workflow(Path(source.source_config))
         tracker = workflow.config.tracker
         if tracker.kind not in {"github", "gitlab", "azure_devops"} or workflow.hash != run["workflow_hash"]:
             raise ToolError("Expected the approved workflow")
@@ -332,7 +332,7 @@ class FactoryTools:
         from .secrets import Secrets
         from .trackers import build_tracker
 
-        tracker = Workflow(Path(source.workflow)).config.tracker
+        tracker = Workflow(Path(source.source_config)).config.tracker
         from .automation import validate_rules
 
         settings = self.store.settings()
