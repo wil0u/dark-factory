@@ -4,7 +4,7 @@
 
 ## Retrouver un ticket
 
-Dans **Mes tickets**, combinez le statut avec **Source** (le board configuré) et **Dépôt** (le dossier Git local).
+Dans **Mes tickets**, choisissez une source puis cliquez sur un compteur pour filtrer la liste par statut. **Filtres** donne accès au **Dépôt** (le dossier Git local) et aux tickets des autres utilisateurs. Le nombre sur ce bouton indique combien de ces deux filtres sont actifs.
 Les compteurs suivent la source et le dépôt choisis. Si deux dépôts ont le même nom, leur chemin permet de les distinguer.
 Un ticket suivi par plusieurs sources apparaît une seule fois. **Réinitialiser** rétablit la vue personnelle.
 
@@ -12,7 +12,11 @@ Cochez **Inclure les tickets des autres et les tickets non assignés** pour voir
 
 Les descriptions Azure DevOps conservent leurs listes, tableaux et extraits de code. Les images et autres ressources distantes ne sont pas chargées. Le lien **Ouvrir le ticket** donne accès à la description originale.
 
-Le menu **Thème** en haut de page suit par défaut le réglage du système. Choisissez **Clair** ou **Sombre** pour conserver le même thème sur tous les écrans, même après redémarrage.
+La fiche affiche uniquement **Ticket** avant la première exécution. Elle s’ouvre sur **Activité** pendant une exécution, une demande d’approbation ou après un échec, et sur **Résultat** pour la revue. Si vous choisissez un onglet, la fiche le conserve pendant les actualisations du ticket.
+
+Dans **Exécutions**, les compteurs filtrent également la liste. **Échecs** regroupe les exécutions en erreur ou interrompues.
+
+Le menu **Thème** dans **Configuration › Préférences** suit par défaut le réglage du système. Choisissez **Clair** ou **Sombre** pour conserver le même thème sur tous les écrans, même après redémarrage.
 
 Sur ordinateur, le bouton de menu masque ou réaffiche la navigation. Dans **Mes tickets** et **Exécutions**, faites glisser le séparateur ou placez le focus dessus et utilisez les flèches gauche et droite. Les trois boutons de disposition affichent la liste seule, les deux panneaux ou le détail seul. La vue partagée retrouve la largeur choisie pour chaque écran, même après redémarrage.
 

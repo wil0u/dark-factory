@@ -2,11 +2,11 @@
 
 [Accueil](../README.md) · [Documentation](README.md) · Utiliser Dark Factory
 
-Pour demander à Dark Factory de produire un nouveau résultat sur la même branche, choisissez **Demander une correction**. Pour poursuivre vous-même la conversation dans un éditeur ou un terminal, utilisez les options ci-dessous. Après une modification externe, [actualisez le diff](REVUE.md#après-une-modification-dans-léditeur).
+Pour demander à Dark Factory de produire un nouveau résultat sur la même branche, cliquez sur **Corriger**, saisissez votre consigne puis choisissez **Demander une correction**. Pour poursuivre vous-même la conversation dans un éditeur ou un terminal, utilisez les options ci-dessous. Après une modification externe, [actualisez le diff](REVUE.md#après-une-modification-dans-léditeur).
 
 ## Choisir une cible
 
-Dans les détails **Tickets** et **Exécutions**, **Reprendre la session ACP** liste les sessions historiques du ticket, avec date, agent, profil et résultat. La dernière disponible est sélectionnée. Une reprise externe ne crée aucun run Dark Factory et ne modifie aucun résultat.
+Dans les détails **Tickets** et **Exécutions**, dépliez **Reprendre la session ACP** pour choisir une session par date, agent, profil et résultat. Cette section apparaît uniquement si le ticket possède un historique de sessions. La dernière disponible est sélectionnée. Une reprise externe ne crée aucun run Dark Factory et ne modifie aucun résultat.
 
 - **Reprendre dans VS Code** ouvre le worktree de la session Claude dans une nouvelle fenêtre, via un workspace temporaire créé hors du dépôt. La tâche automatique lance `claude --resume <id>` dans le terminal intégré, ou `claude-agent-acp --cli --resume <id>` si la commande `claude` est absente. La commande s’exécute une seule fois par workspace. Pour réessayer, utilisez de nouveau le bouton. Si VS Code affiche une demande, la [confiance du workspace](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust) et l’[autorisation des tâches automatiques](https://code.visualstudio.com/docs/debugtest/tasks#_control-automatic-task-execution) se gèrent dans l’éditeur.
 - **Reprendre dans Zed** vérifie le worktree et retrouve l’identifiant exact avec `session/list`, puis ouvre ce worktree. Dans Zed, utiliser **Thread History → Import Threads**, choisir l’agent et la session indiquée. La sélection du fil reste manuelle ; aucun lien `zed://agent` ne cible une session existante. Voir la [documentation des agents externes Zed](https://zed.dev/docs/ai/external-agents).

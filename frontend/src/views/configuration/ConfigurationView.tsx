@@ -1,3 +1,4 @@
+import { ThemePicker } from '../../components/Layout';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { api } from '../../api';
 import { PageHeader } from '../../components/common';
@@ -17,6 +18,7 @@ export const CONFIGURATION_SECTIONS = [
   { id: 'workflows', label: 'Workflows' },
   { id: 'mcp', label: 'MCP' },
   { id: 'secrets', label: 'Secrets' },
+  { id: 'preferences', label: 'Préférences' },
   { id: 'advanced', label: 'Avancé' },
 ] as const;
 
@@ -138,7 +140,7 @@ export function ConfigurationView({
         isRefreshing={isRefreshing}
       />
 
-      <div role="tablist" aria-label="Sections de la configuration" className="flex items-center gap-gutter-xs overflow-x-auto -mx-gutter-xs px-gutter-xs">
+      <div role="tablist" aria-label="Sections de la configuration" className="flex flex-wrap items-center gap-gutter-xs">
         {CONFIGURATION_SECTIONS.map((item) => {
           const selected = item.id === current;
           return (
@@ -187,6 +189,15 @@ export function ConfigurationView({
       )}
 
       <div id="config-panel" role="tabpanel" aria-labelledby={`config-tab-${current}`} className="flex flex-col gap-gutter-xl">
+        {current === 'preferences' && (
+          <section className="flex flex-col gap-gutter-md rounded-md border border-light-outline-variant bg-light-surface-container-lowest p-gutter-lg">
+            <h2 className="font-headline text-headline-sm">Apparence</h2>
+            <ThemePicker />
+            <p className="font-body text-body-sm text-light-on-surface-variant">
+              Le thème s’applique immédiatement à toute l’application. « Système » suit les réglages de votre appareil.
+            </p>
+          </section>
+        )}
         {current === 'sources' && (
           <SourcesSection
             refreshing={isRefreshing}

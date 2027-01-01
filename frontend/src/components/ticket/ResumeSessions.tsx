@@ -1,3 +1,4 @@
+import { Icon } from '../Icon';
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import type { AcpSession } from '../../types/factory';
@@ -7,6 +8,7 @@ import { secondaryButton } from './buttons';
 const sessionKey = (s: AcpSession) => s.step_id ? `${s.run_id}/${s.step_id}` : s.run_id;
 
 export function ResumeSessions({ issueId, version }: { issueId: string; version: string }) {
+  const [expanded, setExpanded] = useState(false);
   const [sessions, setSessions] = useState<AcpSession[]>([]);
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
@@ -51,13 +53,21 @@ export function ResumeSessions({ issueId, version }: { issueId: string; version:
       setError(e instanceof Error ? e.message : 'Reprise indisponible.');
     } finally { setBusy(false); }
   }
+  if (!session) return error ? <p role="alert">{error}</p> : null;
   return (
-    <section aria-label="Reprendre la session ACP" className="font-body text-body-sm flex flex-col gap-gutter-sm">
-      <h3 className="font-label text-label-lg">Reprendre la session ACP</h3>
-      {!session && <p>Session ACP indisponible pour une reprise externe.</p>}
-      {session && <>
+    <section aria-label="Reprendre la session ACP" className="font-body text-body-sm">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(open => !open)}
+        className="flex items-center gap-gutter-xs font-label text-label-lg text-light-primary hover:underline"
+      >
+        <Icon name="chevron_down" className={expanded ? 'rotate-180' : ''} />
+        Reprendre la session ACP
+      </button>
+      {expanded && <div className="flex flex-col gap-gutter-sm mt-gutter-sm">
         <label>Exécution · Agent · Résultat
-          <select aria-label="Session ACP" className="ml-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-lowest p-gutter-xs"
+          <select aria-label="Session ACP" className="block max-w-full mt-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest p-gutter-xs"
             value={selected} disabled={busy} onChange={e => { setSelected(e.target.value); setFeedback(''); setError(''); setCommand(''); }}>
             {sessions.map(s => <option key={sessionKey(s)} value={sessionKey(s)}>
               {new Date(s.date).toLocaleString('fr-FR')} · {s.step_id && s.step_id + ' · '}{s.agent?.title || s.agent?.name || s.profile_id || 'Agent inconnu'} · {statusLabel[s.status] || s.status}
@@ -73,9 +83,9 @@ export function ResumeSessions({ issueId, version }: { issueId: string; version:
           {session.targets.includes('claude_code') && <button className={secondaryButton} disabled={busy} onClick={() => void perform('claude_code')}>Copier la commande Claude Code</button>}
           <button className={secondaryButton} disabled={busy} onClick={() => void perform('acp_id')}>Copier l’identifiant ACP</button>
         </div>
-      </>}
-      {command && <pre className="whitespace-pre-wrap break-all select-text">{command}</pre>}
-      {feedback && <p role="status">{feedback}</p>}
+        {command && <pre className="whitespace-pre-wrap break-all select-text">{command}</pre>}
+        {feedback && <p role="status">{feedback}</p>}
+      </div>}
       {error && <p role="alert">{error}</p>}
     </section>
   );

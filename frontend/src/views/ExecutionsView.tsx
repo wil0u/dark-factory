@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../components/common';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { FilterButton, PageHeader } from '../components/common';
 import { SourceBadge } from '../components/SourceBadge';
 import { StatusBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
 import { useOpenItem } from '../components/Layout';
 import { TicketDetailPanel, type Decision } from '../components/TicketDetailPanel';
-import type { DetailTab, FactoryState, Run, Ticket } from '../types/factory';
+import type { FactoryState, Run, Ticket } from '../types/factory';
 import { ACTIVE_STATUSES, formatDuration, modeLabel, runDurationSec } from '../utils/formatters';
 import { buildSourcesById, resolveSourceColor } from '../utils/sourceColors';
 
@@ -27,7 +27,7 @@ interface ExecutionsViewProps {
   onDecision: (ticket: Ticket, action: Decision, message?: string, model?: string, workflowId?: string) => Promise<boolean>;
 }
 
-type RunFilter = 'all' | 'running' | 'revoir';
+type RunFilter = 'all' | 'running' | 'revoir' | 'validated' | 'failed';
 
 export function ExecutionsView({
   tickets,
@@ -46,41 +46,50 @@ export function ExecutionsView({
 }: ExecutionsViewProps) {
   const [filter, setFilter] = useState<RunFilter>('all');
   const openItem = useOpenItem(onSelectTicket);
-  const [activeTab, setActiveTab] = useState<DetailTab>('activite');
+
   const sourcesById = useMemo(() => buildSourcesById(sources), [sources]);
   const withRun = useMemo(() => tickets.filter((t) => t.run_id), [tickets]);
 
-  const counts = useMemo(
-    () => ({
-      total: withRun.length,
-      running: withRun.filter((t) => ACTIVE_STATUSES.includes(t.status)).length,
-      revoir: withRun.filter((t) => t.status === 'awaiting_review').length,
-      validated: withRun.filter((t) => t.status === 'reviewed').length,
-      failed: withRun.filter((t) => t.status === 'failed' || t.status === 'interrupted').length,
-    }),
-    [withRun]
-  );
+  const groups = useMemo(() => ({
+    all: withRun,
+    running: withRun.filter(ticket => ACTIVE_STATUSES.includes(ticket.status)),
+    revoir: withRun.filter(ticket => ticket.status === 'awaiting_review'),
+    validated: withRun.filter(ticket => ticket.status === 'reviewed'),
+    failed: withRun.filter(ticket => ticket.status === 'failed' || ticket.status === 'interrupted'),
+  }), [withRun]);
+  const filteredRuns = groups[filter];
+  const running = groups.running.length;
 
-  const filteredRuns = useMemo(() => {
-    if (filter === 'running') return withRun.filter((t) => ACTIVE_STATUSES.includes(t.status));
-    if (filter === 'revoir') return withRun.filter((t) => t.status === 'awaiting_review');
-    return withRun;
-  }, [withRun, filter]);
+  function changeFilter(next: RunFilter) {
+    setFilter(next);
+    if (selectedTicketId && !groups[next].some(ticket => ticket.id === selectedTicketId)) {
+      onSelectTicket(null);
+    }
+  }
 
   const selectedRun =
-    withRun.find((t) => t.id === selectedTicketId) ??
+    filteredRuns.find((t) => t.id === selectedTicketId) ??
     filteredRuns.find((t) => t.id === fallbackTicketId) ??
     filteredRuns[0] ??
     null;
   const opened = Boolean(selectedTicketId && selectedRun?.id === selectedTicketId);
 
+  // Only an incoming route (e.g. browser Back) can override the user's filter.
+  const previousId = useRef(selectedTicketId);
+  useEffect(() => {
+    if (previousId.current !== selectedTicketId && selectedTicketId && !opened) {
+      setFilter('all');
+    }
+    previousId.current = selectedTicketId;
+  }, [selectedTicketId, opened]);
+
   // Durations of active runs tick every second.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!counts.running) return;
+    if (!running) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [counts.running]);
+  }, [running]);
 
   return (
     <main className="flex-1 px-page-margin py-gutter-xl flex flex-col gap-gutter-lg">
@@ -90,15 +99,6 @@ export function ExecutionsView({
           onRefresh={onRefresh}
           isRefreshing={isRefreshing}
         />
-
-        <IndicatorRow label="Indicateurs des exécutions">
-          <Indicator dotClass="bg-status-info-fg" pulse={counts.running > 0}>
-            {counts.running} en cours
-          </Indicator>
-          <Indicator dotClass="bg-status-attention-fg">{plural(counts.revoir, 'résultat à revoir', 'résultats à revoir')}</Indicator>
-          <Indicator dotClass="bg-status-success-fg">{plural(counts.validated, 'validé localement', 'validés localement')}</Indicator>
-          <Indicator dotClass="bg-status-error-fg">{plural(counts.failed, 'échec', 'échecs')}</Indicator>
-        </IndicatorRow>
       </div>
 
       <MasterDetail
@@ -108,16 +108,22 @@ export function ExecutionsView({
         backLabel="Toutes les exécutions"
         list={
           <div className={listCardClass}>
-            <div className="px-gutter-lg py-gutter-md border-b border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-gutter-sm">
+            <div className="px-gutter-lg py-gutter-lg border-b border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-gutter-sm">
               <div role="group" aria-label="Filtrer les exécutions" className="flex flex-wrap items-center gap-gutter-xs">
-                <FilterButton selected={filter === 'all'} onClick={() => setFilter('all')}>
-                  Tous ({counts.total})
+                <FilterButton selected={filter === 'all'} onClick={() => changeFilter('all')}>
+                  Toutes ({withRun.length})
                 </FilterButton>
-                <FilterButton selected={filter === 'running'} onClick={() => setFilter('running')}>
-                  En cours ({counts.running})
+                <FilterButton selected={filter === 'running'} onClick={() => changeFilter('running')}>
+                  En cours ({running})
                 </FilterButton>
-                <FilterButton selected={filter === 'revoir'} onClick={() => setFilter('revoir')}>
-                  À revoir ({counts.revoir})
+                <FilterButton selected={filter === 'revoir'} onClick={() => changeFilter('revoir')}>
+                  À revoir ({groups.revoir.length})
+                </FilterButton>
+                <FilterButton selected={filter === 'validated'} onClick={() => changeFilter('validated')}>
+                  Validées ({groups.validated.length})
+                </FilterButton>
+                <FilterButton selected={filter === 'failed'} onClick={() => changeFilter('failed')}>
+                  Échecs ({groups.failed.length})
                 </FilterButton>
               </div>
             </div>
@@ -142,7 +148,7 @@ export function ExecutionsView({
                       onClick={() => openItem(ticket.id)}
                       aria-current={isSelected ? 'true' : undefined}
                       style={{ '--source-color': sourceColor } as CSSProperties}
-                      className={`ticket-source-accent w-full text-left px-gutter-lg py-gutter-md flex flex-col gap-gutter-xs transition-colors duration-100 ${
+                      className={`ticket-source-accent w-full text-left px-gutter-lg py-gutter-lg flex flex-col gap-gutter-xs transition-colors duration-100 ${
                         isSelected && opened
                           ? 'bg-light-secondary-container/35'
                           : isSelected
@@ -178,13 +184,12 @@ export function ExecutionsView({
         }
         detail={
           <TicketDetailPanel
+            key={selectedRun?.id}
             ticket={selectedRun}
             sourceKind={selectedRun ? sourcesById.get(selectedRun.source_id)?.kind : undefined}
             sourceColor={selectedRun ? resolveSourceColor(selectedRun.source_id, sourcesById) : undefined}
             runSummary={selectedRun?.run_id ? runs[selectedRun.run_id] : undefined}
             runTick={selectedRun?.run_id ? runTicks[selectedRun.run_id] : 0}
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
             globalExecutionMode={globalExecutionMode}
             variant="executions"
             busy={busy}

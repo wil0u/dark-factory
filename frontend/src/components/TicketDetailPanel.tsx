@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { DetailTab, Plan, Run, Ticket } from '../types/factory';
 import { ACTIVE_STATUSES, formatDuration, modeLabel, runDurationSec } from '../utils/formatters';
 import { Icon } from './Icon';
@@ -27,8 +28,6 @@ interface TicketDetailPanelProps {
   runSummary?: Run;
   /** Bumped when the backend reports activity for this run. */
   runTick?: number;
-  activeTab: DetailTab;
-  onTabChange: (tab: DetailTab) => void;
   globalExecutionMode: string;
   variant: 'tickets' | 'executions';
   busy: boolean;
@@ -57,8 +56,6 @@ export function TicketDetailPanel({
   onAssigned,
   runSummary,
   runTick = 0,
-  activeTab: requestedTab,
-  onTabChange,
   globalExecutionMode,
   variant,
   busy,
@@ -68,6 +65,8 @@ export function TicketDetailPanel({
   plans = [],
   planHandlers,
 }: TicketDetailPanelProps) {
+  // The parent keys the panel by ticket, so live updates keep a manual selection.
+  const [chosenTab, setChosenTab] = useState<DetailTab>();
   const runId = ticket?.run_id;
   const { run: detail, diff, error: loadError, reload } = useRunDetail(
     runId,
@@ -91,7 +90,11 @@ export function TicketDetailPanel({
   }
 
   const effectiveMode = run?.execution_mode || globalExecutionMode;
-  const activeTab = ticket.assignment ? 'ticket' : requestedTab;
+  const hasRun = !!runId && !ticket.assignment;
+  const defaultTab: DetailTab = active || ['failed', 'interrupted'].includes(ticket.status) || run?.waiting_status === 'waiting_approval'
+    ? 'activite'
+    : ['awaiting_review', 'reviewed', 'completed'].includes(ticket.status) ? 'resultat' : 'ticket';
+  const activeTab = hasRun ? chosenTab ?? defaultTab : 'ticket';
   const freshRun = Boolean(run && ((run.execution_mode || 'podman') !== globalExecutionMode || run.workspace_removed));
   const duration = formatDuration(runDurationSec(run, now));
   const branch = run?.workspace?.branch || run?.artifacts?.branch;
@@ -109,9 +112,9 @@ export function TicketDetailPanel({
 
   return (
     <div className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant flex flex-col overflow-hidden">
-      <div className="p-gutter-lg sm:p-gutter-xl border-b border-light-outline-variant flex flex-col gap-gutter-md">
+      <div className="p-gutter-lg sm:p-gutter-xl border-b border-light-outline-variant flex flex-col gap-gutter-lg">
         <div className="flex flex-wrap items-start justify-between gap-gutter-md">
-          <div className="flex flex-col gap-gutter-xs min-w-0 grow basis-48">
+          <div className="flex flex-col gap-gutter-sm min-w-0 grow basis-48">
             <div className="flex flex-wrap items-center gap-gutter-sm [overflow-wrap:anywhere]">
               <span className="font-mono text-mono-md text-light-on-surface font-medium">{ticket.issue.identifier}</span>
               {sourceColor && (
@@ -140,7 +143,7 @@ export function TicketDetailPanel({
             run={detail}
             onRefreshed={active ? undefined : () => {
               reload();
-              onTabChange('diff');
+              setChosenTab('diff');
             }}
           />
         )}
@@ -160,13 +163,13 @@ export function TicketDetailPanel({
         </div>
       </div>
 
-      <div className="px-gutter-lg sm:px-gutter-xl pt-gutter-md flex-1 flex flex-col">
+      <div className="px-gutter-lg sm:px-gutter-xl pt-gutter-lg flex-1 flex flex-col">
         <div
           role="tablist"
           aria-label="Sections du ticket"
           className="flex items-center gap-gutter-xl border-b border-light-outline-variant overflow-x-auto"
         >
-          {TABS.filter((tab) => !ticket.assignment || tab.id === 'ticket').map((tab) => {
+          {TABS.filter((tab) => hasRun || tab.id === 'ticket').map((tab) => {
             const isSelected = activeTab === tab.id;
             return (
               <button
@@ -177,7 +180,16 @@ export function TicketDetailPanel({
                 aria-selected={isSelected}
                 aria-controls={`panel-${tab.id}`}
                 tabIndex={isSelected ? 0 : -1}
-                onClick={() => onTabChange(tab.id)}
+                onKeyDown={event => {
+                  if (!hasRun || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                  event.preventDefault();
+                  const index = TABS.indexOf(tab);
+                  const next = event.key === 'Home' ? TABS[0] : event.key === 'End' ? TABS[TABS.length - 1]
+                    : TABS[(index + (event.key === 'ArrowLeft' ? -1 : 1) + TABS.length) % TABS.length];
+                  setChosenTab(next.id);
+                  document.getElementById('tab-' + next.id)?.focus();
+                }}
+                onClick={() => { if (hasRun) setChosenTab(tab.id); }}
                 className={`pb-gutter-sm border-b-2 font-label text-label-lg whitespace-nowrap shrink-0 transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary ${
                   isSelected
                     ? 'border-light-primary text-light-primary'
@@ -203,7 +215,7 @@ export function TicketDetailPanel({
         {activeTab === 'activite' && <ActivityTab run={run} detail={detail} duration={duration} />}
       </div>
 
-      {!ticket.assignment && <div className="px-gutter-lg py-gutter-md flex flex-col gap-gutter-sm border-t border-light-outline-variant">
+      {!ticket.assignment && <div className="empty:hidden px-gutter-lg sm:px-gutter-xl py-gutter-lg flex flex-col gap-gutter-sm border-t border-light-outline-variant">
         {ticket.auto_launch_status && <p role="status">{ticket.auto_launch_status.error.message}
           {ticket.auto_launch_status.next_retry_at && <> Nouvelle tentative : {new Date(ticket.auto_launch_status.next_retry_at * 1000).toLocaleString('fr-FR')}.</>}
         </p>}

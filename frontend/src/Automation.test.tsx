@@ -38,6 +38,16 @@ const available = [
   { run_id: 'historical', session_id: 'original-exact-id', date: '2026-12-19', status: 'awaiting_review', profile_id: 'reviewer', targets: ['zed', 'zed_terminal', 'vscode', 'claude_code', 'acp_id'], unavailable: null },
 ];
 
+it('hides empty histories and collapses the session controls by default', async () => {
+  const api = vi.spyOn(apiModule, 'api').mockResolvedValue(available);
+  const view = render(<ResumeSessions issueId="ticket" version="before" />);
+  expect(await screen.findByRole('button', { name: 'Reprendre la session ACP', expanded: false })).toBeTruthy();
+  expect(screen.queryByRole('combobox', { name: 'Session ACP' })).toBeNull();
+  api.mockResolvedValue([]);
+  view.rerender(<ResumeSessions issueId="ticket" version="after" />);
+  expect(screen.queryByRole('region', { name: 'Reprendre la session ACP' })).toBeNull();
+});
+
 it('opens the selected historical session in VS Code without copying', async () => {
   const user = userEvent.setup();
   const clipboard = vi.spyOn(navigator.clipboard, 'writeText');
@@ -45,6 +55,7 @@ it('opens the selected historical session in VS Code without copying', async () 
     session_id: 'original-exact-id', instructions: 'Ouverture demandée à VS Code.',
   });
   render(<ResumeSessions issueId="ticket" version="failed" />);
+  await user.click(await screen.findByRole('button', { name: 'Reprendre la session ACP' }));
   await user.selectOptions(await screen.findByRole('combobox', { name: 'Session ACP' }), 'historical');
   await user.click(screen.getByRole('button', { name: 'Reprendre dans VS Code' }));
   expect(api).toHaveBeenLastCalledWith('/runs/historical/resume-session', 'POST', { target: 'vscode' });
@@ -60,6 +71,7 @@ it('selects the latest available session and copies the exact historical Claude 
     return { session_id: 'original-exact-id', command: "Set-Location -LiteralPath 'C:\\work'\nclaude-agent-acp --cli --resume 'original-exact-id'" };
   });
   render(<ResumeSessions issueId="ticket" version="failed" />);
+  await user.click(await screen.findByRole('button', { name: 'Reprendre la session ACP' }));
   const picker = await screen.findByRole('combobox', { name: 'Session ACP' });
   expect((picker as HTMLSelectElement).value).toBe('latest');
   await user.selectOptions(picker, 'historical');
@@ -77,6 +89,7 @@ it('guides Zed import and reports unavailable histories without offering unsuppo
     session_id: 'latest-id', title: 'Conversation', instructions: 'Thread History → Import Threads',
   });
   const view = render(<ResumeSessions issueId="ticket" version="1" />);
+  await user.click(await screen.findByRole('button', { name: 'Reprendre la session ACP' }));
   await user.click(await screen.findByRole('button', { name: 'Reprendre dans Zed' }));
   expect(screen.getByRole('status').textContent).toContain('Thread History → Import Threads');
   vi.mocked(apiModule.api).mockResolvedValue([{ ...available[0], targets: ['acp_id'], unavailable: 'Agent incompatible avec session/list.' }]);
@@ -95,6 +108,7 @@ it('opens Zed and a resume terminal for the selected session without copying or 
     session_id: 'original-exact-id', instructions: 'Zed et terminal de reprise ouverts.',
   });
   render(<ResumeSessions issueId="ticket" version="failed" />);
+  await user.click(await screen.findByRole('button', { name: 'Reprendre la session ACP' }));
   await user.selectOptions(await screen.findByRole('combobox', { name: 'Session ACP' }), 'historical');
   await user.click(screen.getByRole('button', { name: 'Zed + terminal de reprise' }));
   expect(api).toHaveBeenLastCalledWith('/runs/historical/resume-session', 'POST', { target: 'zed_terminal' });
@@ -107,6 +121,7 @@ it('reports a failed terminal launch and allows retrying', async () => {
   const user = userEvent.setup();
   const api = vi.spyOn(apiModule, 'api').mockImplementation(async path => path.endsWith('/sessions') ? available : {});
   render(<ResumeSessions issueId="ticket" version="failed" />);
+  await user.click(await screen.findByRole('button', { name: 'Reprendre la session ACP' }));
   const button = await screen.findByRole('button', { name: 'Zed + terminal de reprise' });
   api.mockRejectedValueOnce(new Error('Zed est ouvert, mais le terminal de reprise n’a pas pu démarrer.'));
   await user.click(button);

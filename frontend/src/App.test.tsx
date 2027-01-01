@@ -8,10 +8,11 @@ import { TicketDetailPanel } from './components/TicketDetailPanel';
 import { LayoutProvider } from './components/Layout';
 import { MobileNav, Sidebar } from './components/Sidebar';
 import { TicketPlanRow } from './components/ticket/TicketPlanRow';
-import type { DetailTab, Run, Ticket } from './types/factory';
+import type { Run, Ticket } from './types/factory';
 import { activityEntries, agentPlan, parseUnifiedDiff } from './utils/formatters';
 import { githubRepository, sourceId } from './components/AddSourceForm';
 import { ConfigurationView } from './views/configuration/ConfigurationView';
+import { ExecutionsView } from './views/ExecutionsView';
 import { TicketsView } from './views/TicketsView';
 import { parseRoute, routeHref } from './router';
 import { PlanDetailPanel, type PlanHandlers } from './components/plan/PlanDetailPanel';
@@ -65,12 +66,9 @@ const run: Run = {
 
 function renderPanel(props: Partial<Parameters<typeof TicketDetailPanel>[0]> = {}) {
   const onDecision = vi.fn(async () => true);
-  let tab: DetailTab = 'ticket';
   const result = render(
     <TicketDetailPanel
       ticket={ticket}
-      activeTab={tab}
-      onTabChange={(value) => (tab = value)}
       globalExecutionMode="local"
       variant="tickets"
       busy={false}
@@ -100,12 +98,15 @@ describe('local worktree', () => {
     const request = serveRun(local);
     renderPanel({ variant, ticket: selected });
     await user.click(await screen.findByRole('button', { name: 'Ouvrir le worktree' }));
+    await user.click(screen.getByRole('button', { name: 'Ouvrir le dossier' }));
     expect(request).toHaveBeenLastCalledWith('/runs/run1/open-worktree', 'POST', { target: 'folder' });
+    await user.click(screen.getByRole('button', { name: 'Ouvrir le worktree' }));
     expect(screen.queryByRole('button', { name: /Zed/ })).toBeNull();
     request.mockRejectedValueOnce(new Error('Worktree introuvable'));
     await user.click(screen.getByRole('button', { name: /dans VS Code/ }));
     expect(request).toHaveBeenLastCalledWith('/runs/run1/open-worktree', 'POST', { target: 'vscode' });
     expect(await screen.findByText('Worktree introuvable')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Ouvrir le worktree' }));
     await user.click(screen.getByRole('button', { name: 'Copier le chemin' }));
     expect(await navigator.clipboard.readText()).toBe(local.workspace!.path);
     expect(screen.getByText('Chemin copié')).toBeTruthy();
@@ -134,6 +135,20 @@ describe('local worktree', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it('closes the worktree choices with Escape without launching an action', async () => {
+    const user = userEvent.setup();
+    const api = serveRun(local);
+    renderPanel({ ticket: selected });
+    const trigger = await screen.findByRole('button', { name: 'Ouvrir le worktree' });
+    await user.click(trigger);
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Ouvrir le dossier' }));
+    await user.keyboard('{Escape}');
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByRole('button', { name: 'Ouvrir le dossier' })).toBeNull();
+    expect(api.mock.calls.some(([path]) => path.endsWith('/open-worktree'))).toBe(false);
+  });
+
   it('keeps the worktree usable while a check is pending and after a failure', async () => {
     let fail!: (reason: Error) => void;
     const pending = new Promise((_, reject) => { fail = reject; });
@@ -142,9 +157,11 @@ describe('local worktree', () => {
     );
     renderPanel({ ticket: selected });
     await userEvent.click(await screen.findByRole('button', { name: 'Ouvrir le worktree' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Ouvrir le dossier' }));
     expect(request).toHaveBeenCalledWith('/runs/run1/open-worktree', 'POST', { target: 'folder' });
     fail(new Error('Worktree indisponible'));
-    await userEvent.click(screen.getByRole('button', { name: 'Ouvrir le worktree dans VS Code' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Ouvrir le worktree' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Ouvrir dans VS Code' }));
     expect(request).toHaveBeenCalledWith('/runs/run1/open-worktree', 'POST', { target: 'vscode' });
     expect(screen.queryByText('Worktree indisponible')).toBeNull();
     expect(screen.queryByText('Le worktree a été modifié')).toBeNull();
@@ -164,11 +181,10 @@ describe('local worktree', () => {
       };
       return { ...local, worktree_refreshed_at: refreshed ? '2026-12-12T12:00:00Z' : undefined };
     });
-    const onTabChange = vi.fn();
-    renderPanel({ ticket: selected, activeTab: 'diff', onTabChange });
+    renderPanel({ ticket: selected });
     await userEvent.click(await screen.findByRole('button', { name: 'Actualiser le diff' }));
     expect(request).toHaveBeenCalledWith('/runs/run1/refresh-worktree', 'POST');
-    expect(onTabChange).toHaveBeenCalledWith('diff');
+    expect(screen.getByRole('tab', { name: 'Diff', selected: true })).toBeTruthy();
     expect(await screen.findByText(/manual edit/)).toBeTruthy();
     expect(screen.queryByText('Le worktree a été modifié')).toBeNull();
     expect(await screen.findByText(/concernent la version initiale/)).toBeTruthy();
@@ -177,7 +193,7 @@ describe('local worktree', () => {
   it.each([{ workspace_removed: true }, { workspace: null }, { execution_mode: 'podman' }, { execution_mode: 'demo' }])(
     'hides local actions for %o', async override => {
       serveRun({ ...local, ...override });
-      renderPanel({ ticket: selected, activeTab: 'resultat' });
+      renderPanel({ ticket: selected });
       expect(await screen.findByText('Prêt')).toBeTruthy();
       expect(screen.queryByRole('group', { name: 'Worktree local' })).toBeNull();
     },
@@ -225,7 +241,8 @@ describe('human decision surface', () => {
       { step_id: 'tests', type: 'python', status: 'completed', inputs: {}, result: { passed: false }, logs: [] },
     ] };
     serveRun(flow);
-    renderPanel({ ticket: { ...ticket, run_id: flow.id, status: 'awaiting_review' }, runSummary: flow, activeTab: 'activite' });
+    renderPanel({ ticket: { ...ticket, run_id: flow.id, status: 'awaiting_review' }, runSummary: flow });
+    await userEvent.click(screen.getByRole('tab', { name: 'Activité' }));
     await userEvent.click(screen.getByText('tests'));
     expect(screen.getByText(/"passed": false/)).toBeTruthy();
   });
@@ -268,6 +285,8 @@ describe('human decision surface', () => {
     serveRun(run);
     const reviewing = { ...ticket, status: 'awaiting_review', run_id: 'run1' };
     const { onDecision } = renderPanel({ ticket: reviewing, runSummary: run });
+    expect(screen.queryByLabelText('Correction souhaitée')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Corriger' }));
     const correct = screen.getByRole('button', { name: /Demander une correction/ }) as HTMLButtonElement;
     expect(correct.disabled).toBe(true);
     await userEvent.type(screen.getByLabelText('Correction souhaitée'), 'Ajoute un test');
@@ -306,23 +325,12 @@ describe('human decision surface', () => {
       'diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n'
     );
     const reviewing = { ...ticket, status: 'awaiting_review', run_id: 'run1' };
-    const { rerender } = renderPanel({ ticket: reviewing, runSummary: run, activeTab: 'resultat' });
+    renderPanel({ ticket: reviewing, runSummary: run });
     expect(await screen.findByText('dark-factory/task')).toBeTruthy();
     expect(screen.getByText(/Worktree nettoyé/)).toBeTruthy();
     expect(api).toHaveBeenCalledWith('/runs/run1');
     expect(api).toHaveBeenCalledWith('/runs/run1/diff');
-    rerender(
-      <TicketDetailPanel
-        ticket={reviewing}
-        runSummary={run}
-        activeTab="diff"
-        onTabChange={() => {}}
-        globalExecutionMode="local"
-        variant="tickets"
-        busy={false}
-        onDecision={vi.fn()}
-      />
-    );
+    await userEvent.click(screen.getByRole('tab', { name: 'Diff' }));
     expect(screen.getByText('+1 -1')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Exporter le patch' }).getAttribute('href')).toBe(
       '/api/v1/runs/run1/artifacts/changes.patch'
@@ -335,6 +343,7 @@ describe('human decision surface', () => {
     const { onDecision } = renderPanel({ ticket: reviewed, runSummary: run });
     expect(screen.queryByRole('button', { name: /Accepter et lancer|Nouveau lancement/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Valider localement/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Corriger' }));
     await userEvent.type(screen.getByLabelText('Correction souhaitée'), 'Renomme la fonction');
     await userEvent.click(screen.getByRole('button', { name: /Demander une correction/ }));
     expect(onDecision).toHaveBeenCalledWith(reviewed, 'correct', 'Renomme la fonction');
@@ -1064,6 +1073,65 @@ describe('ticket list and detail', () => {
     onGoToConfiguration: () => {},
   };
 
+  it('chooses a tab per ticket and respects a manual selection across live updates', async () => {
+    serveRun(run);
+    const user = userEvent.setup();
+    const running = { ...second, status: 'running', run_id: run.id };
+    const options = { ...props, tickets: [ticket, running], onSelectTicket: vi.fn() };
+    const view = render(<TicketsView {...options} />);
+    expect(screen.getAllByRole('tab')).toHaveLength(1);
+    expect(screen.queryByRole('combobox', { name: 'Thème' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'En cours (1)' }));
+    expect(screen.getByRole('tab', { name: 'Activité', selected: true })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Tous (2)' }));
+    view.rerender(<TicketsView {...options} selectedTicketId={second.id} />);
+    await user.click(screen.getByRole('tab', { name: 'Diff' }));
+    const updated = { ...options, tickets: [ticket, { ...running, status: 'awaiting_review' }] };
+    view.rerender(<TicketsView {...updated} selectedTicketId={second.id} runTicks={{ run1: 2 }} />);
+    expect(screen.getByRole('tab', { name: 'Diff', selected: true })).toBeTruthy();
+    view.rerender(<TicketsView {...updated} selectedTicketId={ticket.id} />);
+    view.rerender(<TicketsView {...updated} selectedTicketId={second.id} />);
+    expect(screen.getByRole('tab', { name: 'Résultat', selected: true })).toBeTruthy();
+  });
+
+  it('filters executions and drops a selection outside the new filter', async () => {
+    serveRun(run);
+    const user = userEvent.setup();
+    const onSelectTicket = vi.fn();
+    const tickets = [{ ...ticket, run_id: 'run1', status: 'reviewed' }, { ...second, run_id: 'run2', status: 'interrupted' }];
+    render(<ExecutionsView {...props} tickets={tickets} selectedTicketId={ticket.id} onSelectTicket={onSelectTicket} />);
+    await user.click(screen.getByRole('button', { name: 'Échecs (1)' }));
+    expect(onSelectTicket).toHaveBeenCalledWith(null);
+    expect(screen.getByRole('heading', { name: second.issue.title })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Activité', selected: true })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Validées (1)' }));
+    expect(screen.getByRole('heading', { name: ticket.issue.title })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Résultat', selected: true })).toBeTruthy();
+  });
+
+  it('reveals an execution restored by browser Back outside the active status filter', async () => {
+    serveRun(run);
+    const user = userEvent.setup();
+    const onSelectTicket = vi.fn();
+    const tickets = [
+      { ...second, run_id: 'run2', status: 'running' },
+      { ...ticket, run_id: run.id, status: 'awaiting_review' },
+    ];
+    const options = { ...props, tickets, onSelectTicket };
+    const view = render(<ExecutionsView {...options} selectedTicketId={ticket.id} />);
+    await user.click(screen.getByRole('button', { name: 'En cours (1)' }));
+    expect(onSelectTicket).toHaveBeenCalledWith(null);
+    view.rerender(<ExecutionsView {...options} />);
+    expect(screen.getByRole('button', { name: 'En cours (1)', pressed: true })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Toutes les exécutions/ })).toBeNull();
+
+    view.rerender(<ExecutionsView {...options} selectedTicketId={ticket.id} />);
+    expect(screen.getByRole('button', { name: 'Toutes (2)', pressed: true })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: ticket.issue.title })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Toutes les exécutions/ })).toBeTruthy();
+    expect(onSelectTicket).toHaveBeenCalledTimes(1);
+  });
+
   it('opens the ticket of the route and goes back to the list', async () => {
     const onSelect = vi.fn();
     const user = userEvent.setup();
@@ -1092,6 +1160,8 @@ describe('ticket list and detail', () => {
     const onSelect = vi.fn();
     render(<TicketsView {...props} tickets={[ticket, shared, other]} sources={sources} selectedTicketId={ticket.id} onSelectTicket={onSelect} />);
     const sourceFilter = screen.getByRole('group', { name: 'Filtrer par source' });
+    expect(screen.queryByRole('combobox', { name: 'Dépôt' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Filtres' }));
     const repo = screen.getByRole('combobox', { name: 'Dépôt' });
     expect(within(repo).getAllByRole('option')).toHaveLength(3);
     expect(within(repo).getByRole('option', { name: '/one/app' })).toBeTruthy();
@@ -1101,14 +1171,15 @@ describe('ticket list and detail', () => {
     expect(screen.getByRole('button', { name: /DEMO-2.*Azure DevOps · team/ })).toBeTruthy();
     expect(screen.getByText('Tous (1)')).toBeTruthy();
     expect(screen.getByText('À examiner (0)')).toBeTruthy();
-    expect(screen.getByText('0 en cours')).toBeTruthy();
+    expect(screen.getByText('En cours (0)')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'À revoir (1)' }));
     await user.selectOptions(repo, '/one/app');
+    await user.click(screen.getByRole('button', { name: 'Filtres (1)' }));
     expect(screen.getByText('Aucun ticket dans ce filtre')).toBeTruthy();
     expect(screen.getByText('Aucun élément sélectionné')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Réinitialiser' }));
     expect(screen.getByText('Tous (3)')).toBeTruthy();
-    expect(screen.getByText('1 en cours')).toBeTruthy();
+    expect(screen.getByText('En cours (1)')).toBeTruthy();
   });
 
   it('opts into board previews, keeps personal counts and assigns only free tickets', async () => {
@@ -1122,6 +1193,7 @@ describe('ticket list and detail', () => {
     const onSelectTicket = vi.fn();
     const options = { ...props, tickets: [ticket], onSelectTicket, onAssigned };
     const { rerender } = render(<TicketsView {...options} />);
+    await user.click(screen.getByRole('button', { name: 'Filtres' }));
     const toggle = screen.getByRole('checkbox', { name: /Inclure les tickets/ });
     expect(api).not.toHaveBeenCalledWith('/board/others');
     expect(screen.getByText('Tous (1)')).toBeTruthy();
@@ -1153,15 +1225,19 @@ describe('ticket list and detail', () => {
   });
 
   it('restores the saved theme, follows system changes on request and persists overrides', async () => {
-    const api = vi.spyOn(apiModule, 'api').mockResolvedValue({});
+    const api = vi.spyOn(apiModule, 'api').mockImplementation(async path =>
+      path === '/settings' ? { sources: [], profiles: [], execution_mode: 'local' } : []
+    );
     const system = Object.assign(new EventTarget(), { matches: false });
     vi.stubGlobal('matchMedia', () => system);
     try {
       const { unmount } = render(
-        <LayoutProvider view="tickets" saved={{ theme: 'dark' }} onError={vi.fn()}>
-          <TicketsView {...props} onSelectTicket={vi.fn()} />
+        <LayoutProvider view="configuration" saved={{ theme: 'dark' }} onError={vi.fn()}>
+          <ConfigurationView state={null} onSaved={vi.fn()} onRefresh={vi.fn()} isRefreshing={false} />
         </LayoutProvider>
       );
+      expect(screen.queryByRole('combobox', { name: 'Thème' })).toBeNull();
+      await userEvent.click(screen.getByRole('tab', { name: 'Préférences' }));
       const picker = screen.getByRole('combobox', { name: 'Thème' });
       const theme = () => document.documentElement.dataset.theme;
       expect(theme()).toBe('dark');
@@ -1522,6 +1598,7 @@ describe('model choice', () => {
     serveModels(models, (path) => (path.endsWith('/diff') ? { text: '', truncated: false } : { ...previous, events: [] }));
     const reviewing = { ...ticket, status: 'awaiting_review', run_id: 'run1' };
     const { onDecision } = renderPanel({ ticket: reviewing, runSummary: previous });
+    await userEvent.click(screen.getByRole('button', { name: 'Corriger' }));
     const select = (await screen.findByLabelText('Modèle')) as HTMLSelectElement;
     expect(select.options[0].textContent).toBe('Comme l’exécution précédente (demo-rapide)');
     await userEvent.type(screen.getByLabelText('Correction souhaitée'), 'Plus court');

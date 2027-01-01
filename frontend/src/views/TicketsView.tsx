@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { api } from '../api';
 import { Icon } from '../components/Icon';
 import { useOpenItem } from '../components/Layout';
-import { FilterButton, Indicator, IndicatorRow, PageHeader, plural } from '../components/common';
+import { FilterButton, PageHeader } from '../components/common';
 import { SourceBadge } from '../components/SourceBadge';
 import { SourceFilter } from '../components/SourceFilter';
 import { TicketBadge } from '../components/StatusBadge';
 import { MasterDetail, listCardClass } from '../components/MasterDetail';
 import { TicketDetailPanel, type Decision } from '../components/TicketDetailPanel';
-import type { DetailTab, FactoryState, Plan, Run, Ticket } from '../types/factory';
+import type { FactoryState, Plan, Run, Ticket } from '../types/factory';
 import type { PlanHandlers } from '../components/plan/PlanDetailPanel';
 import { ACTIVE_STATUSES, TO_EXAMINE_STATUSES } from '../utils/formatters';
 import { resolveSourceColor } from '../utils/sourceColors';
@@ -38,10 +38,11 @@ interface TicketsViewProps {
   onAssigned?: (ticket: Ticket) => Promise<void>;
 }
 
-type TicketFilter = 'all' | 'examiner' | 'revoir';
+type TicketFilter = 'all' | 'examiner' | 'running' | 'revoir';
 
 function matchesStatus(ticket: Ticket, filter: TicketFilter) {
   if (filter === 'examiner') return !ticket.assignment && TO_EXAMINE_STATUSES.includes(ticket.status);
+  if (filter === 'running') return ACTIVE_STATUSES.includes(ticket.status);
   if (filter === 'revoir') return ticket.status === 'awaiting_review';
   return true;
 }
@@ -89,6 +90,8 @@ export function TicketsView({
   }));
   const openItem = useOpenItem(onSelectTicket);
   const { selectedSources, repository, status: filter, includeOthers } = filters;
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const secondaryCount = Number(!!repository) + Number(includeOthers);
   const [others, setOthers] = useState<Ticket[]>([]);
   const [boardError, setBoardError] = useState('');
 
@@ -134,7 +137,7 @@ export function TicketsView({
     return [...personal, ...others.filter((ticket) => !mine.has(ticket.id))];
   }, [includeOthers, personal, others]);
 
-  const [activeTab, setActiveTab] = useState<DetailTab>('ticket');
+
   const catalog = useMemo(() => ticketSources(tickets, sources), [tickets, sources]);
   const scoped = useMemo(
     () => tickets.filter((t) => catalog.matches(t, selectedSources, repository)),
@@ -145,7 +148,7 @@ export function TicketsView({
     () => ({
       total: scoped.length,
       examiner: scoped.filter((t) => matchesStatus(t, 'examiner')).length,
-      running: scoped.filter((t) => ACTIVE_STATUSES.includes(t.status)).length,
+      running: scoped.filter((t) => matchesStatus(t, 'running')).length,
       revoir: scoped.filter((t) => matchesStatus(t, 'revoir')).length,
     }),
     [scoped]
@@ -234,14 +237,6 @@ export function TicketsView({
             )
           }
         />
-
-        <IndicatorRow label="Indicateurs de file">
-          <Indicator dotClass="bg-status-neutral-fg">{plural(counts.examiner, 'ticket à examiner', 'tickets à examiner')}</Indicator>
-          <Indicator dotClass="bg-status-info-fg" pulse={counts.running > 0}>
-            {counts.running} en cours
-          </Indicator>
-          <Indicator dotClass="bg-status-attention-fg">{plural(counts.revoir, 'résultat à revoir', 'résultats à revoir')}</Indicator>
-        </IndicatorRow>
       </div>
 
       <MasterDetail
@@ -250,38 +245,54 @@ export function TicketsView({
         onBack={() => onSelectTicket(null)}
         backLabel="Tous les tickets"
         list={
-          <div className={listCardClass}>
-            <div className="px-gutter-lg py-gutter-md border-b border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-sm">
-              <SourceFilter
-                sources={sourceFilterOptions}
-                selected={selectedSources}
-                onToggle={toggleSource}
-                onClear={() => changeFilters({ selectedSources: [] })}
-              />
-              <div className="flex items-center gap-gutter-sm">
-                <select
-                  aria-label="Dépôt"
-                  className={selectClass}
-                  value={repository}
-                  onChange={(event) => changeFilters({ repository: event.target.value })}
+          <div className={`${listCardClass} has-[[role=listbox]]:overflow-visible`}>
+            <div className="px-gutter-lg py-gutter-lg border-b border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-md">
+              <div className="flex items-start gap-gutter-sm">
+                <div className="min-w-0 flex-1">
+                  <SourceFilter
+                    sources={sourceFilterOptions}
+                    selected={selectedSources}
+                    onToggle={toggleSource}
+                    onClear={() => changeFilters({ selectedSources: [] })}
+                  />
+                </div>
+                <button
+                  type="button"
+                  aria-expanded={filtersOpen}
+                  aria-controls="ticket-filters"
+                  onClick={() => setFiltersOpen(open => !open)}
+                  className="inline-flex shrink-0 items-center gap-gutter-xs rounded px-gutter-sm py-gutter-xs font-label text-label-md text-light-primary hover:bg-light-surface-container aria-expanded:bg-light-secondary-container"
                 >
-                  <option value="">Tous les dépôts</option>
-                  {catalog.repositories.map(({ path, label }) => (
-                    <option key={path} value={path}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
+                  <Icon name="tune" size={16} />
+                  Filtres{secondaryCount > 0 && ` (${secondaryCount})`}
+                </button>
               </div>
-              <label className="flex items-center gap-gutter-sm cursor-pointer font-label text-label-lg">
-                <input
-                  type="checkbox"
-                  className="accent-light-primary"
-                  checked={includeOthers}
-                  onChange={(event) => changeFilters({ includeOthers: event.target.checked })}
-                />
-                Inclure les tickets des autres et les tickets non assignés
-              </label>
+              <div id="ticket-filters" hidden={!filtersOpen} className="space-y-gutter-sm">
+                <div className="flex items-center gap-gutter-sm">
+                  <select
+                    aria-label="Dépôt"
+                    className={selectClass}
+                    value={repository}
+                    onChange={(event) => changeFilters({ repository: event.target.value })}
+                  >
+                    <option value="">Tous les dépôts</option>
+                    {catalog.repositories.map(({ path, label }) => (
+                      <option key={path} value={path}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <label className="flex items-center gap-gutter-sm cursor-pointer font-label text-label-lg">
+                  <input
+                    type="checkbox"
+                    className="accent-light-primary"
+                    checked={includeOthers}
+                    onChange={(event) => changeFilters({ includeOthers: event.target.checked })}
+                  />
+                  Inclure les tickets des autres et les tickets non assignés
+                </label>
+              </div>
               {boardError && <p role="alert" className="text-status-error-fg text-body-sm">{boardError}</p>}
               <div role="group" aria-label="Filtrer les tickets" className="flex flex-wrap items-center gap-gutter-xs">
                 <FilterButton selected={filter === 'all'} onClick={() => changeFilters({ status: 'all' })}>
@@ -289,6 +300,9 @@ export function TicketsView({
                 </FilterButton>
                 <FilterButton selected={filter === 'examiner'} onClick={() => changeFilters({ status: 'examiner' })}>
                   À examiner ({counts.examiner})
+                </FilterButton>
+                <FilterButton selected={filter === 'running'} onClick={() => changeFilters({ status: 'running' })}>
+                  En cours ({counts.running})
                 </FilterButton>
                 <FilterButton selected={filter === 'revoir'} onClick={() => changeFilters({ status: 'revoir' })}>
                   À revoir ({counts.revoir})
@@ -349,7 +363,7 @@ export function TicketsView({
                       data-ticket-id={ticket.id}
                       data-source-color={primaryColor}
                       style={{ '--source-color': primaryColor } as CSSProperties}
-                      className={`ticket-source-accent relative px-gutter-lg py-gutter-md flex flex-col gap-gutter-xs transition-colors duration-100 ${
+                      className={`ticket-source-accent relative px-gutter-lg py-gutter-lg flex flex-col gap-gutter-xs transition-colors duration-100 ${
                         isSelected && opened
                           ? 'bg-light-secondary-container/35'
                           : isSelected
@@ -399,6 +413,7 @@ export function TicketsView({
         }
         detail={
           <TicketDetailPanel
+            key={selectedTicket?.id}
             ticket={selectedTicket}
             assignmentSource={
               selectedSources.length === 1
@@ -413,8 +428,6 @@ export function TicketsView({
             sourceLabel={selectedTicket ? catalog.describe(selectedTicket) : undefined}
             runSummary={selectedTicket?.run_id ? runs[selectedTicket.run_id] : undefined}
             runTick={selectedTicket?.run_id ? runTicks[selectedTicket.run_id] : 0}
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
             globalExecutionMode={globalExecutionMode}
             variant="tickets"
             busy={busy}

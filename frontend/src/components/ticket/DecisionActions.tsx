@@ -26,6 +26,7 @@ const buttons = 'flex flex-wrap items-center gap-gutter-sm';
 
 /** Each button maps to one API decision. Mounted per ticket, so a draft correction never leaks to another. */
 export function DecisionActions({ ticket, run, active, freshRun, branch, busy, decide, defaultWorkflow, workflows = [] }: DecisionActionsProps) {
+  const [correcting, setCorrecting] = useState(false);
   const [correctionText, setCorrectionText] = useState('');
   const [selection, setWorkflow] = useState<string>();
   const workflow = selection ?? defaultWorkflow ?? '';
@@ -59,13 +60,16 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
 
   const submitCorrection = async () => {
     const trimmed = correctionText.trim();
-    if (trimmed && (await send(freshRun ? 'approve' : 'correct', trimmed))) setCorrectionText('');
+    if (trimmed && (await send(freshRun ? 'approve' : 'correct', trimmed))) {
+      setCorrectionText('');
+      setCorrecting(false);
+    }
   };
 
   return (
     <div
       id="detail-actions"
-      className="px-gutter-lg sm:px-gutter-xl py-gutter-md border-t border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-md"
+      className="px-gutter-lg sm:px-gutter-xl py-gutter-lg border-t border-light-outline-variant bg-light-surface-container-low flex flex-col gap-gutter-lg"
     >
       {run?.error && !active && (
         <AgentError error={run.error} sourceId={ticket.source_id} profileId={run.profile_id} />
@@ -169,30 +173,39 @@ export function DecisionActions({ ticket, run, active, freshRun, branch, busy, d
       {/* Après validation, on ne relance pas de zéro (#12) : seule une correction repart du travail fait. */}
       {(ticket.status === 'awaiting_review' || (ticket.status === 'reviewed' && !freshRun)) && (
         <div className="flex flex-col @3xl:flex-row @3xl:items-end gap-gutter-md">
-          <div className="flex-1 @3xl:min-w-48 flex flex-col gap-gutter-xs">
-            <label htmlFor="correction-input" className="font-label text-label-sm text-light-on-surface-variant">
-              Correction souhaitée
-            </label>
-            <textarea
-              id="correction-input"
-              rows={2}
-              maxLength={20000}
-              value={correctionText}
-              onChange={(e) => setCorrectionText(e.target.value)}
-              placeholder="Précisez la correction attendue..."
-              className="w-full rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
-            />
-          </div>
+          {correcting && (
+            <div className="flex-1 @3xl:min-w-48 flex flex-col gap-gutter-sm">
+              <label htmlFor="correction-input" className="font-label text-label-sm text-light-on-surface-variant">
+                Correction souhaitée
+              </label>
+              <textarea
+                autoFocus
+                id="correction-input"
+                rows={2}
+                maxLength={20000}
+                value={correctionText}
+                onChange={(e) => setCorrectionText(e.target.value)}
+                placeholder="Précisez la correction attendue..."
+                className="w-full rounded border border-light-outline-variant bg-light-surface-container-lowest px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
+              />
+            </div>
+          )}
           <div className={buttons}>
-            {picker('model-correction', !freshRun)}
-            <button
-              type="button"
-              disabled={busy || correctionText.trim().length === 0}
-              onClick={submitCorrection}
-              className={secondaryButton}
-            >
-              {freshRun ? 'Nouveau lancement avec correction' : 'Demander une correction'}
+            <button type="button" className={secondaryButton} aria-expanded={correcting}
+              disabled={busy} onClick={() => setCorrecting(open => !open)}>
+              {correcting ? 'Replier' : 'Corriger'}
             </button>
+            {correcting && <>
+              {picker('model-correction', !freshRun)}
+              <button
+                type="button"
+                disabled={busy || correctionText.trim().length === 0}
+                onClick={submitCorrection}
+                className={secondaryButton}
+              >
+                {freshRun ? 'Nouveau lancement avec correction' : 'Demander une correction'}
+              </button>
+            </>}
             {ticket.status === 'awaiting_review' && (
               <button type="button" disabled={busy} onClick={() => send('review')} className={primaryButton}>
                 Valider localement ✓

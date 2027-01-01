@@ -14,12 +14,12 @@ Le détail du ticket (onglets Résultat et Diff) regroupe les actions de fin d�
 | **Exporter les commits** (`changes.bundle`) | Les commits de la branche avec leur historique, récupérables dans un autre clone avec `git fetch changes.bundle <branche>`, sans passer par GitHub. |
 | **Créer la PR** | GitHub uniquement : commit des changements restants, push de la branche, ouverture de la PR vers la branche de base. Voir [Publier une pull request](#publier-une-pull-request). |
 | **Mettre à jour la PR** | Après une correction : pousse les nouveaux commits sur la même branche, donc la même PR. |
-| **Demander une correction** | L’agent reprend le même worktree et la même branche avec votre consigne, sans repartir de zéro. Il reçoit l’historique des exécutions précédentes : ses rapports, vos corrections antérieures, les fichiers modifiés et les validations en échec. Relire ensuite le nouveau diff, puis mettre à jour la PR. |
+| **Corriger** puis **Demander une correction** | L’agent reprend le même worktree et la même branche avec votre consigne, sans repartir de zéro. Il reçoit l’historique des exécutions précédentes : ses rapports, vos corrections antérieures, les fichiers modifiés et les validations en échec. Relire ensuite le nouveau diff, puis mettre à jour la PR. |
 | **Valider localement** | Enregistre la relecture sans rien publier (sources GitLab et Azure DevOps, ou publication manuelle). Publier une PR valide aussi le ticket. |
 
 ## Après une modification dans l’éditeur
 
-Dans **Mes tickets** et **Exécutions**, **Ouvrir le worktree** affiche le dossier local dans l’explorateur du système. Vous pouvez aussi copier son chemin ou l’ouvrir dans **VS Code** ou **Zed** si l’application est détectée. Sous macOS et Linux, rendez la commande `code`, `zed` ou `zeditor` accessible dans le PATH de Dark Factory. L’éditeur ouvre les fichiers actuels, sans reprendre la conversation ACP. Une modification manuelle peut affecter le travail en cours et la prochaine publication.
+Dans **Mes tickets** et **Exécutions**, ouvrez le menu **Ouvrir le worktree** puis choisissez **Ouvrir le dossier** pour afficher le worktree dans l’explorateur du système. Vous pouvez aussi copier son chemin ou l’ouvrir dans **VS Code** ou **Zed** si l’application est détectée. Sous macOS et Linux, rendez la commande `code`, `zed` ou `zeditor` accessible dans le PATH de Dark Factory. L’éditeur ouvre les fichiers actuels, sans reprendre la conversation ACP. Une modification manuelle peut affecter le travail en cours et la prochaine publication.
 
 ```mermaid
 flowchart TD
