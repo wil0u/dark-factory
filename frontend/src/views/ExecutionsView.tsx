@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { FilterButton, PageHeader } from '../components/common';
 import { SourceBadge } from '../components/SourceBadge';
 import { StatusBadge } from '../components/StatusBadge';
@@ -73,6 +73,15 @@ export function ExecutionsView({
     filteredRuns[0] ??
     null;
   const opened = Boolean(selectedTicketId && selectedRun?.id === selectedTicketId);
+
+  // Only an incoming route (e.g. browser Back) can override the user's filter.
+  const previousId = useRef(selectedTicketId);
+  useEffect(() => {
+    if (previousId.current !== selectedTicketId && selectedTicketId && !opened) {
+      setFilter('all');
+    }
+    previousId.current = selectedTicketId;
+  }, [selectedTicketId, opened]);
 
   // Durations of active runs tick every second.
   const [now, setNow] = useState(() => Date.now());

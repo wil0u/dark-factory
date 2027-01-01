@@ -1109,6 +1109,29 @@ describe('ticket list and detail', () => {
     expect(screen.getByRole('tab', { name: 'Résultat', selected: true })).toBeTruthy();
   });
 
+  it('reveals an execution restored by browser Back outside the active status filter', async () => {
+    serveRun(run);
+    const user = userEvent.setup();
+    const onSelectTicket = vi.fn();
+    const tickets = [
+      { ...second, run_id: 'run2', status: 'running' },
+      { ...ticket, run_id: run.id, status: 'awaiting_review' },
+    ];
+    const options = { ...props, tickets, onSelectTicket };
+    const view = render(<ExecutionsView {...options} selectedTicketId={ticket.id} />);
+    await user.click(screen.getByRole('button', { name: 'En cours (1)' }));
+    expect(onSelectTicket).toHaveBeenCalledWith(null);
+    view.rerender(<ExecutionsView {...options} />);
+    expect(screen.getByRole('button', { name: 'En cours (1)', pressed: true })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Toutes les exécutions/ })).toBeNull();
+
+    view.rerender(<ExecutionsView {...options} selectedTicketId={ticket.id} />);
+    expect(screen.getByRole('button', { name: 'Toutes (2)', pressed: true })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: ticket.issue.title })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Toutes les exécutions/ })).toBeTruthy();
+    expect(onSelectTicket).toHaveBeenCalledTimes(1);
+  });
+
   it('opens the ticket of the route and goes back to the list', async () => {
     const onSelect = vi.fn();
     const user = userEvent.setup();
