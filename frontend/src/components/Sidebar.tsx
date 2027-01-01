@@ -49,12 +49,9 @@ export function Sidebar({ activeRoute, onNavigate, ticketCount, runningCount, de
           <div className="w-8 h-8 rounded bg-light-primary text-light-on-primary flex items-center justify-center font-mono text-mono-sm font-medium shrink-0">
             df
           </div>
-          <div className="flex flex-col">
-            <span className="font-headline text-title-sm tracking-wide text-light-on-surface font-semibold whitespace-nowrap">
-              DARK FACTORY
-            </span>
-            <span className="font-body text-body-sm text-light-on-surface-variant whitespace-nowrap">Votre atelier de code</span>
-          </div>
+          <span className="font-headline text-title-sm tracking-wide text-light-on-surface font-semibold whitespace-nowrap">
+            DARK FACTORY
+          </span>
         </div>
 
         <nav aria-label="Navigation principale" className="flex flex-col gap-gutter-xs">
@@ -83,13 +80,12 @@ export function Sidebar({ activeRoute, onNavigate, ticketCount, runningCount, de
         </nav>
       </div>
 
-      <div className="flex flex-col gap-gutter-sm pt-gutter-lg border-t border-light-outline-variant">
+      {demo && (
         <div className="flex items-center gap-gutter-sm px-gutter-xs">
           <span className="inline-block w-2 h-2 rounded-full bg-light-primary shrink-0" aria-hidden="true" />
-          <span className="font-label text-label-md text-light-on-surface">{demo ? 'Démonstration locale' : 'Espace personnel'}</span>
+          <span className="font-label text-label-md text-light-on-surface">Démonstration locale</span>
         </div>
-        <p className="px-gutter-xs font-body text-body-sm text-light-on-surface-variant">Vous décidez ce qui démarre.</p>
-      </div>
+      )}
     </aside>
   );
 }

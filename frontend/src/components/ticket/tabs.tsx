@@ -7,7 +7,7 @@ import { ExportLinks } from './links';
 
 const AzureDescription = lazy(() => import('./AzureDescription'));
 
-const panelClass = 'py-gutter-lg flex flex-col';
+const panelClass = 'py-gutter-lg sm:py-gutter-xl flex flex-col';
 
 export function TicketTab({ ticket, kind }: { ticket: Ticket; kind?: string | null }) {
   const description = ticket.issue.description;

@@ -1,16 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import type { Run, WorktreeTarget } from '../../types/factory';
 import { Icon } from '../Icon';
 import { secondaryButton } from './buttons';
 
 const labels: Record<WorktreeTarget, string> = {
-  folder: 'Ouvrir le worktree',
-  vscode: 'VS Code',
-  zed: 'Zed',
+  folder: 'Ouvrir le dossier',
+  vscode: 'Ouvrir dans VS Code',
+  zed: 'Ouvrir dans Zed',
 };
 
 export function WorktreeActions({ run, onRefreshed }: { run: Run; onRefreshed?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -46,10 +49,23 @@ export function WorktreeActions({ run, onRefreshed }: { run: Run; onRefreshed?: 
     };
   }, [run.id, run.worktree_refreshed_at, reviewable, refreshing]);
 
+  useEffect(() => {
+    if (!open) return;
+    function closeOutside(event: PointerEvent) {
+      if (!menu.current?.contains(event.target as Node)) setOpen(false);
+    }
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [open]);
+
   if (!available) return null;
 
   async function perform(target: WorktreeTarget | 'copy' | 'refresh') {
     if (!path) return;
+    if (open) {
+      setOpen(false);
+      trigger.current?.focus();
+    }
     setBusy(true);
     setMessage('');
     setError('');
@@ -77,22 +93,46 @@ export function WorktreeActions({ run, onRefreshed }: { run: Run; onRefreshed?: 
 
   return (
     <div role="group" aria-label="Worktree local" className="flex flex-wrap items-center gap-gutter-sm">
-      {available.map(target => (
+      <div
+        ref={menu}
+        className="relative"
+        onBlur={event => {
+          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+        }}
+        onKeyDown={event => {
+          if (event.key === 'Escape' && open) {
+            setOpen(false);
+            trigger.current?.focus();
+          }
+        }}
+      >
         <button
-          key={target}
           type="button"
           className={secondaryButton}
+          ref={trigger}
+          aria-expanded={open}
           disabled={busy}
-          aria-label={target === 'folder' ? labels.folder : `Ouvrir le worktree dans ${labels[target]}`}
-          onClick={() => void perform(target)}
+          onClick={() => setOpen(value => !value)}
         >
-          {target === 'folder' && <Icon name="folder" size={16} />}
-          {labels[target]}
+          <Icon name="folder" size={16} />
+          Ouvrir le worktree
+          <Icon name="chevron_down" size={16} />
         </button>
-      ))}
-      <button type="button" className={secondaryButton} disabled={busy} onClick={() => void perform('copy')}>
-        Copier le chemin
-      </button>
+        {open && (
+          <div className="absolute left-0 top-full z-20 mt-1 w-max min-w-full rounded border border-light-outline-variant bg-light-surface-container-lowest p-1 shadow-md">
+            {[...available, 'copy' as const].map(target => (
+              <button
+                key={target}
+                type="button"
+                className="block w-full text-left rounded px-gutter-md py-gutter-sm font-label text-label-lg hover:bg-light-surface-container focus-visible:bg-light-surface-container"
+                onClick={() => void perform(target)}
+              >
+                {target === 'copy' ? 'Copier le chemin' : labels[target]}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       {reviewable && (
         <div className={stale ? 'flex w-full flex-wrap items-center justify-between gap-gutter-sm rounded bg-status-warning-bg text-status-warning-fg p-gutter-sm' : undefined}>
           {stale && <span role="status">Le worktree a été modifié</span>}
